@@ -124,6 +124,7 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 | `src/commands/` | `audit` pipeline, `hooks`, `mcp`, stdout reporting |
 | `src/main.rs` | parse, dispatch, exit-code mapping |
 | `tests/cli.rs` | real binary against a local fake registry |
+| `.agents/skills/` | project skills for coding agents, pinned in `skills-lock.json` |
 | `.github/workflows/ci.yml` | fmt, clippy, tests on push and PR |
 | `.github/workflows/dep-vet.yml` | reusable PR workflow: run `lock`, update one sticky comment |
 
