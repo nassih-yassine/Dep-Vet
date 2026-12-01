@@ -3103,6 +3103,53 @@ fn a_private_default_registry_stops_public_download_queries() {
 }
 
 #[test]
+fn plan_maven_reads_a_local_reactor_without_the_network() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("pom.xml"),
+        r#"<project>
+  <groupId>com.example</groupId><artifactId>app</artifactId><version>1.0.0</version>
+  <modules><module>core</module></modules>
+  <dependencies>
+    <dependency><groupId>com.example</groupId><artifactId>core</artifactId><version>1.0.0</version></dependency>
+  </dependencies>
+</project>"#,
+    )
+    .unwrap();
+    std::fs::create_dir(directory.path().join("core")).unwrap();
+    std::fs::write(
+        directory.path().join("core/pom.xml"),
+        r#"<project>
+  <parent><groupId>com.example</groupId><artifactId>app</artifactId><version>1.0.0</version></parent>
+  <artifactId>core</artifactId>
+</project>"#,
+    )
+    .unwrap();
+
+    let output = dep_vet()
+        .current_dir(directory.path())
+        .args(["plan", "maven", "./pom.xml", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let names: Vec<&str> = value["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"com.example:core"), "{names:?}");
+    assert!(
+        value["unresolved"].as_array().unwrap().is_empty(),
+        "{}",
+        value["unresolved"]
+    );
+}
+
+#[test]
 fn one_repository_gets_one_scorecard_lookup_per_run() {
     let repo = Repo::new();
     repo.write(
