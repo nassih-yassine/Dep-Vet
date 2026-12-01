@@ -71,6 +71,10 @@ pub struct PlanReport {
     pub conflicts: Vec<Conflict>,
     pub unresolved: Vec<Unresolved>,
     pub truncated: bool,
+    /// Honesty notes about what a resolver could not evaluate (for example a
+    /// Maven profile whose JDK activation needs a JVM we do not have).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 impl PlanReport {
@@ -315,6 +319,7 @@ fn resolve(
         conflicts,
         unresolved,
         truncated,
+        notes: Vec::new(),
     })
 }
 

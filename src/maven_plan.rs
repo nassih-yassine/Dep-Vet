@@ -40,6 +40,25 @@ struct Dependency {
     exclusions: Vec<(String, String)>,
 }
 
+/// One `<profile>`: a named, optionally-activated set of model overrides.
+#[derive(Debug, Clone, Default)]
+struct Profile {
+    id: String,
+    activation: Option<Activation>,
+    properties: BTreeMap<String, String>,
+    managed: Vec<Dependency>,
+    dependencies: Vec<Dependency>,
+}
+
+/// The activation conditions we can evaluate without a JVM.
+#[derive(Debug, Clone, Default)]
+struct Activation {
+    active_by_default: bool,
+    jdk: Option<String>,
+    os_family: Option<String>,
+    property: Option<(String, Option<String>)>,
+}
+
 #[derive(Debug, Clone, Default)]
 struct Model {
     group: Option<String>,
@@ -49,6 +68,7 @@ struct Model {
     properties: BTreeMap<String, String>,
     managed: Vec<Dependency>,
     dependencies: Vec<Dependency>,
+    profiles: Vec<Profile>,
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +175,121 @@ fn parse_dependency(node: &Xml) -> Option<Dependency> {
     })
 }
 
+fn parse_profile(node: &Xml) -> Option<Profile> {
+    let id = node.text("id")?;
+    let activation = node.child("activation").map(|activation| Activation {
+        active_by_default: activation.text("activeByDefault").as_deref() == Some("true"),
+        jdk: activation.text("jdk").filter(|value| !value.is_empty()),
+        os_family: activation
+            .child("os")
+            .and_then(|os| os.text("family").or_else(|| os.text("name")))
+            .filter(|value| !value.is_empty()),
+        property: activation.child("property").map(|property| {
+            (
+                property.text("name").unwrap_or_default(),
+                property.text("value").filter(|value| !value.is_empty()),
+            )
+        }),
+    });
+    let properties = node
+        .child("properties")
+        .map(|properties| {
+            properties
+                .children
+                .iter()
+                .map(|property| (property.name.clone(), property.text.trim().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let dependencies = node
+        .child("dependencies")
+        .map(|dependencies| {
+            dependencies
+                .children_named("dependency")
+                .filter_map(parse_dependency)
+                .collect()
+        })
+        .unwrap_or_default();
+    let managed = node
+        .child("dependencyManagement")
+        .and_then(|management| management.child("dependencies"))
+        .map(|dependencies| {
+            dependencies
+                .children_named("dependency")
+                .filter_map(parse_dependency)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Profile {
+        id,
+        activation,
+        properties,
+        managed,
+        dependencies,
+    })
+}
+
+/// Maven's OS families, folded to the three activation groups.
+fn os_family() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "mac",
+        _ => "unix",
+    }
+}
+
+/// Whether one profile activates, given the explicit `-P` list and `-D`
+/// system properties. JDK activation is never applied here: without a JVM we
+/// cannot know the running version, so it is reported rather than guessed.
+fn profile_active(
+    profile: &Profile,
+    explicit: &[String],
+    system: &BTreeMap<String, String>,
+) -> bool {
+    if explicit.iter().any(|name| name == &profile.id) {
+        return true;
+    }
+    let Some(activation) = &profile.activation else {
+        return false;
+    };
+    if let Some(family) = &activation.os_family {
+        return family.eq_ignore_ascii_case(os_family());
+    }
+    if let Some((name, wanted)) = &activation.property {
+        return system
+            .get(name)
+            .is_some_and(|value| wanted.as_deref().is_none_or(|wanted| wanted == value));
+    }
+    false
+}
+
+/// The profiles a POM activates. A `activeByDefault` profile is active only
+/// when nothing else in the same POM is.
+fn active_profiles<'a>(
+    model: &'a Model,
+    explicit: &[String],
+    system: &BTreeMap<String, String>,
+) -> Vec<&'a Profile> {
+    let active: Vec<&Profile> = model
+        .profiles
+        .iter()
+        .filter(|profile| profile_active(profile, explicit, system))
+        .collect();
+    if !active.is_empty() {
+        return active;
+    }
+    model
+        .profiles
+        .iter()
+        .filter(|profile| {
+            profile
+                .activation
+                .as_ref()
+                .is_some_and(|activation| activation.active_by_default)
+        })
+        .collect()
+}
+
 fn parse_model(body: &str) -> Result<Model, String> {
     let document = parse_xml(body)?;
     let project = document
@@ -196,6 +331,15 @@ fn parse_model(body: &str) -> Result<Model, String> {
                 .collect()
         })
         .unwrap_or_default();
+    let profiles = project
+        .child("profiles")
+        .map(|profiles| {
+            profiles
+                .children_named("profile")
+                .filter_map(parse_profile)
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(Model {
         group: project.text("groupId"),
         artifact: project.text("artifactId").unwrap_or_default(),
@@ -204,6 +348,7 @@ fn parse_model(body: &str) -> Result<Model, String> {
         properties,
         managed,
         dependencies,
+        profiles,
     })
 }
 
@@ -312,6 +457,9 @@ struct PomClient<'a> {
     http: &'a HttpClient,
     base: String,
     cache: HashMap<(String, String, String), Model>,
+    explicit_profiles: Vec<String>,
+    system_properties: BTreeMap<String, String>,
+    jdk_notes: Vec<String>,
 }
 
 impl<'a> PomClient<'a> {
@@ -325,7 +473,20 @@ impl<'a> PomClient<'a> {
             http,
             base,
             cache: HashMap::new(),
+            explicit_profiles: Vec::new(),
+            system_properties: BTreeMap::new(),
+            jdk_notes: Vec::new(),
         }
+    }
+
+    fn with_profiles(
+        mut self,
+        explicit_profiles: Vec<String>,
+        system_properties: BTreeMap<String, String>,
+    ) -> Self {
+        self.explicit_profiles = explicit_profiles;
+        self.system_properties = system_properties;
+        self
     }
 
     fn url(&self, group: &str, artifact: &str, version: &str) -> Result<String, String> {
@@ -430,6 +591,34 @@ impl<'a> PomClient<'a> {
             }
             model.parent = Some((parent_group, parent_artifact, parent_version));
         }
+        // Active profiles override the merged parent+model: properties win,
+        // managed and dependencies append in profile order.
+        let active: Vec<Profile> =
+            active_profiles(&model, &self.explicit_profiles, &self.system_properties)
+                .into_iter()
+                .cloned()
+                .collect();
+        for profile in &model.profiles {
+            if profile
+                .activation
+                .as_ref()
+                .is_some_and(|activation| activation.jdk.is_some())
+                && !self
+                    .explicit_profiles
+                    .iter()
+                    .any(|name| name == &profile.id)
+            {
+                self.jdk_notes.push(format!(
+                    "profile {}: JDK activation not checked",
+                    profile.id
+                ));
+            }
+        }
+        for profile in active {
+            model.properties.extend(profile.properties);
+            model.managed.extend(profile.managed);
+            model.dependencies.extend(profile.dependencies);
+        }
         self.expand_imports(&mut model, depth, visiting)?;
         Ok(model)
     }
@@ -509,6 +698,17 @@ fn followed(scope: Option<&str>) -> bool {
 /// version is refused because Maven ranges and metadata resolution are out of
 /// scope.
 pub fn plan(http: &HttpClient, input: &str) -> Result<PlanReport, String> {
+    plan_with(http, input, &[], &BTreeMap::new())
+}
+
+/// `plan` with the `-P` profiles and `-D` system properties a build would
+/// pass, which decide which profiles activate.
+pub fn plan_with(
+    http: &HttpClient,
+    input: &str,
+    profiles: &[String],
+    system_properties: &BTreeMap<String, String>,
+) -> Result<PlanReport, String> {
     let (coordinates, version) = input
         .rsplit_once('@')
         .map(|(coordinates, version)| (coordinates, Some(version)))
@@ -520,11 +720,13 @@ pub fn plan(http: &HttpClient, input: &str) -> Result<PlanReport, String> {
         .split_once(':')
         .ok_or_else(|| "Maven coordinates are group:artifact".to_string())?;
     let requested = format!("{group}:{artifact}@{version}");
-    let mut client = PomClient::new(http);
+    let mut client =
+        PomClient::new(http).with_profiles(profiles.to_vec(), system_properties.clone());
     let root_model = client
         .effective(group, artifact, version, 0, &mut HashSet::new())
         .map_err(|error| format!("could not resolve {requested}: {error}"))?;
     let root_id = format!("{group}:{artifact}@{version}");
+    let notes = std::mem::take(&mut client.jdk_notes);
     Ok(build_report(
         &mut client,
         root_model,
@@ -532,6 +734,7 @@ pub fn plan(http: &HttpClient, input: &str) -> Result<PlanReport, String> {
         format!("{group}:{artifact}"),
         version.to_string(),
         requested,
+        notes,
     ))
 }
 
@@ -543,6 +746,7 @@ fn build_report(
     root_name: String,
     root_version: String,
     requested: String,
+    notes: Vec<String>,
 ) -> PlanReport {
     let mut report = PlanReport {
         ecosystem: Ecosystem::Maven,
@@ -560,6 +764,7 @@ fn build_report(
         conflicts: Vec::new(),
         unresolved: Vec::new(),
         truncated: false,
+        notes,
     };
 
     // Nearest definition wins: BFS visits shallower paths first, so the first
@@ -751,6 +956,16 @@ fn build_report(
 /// exists only next to the project (a multi-module reactor) is reported as
 /// unresolved rather than approximated.
 pub fn plan_pom(http: &HttpClient, path: &Path) -> Result<PlanReport, String> {
+    plan_pom_with(http, path, &[], &BTreeMap::new())
+}
+
+/// `plan_pom` with the `-P` profiles and `-D` system properties.
+pub fn plan_pom_with(
+    http: &HttpClient,
+    path: &Path,
+    profiles: &[String],
+    system_properties: &BTreeMap<String, String>,
+) -> Result<PlanReport, String> {
     let metadata = std::fs::metadata(path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     if metadata.len() > MAX_POM_BYTES {
@@ -767,7 +982,8 @@ pub fn plan_pom(http: &HttpClient, path: &Path) -> Result<PlanReport, String> {
         return Err(format!("POM larger than 4 MiB: {}", path.display()));
     }
     let raw = parse_model(&body).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut client = PomClient::new(http);
+    let mut client =
+        PomClient::new(http).with_profiles(profiles.to_vec(), system_properties.clone());
     let model = client.finish_model(raw, 0, &mut HashSet::new())?;
     let name = match &model.group {
         Some(group) if !model.artifact.is_empty() => format!("{group}:{}", model.artifact),
@@ -776,6 +992,7 @@ pub fn plan_pom(http: &HttpClient, path: &Path) -> Result<PlanReport, String> {
     };
     let version = model.version.clone().unwrap_or_else(|| "local".to_string());
     let root_id = format!("{name}@{version}");
+    let notes = std::mem::take(&mut client.jdk_notes);
     Ok(build_report(
         &mut client,
         model,
@@ -783,6 +1000,7 @@ pub fn plan_pom(http: &HttpClient, path: &Path) -> Result<PlanReport, String> {
         name,
         version,
         path.display().to_string(),
+        notes,
     ))
 }
 
@@ -920,5 +1138,157 @@ mod tests {
         let exclusions = vec![("*".to_string(), "leaf".to_string())];
         assert!(excluded(&exclusions, "com.example", "leaf"));
         assert!(!excluded(&exclusions, "com.example", "other"));
+    }
+
+    const PROFILE_POM: &str = r#"<project>
+  <groupId>com.example</groupId>
+  <artifactId>app</artifactId>
+  <version>1.0.0</version>
+  <profiles>
+    <profile>
+      <id>win</id>
+      <activation><os><family>windows</family></os></activation>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>win-lib</artifactId><version>1.0</version></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>fast</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>fast-lib</artifactId><version>1.0</version></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>opt</id>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>opt-lib</artifactId><version>1.0</version></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>jdk8</id>
+      <activation><jdk>[1.8,)</jdk></activation>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>jdk-lib</artifactId><version>1.0</version></dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>"#;
+
+    fn profile_ids<'a>(profiles: impl IntoIterator<Item = &'a Profile>) -> Vec<&'a str> {
+        profiles
+            .into_iter()
+            .map(|profile| profile.id.as_str())
+            .collect()
+    }
+
+    fn finished(
+        body: &str,
+        explicit: &[String],
+        system: &BTreeMap<String, String>,
+    ) -> (Model, Vec<String>) {
+        let raw = parse_model(body).unwrap();
+        let http = crate::http::HttpClient::for_test(None);
+        let mut client = PomClient::new(&http).with_profiles(explicit.to_vec(), system.clone());
+        let model = client
+            .finish_model(raw, 0, &mut HashSet::new())
+            .expect("finish_model");
+        (model, client.jdk_notes)
+    }
+
+    fn dependency_artifacts(model: &Model) -> Vec<&str> {
+        model
+            .dependencies
+            .iter()
+            .map(|dependency| dependency.artifact.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn profiles_are_parsed_with_their_activation() {
+        let model = parse_model(PROFILE_POM).unwrap();
+        assert_eq!(
+            profile_ids(&model.profiles),
+            vec!["win", "fast", "opt", "jdk8"]
+        );
+        let win = &model.profiles[0];
+        assert_eq!(
+            win.activation.as_ref().unwrap().os_family.as_deref(),
+            Some("windows")
+        );
+        assert!(
+            model.profiles[1]
+                .activation
+                .as_ref()
+                .unwrap()
+                .active_by_default
+        );
+        assert!(model.profiles[3].activation.as_ref().unwrap().jdk.is_some());
+    }
+
+    #[test]
+    fn an_os_activated_profile_matches_only_its_family() {
+        let model = parse_model(PROFILE_POM).unwrap();
+        let active = active_profiles(&model, &[], &BTreeMap::new());
+        // On unix, `win` is off; `fast` (activeByDefault) and nothing else is on.
+        let ids = profile_ids(active);
+        assert!(!ids.contains(&"win"), "{ids:?}");
+        assert!(ids.contains(&"fast"), "{ids:?}");
+        assert!(!ids.contains(&"opt"), "{ids:?}");
+    }
+
+    #[test]
+    fn an_explicit_profile_wins_over_active_by_default() {
+        let model = parse_model(PROFILE_POM).unwrap();
+        let explicit = vec!["win".to_string()];
+        let active = active_profiles(&model, &explicit, &BTreeMap::new());
+        let ids = profile_ids(active);
+        assert!(ids.contains(&"win"), "{ids:?}");
+        // activeByDefault is suppressed once anything else is active.
+        assert!(!ids.contains(&"fast"), "{ids:?}");
+    }
+
+    #[test]
+    fn a_property_activated_profile_needs_the_system_property() {
+        let body = r#"<project>
+  <groupId>g</groupId><artifactId>a</artifactId><version>1</version>
+  <profiles>
+    <profile>
+      <id>p</id>
+      <activation><property><name>skip.tests</name><value>true</value></property></activation>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>p-lib</artifactId><version>1</version></dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>"#;
+        let without = finished(body, &[], &BTreeMap::new()).0;
+        assert!(!dependency_artifacts(&without).contains(&"p-lib"));
+        let mut system = BTreeMap::new();
+        system.insert("skip.tests".to_string(), "true".to_string());
+        let with = finished(body, &[], &system).0;
+        assert!(dependency_artifacts(&with).contains(&"p-lib"));
+    }
+
+    #[test]
+    fn finish_model_applies_active_profile_dependencies() {
+        let (model, _) = finished(PROFILE_POM, &[], &BTreeMap::new());
+        let artifacts = dependency_artifacts(&model);
+        assert!(artifacts.contains(&"fast-lib"), "{artifacts:?}");
+        assert!(!artifacts.contains(&"win-lib"), "{artifacts:?}");
+        assert!(!artifacts.contains(&"opt-lib"), "{artifacts:?}");
+        assert!(!artifacts.contains(&"jdk-lib"), "{artifacts:?}");
+    }
+
+    #[test]
+    fn a_jdk_activated_profile_is_noted_not_applied() {
+        let (model, notes) = finished(PROFILE_POM, &[], &BTreeMap::new());
+        assert!(!dependency_artifacts(&model).contains(&"jdk-lib"));
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("jdk8") && note.contains("not checked")),
+            "{notes:?}"
+        );
     }
 }
