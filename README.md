@@ -177,15 +177,17 @@ range; profiles and BOM imports are Maven's job. An unreadable line exits `3`.
 dep-vet plan npm express@5                 # resolve a range, print the tree
 dep-vet plan maven com.example:app@1.0.0   # POMs, parents, BOMs, mediation
 dep-vet plan maven ./pom.xml               # a local project's declared deps
+dep-vet plan maven ./pom.xml -P native -Dskip.tests=true   # profiles + properties
 dep-vet tree package-lock.json             # the graph npm already resolved
 ```
 
 `plan` never installs or downloads a tarball. npm ranges are resolved from
 packuments; Maven is resolved from POMs, applying parent chains, properties,
 `dependencyManagement`, imported BOMs, exclusions, and nearest-definition
-mediation. Profiles, version ranges, and `LATEST`/`RELEASE` are reported as
-unresolved, not guessed. Both resolvers are bounded and exit `3` on a required
-unresolved edge or truncation.
+mediation. Profiles are evaluated from `-P`, `-D` system properties, and the OS
+family; JDK activation is reported `not checked` rather than guessed. Version
+ranges and `LATEST`/`RELEASE` are reported as unresolved. Both resolvers are
+bounded and exit `3` on a required unresolved edge or truncation.
 
 `tree` is offline and reads only `package-lock.json` v2/v3.
 
@@ -216,7 +218,7 @@ automation around your project.
 | RubyGems | Basic | advisories, repository, yanked releases, license, freshness | maintainers, downloads, install scripts, dependency history |
 | NuGet | Basic | advisories, deprecation, dependency history, license | repository, maintainers, downloads, install scripts |
 | JSR | Basic | repository, deprecation, freshness | advisories (OSV does not publish JSR), maintainers, downloads, install scripts |
-| Maven / AndroidX | Basic | advisories, versions; `plan maven` reads POM trees | repository, maintainers, downloads, install scripts, deprecation |
+| Maven / AndroidX | Basic | advisories, versions; `plan maven` reads POM trees (reactor + profiles) | repository, maintainers, downloads, install scripts, deprecation |
 | Go | Basic | advisories, versions | repository, maintainers, downloads, install scripts, dependency history |
 
 "Basic" means the registry does not expose the missing signals; the report lists
@@ -607,8 +609,9 @@ root; audits never claim cryptographic verification.
   document what they cannot see; use zizmor/actionlint or a full analyzer when
   that matters.
 - **Maven has no lockfile.** Trees come from `mvn dependency:tree`, or from
-  `plan maven` resolving POMs; profiles and multi-module local parents are not
-  approximated.
+  `plan maven` resolving POMs, which now evaluates profiles and walks a
+  multi-module reactor (local `relativePath` parents). Version ranges remain a
+  documented limit.
 - **Private-registry support is npm and PyPI.** Routing is by scope or name
   prefix; a routed name never falls back to the public registry, and a
   dependency-confusion probe is one unauthenticated lookup. Registries that
