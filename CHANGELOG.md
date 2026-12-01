@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — 2026-12-01
 
 - **`plan maven` resolves multi-module reactors and profiles.** A local
   `<parent>` is read from its `relativePath` (default `../pom.xml`) before
