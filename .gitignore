@@ -12,3 +12,7 @@ docs/
 __pycache__/
 *.pyc
 dist-npm/
+
+# Agent skills are local-only; install with `npx skills add`.
+.agents/
+skills-lock.json
