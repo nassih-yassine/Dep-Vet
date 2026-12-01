@@ -145,15 +145,17 @@ touch before editing it.
   imported BOMs), and walks `compile`/`runtime` dependencies. `test`,
   `provided`, `system`, `optional`, and `import` dependencies are skipped.
   Nearest definition wins per `group:artifact`; later different versions become
-  conflicts, not extra nodes. Profiles are never evaluated, ranges and
-  `LATEST`/`RELEASE` are unresolved, and a repository declared inside a POM is
-  ignored. The node/depth caps are the npm planner's (`MAX_NODES`,
+  conflicts, not extra nodes. Profiles are evaluated from `-P`, `-D`, and the
+  OS family; JDK activation is reported `not checked`, never applied. Ranges
+  and `LATEST`/`RELEASE` are unresolved, and a repository declared inside a POM
+  is ignored. The node/depth caps are the npm planner's (`MAX_NODES`,
   `MAX_DEPTH`), and any required unresolved edge or truncation exits `3`.
   `quick-xml` is the only XML dependency; do not hand-parse POMs with string
-  splitting. `plan_pom` reads a local `pom.xml` through the same model: it
-  fetches the parent and BOMs but never the project itself, and a parent that
-  only exists in the same reactor is unresolved (multi-module is not
-  approximated).
+  splitting. `plan_pom` reads a local `pom.xml` through the same model, and
+  builds a reactor: a parent whose `relativePath` (default `../pom.xml`) exists
+  on disk is read locally before falling back to Central, `<modules>` are
+  walked into effective models, and an internal dependency resolves to the
+  reactor version, not a Central fetch.
 - **Maven trees come from Maven, not from a resolver.** `maven-tree.txt`,
   `dependency-tree.txt`, and `mvn-dependency-tree.txt` are parsed line-wise from
   `mvn dependency:tree -DoutputFile=...` (or the copied log). Only `+-`/`\-`

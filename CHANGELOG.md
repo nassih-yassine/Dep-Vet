@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`plan maven` resolves multi-module reactors and profiles.** A local
+  `<parent>` is read from its `relativePath` (default `../pom.xml`) before
+  falling back to Central, `<modules>` are walked into an effective reactor,
+  and internal dependencies resolve to the reactor version. `-P`/`--profiles`
+  and `-D`/`--define` activate profiles by name and system property, plus OS
+  family; JDK activation is reported `not checked` rather than guessed.
+
 ## 0.17.0 — 2026-11-26
 
 - **npm 0.17.0 was published from a workstation, without provenance.** Trusted

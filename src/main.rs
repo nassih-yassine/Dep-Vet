@@ -301,8 +301,19 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             ecosystem,
             package,
             json,
+            profiles,
+            defines,
         } => {
             let ecosystem = commands::audit::inspect_ecosystem(ecosystem)?;
+            let mut system_properties = std::collections::BTreeMap::new();
+            for define in defines {
+                match define.split_once('=') {
+                    Some((name, value)) if !name.is_empty() => {
+                        system_properties.insert(name.to_string(), value.to_string());
+                    }
+                    _ => anyhow::bail!("-D expects NAME=VALUE, got '{define}'"),
+                }
+            }
             let report = match ecosystem {
                 Ecosystem::Npm => {
                     let http = Arc::new(HttpClient::from_env(cli.no_cache));
@@ -313,10 +324,15 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 Ecosystem::Maven => {
                     let http = HttpClient::from_env(cli.no_cache);
                     if package.ends_with("pom.xml") || std::path::Path::new(package).is_file() {
-                        dep_vet::maven_plan::plan_pom(&http, std::path::Path::new(package))
-                            .map_err(|error| anyhow::anyhow!(error))?
+                        dep_vet::maven_plan::plan_pom_with(
+                            &http,
+                            std::path::Path::new(package),
+                            profiles,
+                            &system_properties,
+                        )
+                        .map_err(|error| anyhow::anyhow!(error))?
                     } else {
-                        dep_vet::maven_plan::plan(&http, package)
+                        dep_vet::maven_plan::plan_with(&http, package, profiles, &system_properties)
                             .map_err(|error| anyhow::anyhow!(error))?
                     }
                 }

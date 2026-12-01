@@ -212,5 +212,6 @@ pre-push hook plus CI on every push.
 
 ## Not built yet
 
-Multi-module Maven reactor resolution and profiles (a single coordinate and a single `pom.xml` already resolve). SARIF/SBOM are built.
-Roadmap only: do not describe these as existing in code, README, or help text.
+Maven version ranges and `LATEST`/`RELEASE` resolution, and JDK-based profile
+activation (a JVM is not present). Roadmap only: do not describe these as
+existing in code, README, or help text.

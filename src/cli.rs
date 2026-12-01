@@ -231,6 +231,14 @@ pub enum Command {
         /// Print machine-readable JSON instead of a human tree
         #[arg(long)]
         json: bool,
+
+        /// Activate a Maven profile (repeatable)
+        #[arg(long = "profiles", short = 'P', value_name = "NAME")]
+        profiles: Vec<String>,
+
+        /// Maven system property name=value (repeatable)
+        #[arg(long = "define", short = 'D', value_name = "NAME=VALUE")]
+        defines: Vec<String>,
     },
 
     /// Write a CycloneDX or SPDX inventory from a lockfile
@@ -659,6 +667,7 @@ mod tests {
                 ecosystem,
                 package,
                 json,
+                ..
             } => {
                 assert_eq!(ecosystem, "npm");
                 assert_eq!(package, "express@^5");

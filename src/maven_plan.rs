@@ -40,15 +40,40 @@ struct Dependency {
     exclusions: Vec<(String, String)>,
 }
 
+/// One `<profile>`: a named, optionally-activated set of model overrides.
+#[derive(Debug, Clone, Default)]
+struct Profile {
+    id: String,
+    activation: Option<Activation>,
+    properties: BTreeMap<String, String>,
+    managed: Vec<Dependency>,
+    dependencies: Vec<Dependency>,
+}
+
+/// The activation conditions we can evaluate without a JVM.
+#[derive(Debug, Clone, Default)]
+struct Activation {
+    active_by_default: bool,
+    jdk: Option<String>,
+    os_family: Option<String>,
+    property: Option<(String, Option<String>)>,
+}
+
 #[derive(Debug, Clone, Default)]
 struct Model {
     group: Option<String>,
     artifact: String,
     version: Option<String>,
     parent: Option<(String, String, String)>,
+    /// `<parent><relativePath>`: where the parent lives on disk, when the
+    /// project is part of a reactor. `None` means Maven's default (`../pom.xml`).
+    parent_relative_path: Option<String>,
+    /// `<modules>`: child module directory names, when this is an aggregator.
+    modules: Vec<String>,
     properties: BTreeMap<String, String>,
     managed: Vec<Dependency>,
     dependencies: Vec<Dependency>,
+    profiles: Vec<Profile>,
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +180,121 @@ fn parse_dependency(node: &Xml) -> Option<Dependency> {
     })
 }
 
+fn parse_profile(node: &Xml) -> Option<Profile> {
+    let id = node.text("id")?;
+    let activation = node.child("activation").map(|activation| Activation {
+        active_by_default: activation.text("activeByDefault").as_deref() == Some("true"),
+        jdk: activation.text("jdk").filter(|value| !value.is_empty()),
+        os_family: activation
+            .child("os")
+            .and_then(|os| os.text("family").or_else(|| os.text("name")))
+            .filter(|value| !value.is_empty()),
+        property: activation.child("property").map(|property| {
+            (
+                property.text("name").unwrap_or_default(),
+                property.text("value").filter(|value| !value.is_empty()),
+            )
+        }),
+    });
+    let properties = node
+        .child("properties")
+        .map(|properties| {
+            properties
+                .children
+                .iter()
+                .map(|property| (property.name.clone(), property.text.trim().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let dependencies = node
+        .child("dependencies")
+        .map(|dependencies| {
+            dependencies
+                .children_named("dependency")
+                .filter_map(parse_dependency)
+                .collect()
+        })
+        .unwrap_or_default();
+    let managed = node
+        .child("dependencyManagement")
+        .and_then(|management| management.child("dependencies"))
+        .map(|dependencies| {
+            dependencies
+                .children_named("dependency")
+                .filter_map(parse_dependency)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Profile {
+        id,
+        activation,
+        properties,
+        managed,
+        dependencies,
+    })
+}
+
+/// Maven's OS families, folded to the three activation groups.
+fn os_family() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "mac",
+        _ => "unix",
+    }
+}
+
+/// Whether one profile activates, given the explicit `-P` list and `-D`
+/// system properties. JDK activation is never applied here: without a JVM we
+/// cannot know the running version, so it is reported rather than guessed.
+fn profile_active(
+    profile: &Profile,
+    explicit: &[String],
+    system: &BTreeMap<String, String>,
+) -> bool {
+    if explicit.iter().any(|name| name == &profile.id) {
+        return true;
+    }
+    let Some(activation) = &profile.activation else {
+        return false;
+    };
+    if let Some(family) = &activation.os_family {
+        return family.eq_ignore_ascii_case(os_family());
+    }
+    if let Some((name, wanted)) = &activation.property {
+        return system
+            .get(name)
+            .is_some_and(|value| wanted.as_deref().is_none_or(|wanted| wanted == value));
+    }
+    false
+}
+
+/// The profiles a POM activates. A `activeByDefault` profile is active only
+/// when nothing else in the same POM is.
+fn active_profiles<'a>(
+    model: &'a Model,
+    explicit: &[String],
+    system: &BTreeMap<String, String>,
+) -> Vec<&'a Profile> {
+    let active: Vec<&Profile> = model
+        .profiles
+        .iter()
+        .filter(|profile| profile_active(profile, explicit, system))
+        .collect();
+    if !active.is_empty() {
+        return active;
+    }
+    model
+        .profiles
+        .iter()
+        .filter(|profile| {
+            profile
+                .activation
+                .as_ref()
+                .is_some_and(|activation| activation.active_by_default)
+        })
+        .collect()
+}
+
 fn parse_model(body: &str) -> Result<Model, String> {
     let document = parse_xml(body)?;
     let project = document
@@ -167,6 +307,22 @@ fn parse_model(body: &str) -> Result<Model, String> {
             parent.text("version")?,
         ))
     });
+    let parent_relative_path = project
+        .child("parent")
+        .and_then(|parent| parent.text("relativePath"))
+        .filter(|value| !value.is_empty());
+    let modules = project
+        .child("modules")
+        .map(|modules| {
+            modules
+                .children_named("module")
+                .filter_map(|module| {
+                    let value = module.text.trim().to_string();
+                    (!value.is_empty()).then_some(value)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let properties = project
         .child("properties")
         .map(|properties| {
@@ -196,14 +352,26 @@ fn parse_model(body: &str) -> Result<Model, String> {
                 .collect()
         })
         .unwrap_or_default();
+    let profiles = project
+        .child("profiles")
+        .map(|profiles| {
+            profiles
+                .children_named("profile")
+                .filter_map(parse_profile)
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(Model {
         group: project.text("groupId"),
         artifact: project.text("artifactId").unwrap_or_default(),
         version: project.text("version"),
         parent,
+        parent_relative_path,
+        modules,
         properties,
         managed,
         dependencies,
+        profiles,
     })
 }
 
@@ -312,6 +480,9 @@ struct PomClient<'a> {
     http: &'a HttpClient,
     base: String,
     cache: HashMap<(String, String, String), Model>,
+    explicit_profiles: Vec<String>,
+    system_properties: BTreeMap<String, String>,
+    jdk_notes: Vec<String>,
 }
 
 impl<'a> PomClient<'a> {
@@ -325,7 +496,20 @@ impl<'a> PomClient<'a> {
             http,
             base,
             cache: HashMap::new(),
+            explicit_profiles: Vec::new(),
+            system_properties: BTreeMap::new(),
+            jdk_notes: Vec::new(),
         }
+    }
+
+    fn with_profiles(
+        mut self,
+        explicit_profiles: Vec<String>,
+        system_properties: BTreeMap<String, String>,
+    ) -> Self {
+        self.explicit_profiles = explicit_profiles;
+        self.system_properties = system_properties;
+        self
     }
 
     fn url(&self, group: &str, artifact: &str, version: &str) -> Result<String, String> {
@@ -400,38 +584,97 @@ impl<'a> PomClient<'a> {
         depth: usize,
         visiting: &mut HashSet<(String, String, String)>,
     ) -> Result<Model, String> {
-        if let Some((parent_group, parent_artifact, parent_version)) = model.parent.clone() {
-            let parent_version = interpolate(&parent_version, &model)?;
-            if parent_version.contains("${") {
+        if let Some((group, artifact, version)) = model.parent.clone() {
+            let resolved = interpolate(&version, &model)?;
+            if resolved.contains("${") {
                 return Err(format!(
-                    "parent version of {}:{} uses an unresolved property: {parent_version}",
+                    "parent version of {}:{} uses an unresolved property: {resolved}",
                     model.group.as_deref().unwrap_or("?"),
                     model.artifact
                 ));
             }
-            let parent = self.effective(
-                &parent_group,
-                &parent_artifact,
-                &parent_version,
-                depth + 1,
-                visiting,
-            )?;
-            let mut properties = parent.properties;
-            properties.extend(model.properties);
-            let mut managed = parent.managed;
-            managed.extend(model.managed);
-            model.properties = properties;
-            model.managed = managed;
-            if model.group.is_none() {
-                model.group = parent.group;
-            }
-            if model.version.is_none() {
-                model.version = parent.version;
-            }
-            model.parent = Some((parent_group, parent_artifact, parent_version));
+            let parent = self.effective(&group, &artifact, &resolved, depth + 1, visiting)?;
+            model = inherit_parent(model, parent, group, artifact, resolved);
         }
+        self.apply_profiles(&mut model);
         self.expand_imports(&mut model, depth, visiting)?;
         Ok(model)
+    }
+
+    /// `finish_model` for a project that is part of a reactor: the parent is
+    /// read from its local `relativePath` when that file exists, falling back
+    /// to Maven Central exactly as Maven does.
+    fn effective_local(
+        &mut self,
+        mut model: Model,
+        dir: &Path,
+        depth: usize,
+        visiting: &mut HashSet<(String, String, String)>,
+    ) -> Result<Model, String> {
+        if depth > MAX_PARENT_DEPTH {
+            return Err(format!("parent chain deeper than {MAX_PARENT_DEPTH}"));
+        }
+        if let Some((group, artifact, version)) = model.parent.clone() {
+            let resolved = interpolate(&version, &model)?;
+            if resolved.contains("${") {
+                return Err(format!(
+                    "parent version of {}:{} uses an unresolved property: {resolved}",
+                    model.group.as_deref().unwrap_or("?"),
+                    model.artifact
+                ));
+            }
+            let relative = model
+                .parent_relative_path
+                .clone()
+                .unwrap_or_else(|| "../pom.xml".to_string());
+            let candidate = dir.join(&relative);
+            if candidate.is_file() {
+                let body = read_local_pom(&candidate)?;
+                let parent_model = parse_model(&body)
+                    .map_err(|error| format!("{}: {error}", candidate.display()))?;
+                let parent_dir = candidate.parent().unwrap_or(dir);
+                let parent = self.effective_local(parent_model, parent_dir, depth + 1, visiting)?;
+                model = inherit_parent(model, parent, group, artifact, resolved);
+            } else {
+                let parent = self.effective(&group, &artifact, &resolved, depth + 1, visiting)?;
+                model = inherit_parent(model, parent, group, artifact, resolved);
+            }
+        }
+        self.apply_profiles(&mut model);
+        self.expand_imports(&mut model, depth, visiting)?;
+        Ok(model)
+    }
+
+    /// Active profiles override the merged model: properties win, managed and
+    /// dependencies append in profile order. JDK activation is noted, not
+    /// applied (no JVM to ask).
+    fn apply_profiles(&mut self, model: &mut Model) {
+        let active: Vec<Profile> =
+            active_profiles(model, &self.explicit_profiles, &self.system_properties)
+                .into_iter()
+                .cloned()
+                .collect();
+        for profile in &model.profiles {
+            if profile
+                .activation
+                .as_ref()
+                .is_some_and(|activation| activation.jdk.is_some())
+                && !self
+                    .explicit_profiles
+                    .iter()
+                    .any(|name| name == &profile.id)
+            {
+                self.jdk_notes.push(format!(
+                    "profile {}: JDK activation not checked",
+                    profile.id
+                ));
+            }
+        }
+        for profile in active {
+            model.properties.extend(profile.properties);
+            model.managed.extend(profile.managed);
+            model.dependencies.extend(profile.dependencies);
+        }
     }
 
     fn expand_imports(
@@ -474,6 +717,50 @@ impl<'a> PomClient<'a> {
     }
 }
 
+/// Fold a parent's effective model into its child, then apply profiles.
+fn inherit_parent(
+    mut model: Model,
+    parent: Model,
+    parent_group: String,
+    parent_artifact: String,
+    parent_version: String,
+) -> Model {
+    let mut properties = parent.properties;
+    properties.extend(model.properties);
+    let mut managed = parent.managed;
+    managed.extend(model.managed);
+    model.properties = properties;
+    model.managed = managed;
+    if model.group.is_none() {
+        model.group = parent.group;
+    }
+    if model.version.is_none() {
+        model.version = parent.version;
+    }
+    model.parent = Some((parent_group, parent_artifact, parent_version));
+    model
+}
+
+/// Read a local POM with the same 4 MiB cap as a fetched one.
+fn read_local_pom(path: &Path) -> Result<String, String> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if metadata.len() > MAX_POM_BYTES {
+        return Err(format!("POM larger than 4 MiB: {}", path.display()));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut body = String::new();
+    use std::io::Read as _;
+    file.take(MAX_POM_BYTES + 1)
+        .read_to_string(&mut body)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if body.len() as u64 > MAX_POM_BYTES {
+        return Err(format!("POM larger than 4 MiB: {}", path.display()));
+    }
+    Ok(body)
+}
+
 fn managed_version<'a>(model: &'a Model, dependency: &Dependency) -> Option<&'a str> {
     model
         .managed
@@ -509,6 +796,17 @@ fn followed(scope: Option<&str>) -> bool {
 /// version is refused because Maven ranges and metadata resolution are out of
 /// scope.
 pub fn plan(http: &HttpClient, input: &str) -> Result<PlanReport, String> {
+    plan_with(http, input, &[], &BTreeMap::new())
+}
+
+/// `plan` with the `-P` profiles and `-D` system properties a build would
+/// pass, which decide which profiles activate.
+pub fn plan_with(
+    http: &HttpClient,
+    input: &str,
+    profiles: &[String],
+    system_properties: &BTreeMap<String, String>,
+) -> Result<PlanReport, String> {
     let (coordinates, version) = input
         .rsplit_once('@')
         .map(|(coordinates, version)| (coordinates, Some(version)))
@@ -520,54 +818,69 @@ pub fn plan(http: &HttpClient, input: &str) -> Result<PlanReport, String> {
         .split_once(':')
         .ok_or_else(|| "Maven coordinates are group:artifact".to_string())?;
     let requested = format!("{group}:{artifact}@{version}");
-    let mut client = PomClient::new(http);
+    let mut client =
+        PomClient::new(http).with_profiles(profiles.to_vec(), system_properties.clone());
     let root_model = client
         .effective(group, artifact, version, 0, &mut HashSet::new())
         .map_err(|error| format!("could not resolve {requested}: {error}"))?;
     let root_id = format!("{group}:{artifact}@{version}");
-    Ok(build_report(
-        &mut client,
-        root_model,
-        root_id,
+    let notes = std::mem::take(&mut client.jdk_notes);
+    let roots = vec![(
+        root_id.clone(),
         format!("{group}:{artifact}"),
         version.to_string(),
+        root_model,
+    )];
+    Ok(build_report(
+        &mut client,
+        roots,
         requested,
+        &HashMap::new(),
+        notes,
     ))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build_report(
     client: &mut PomClient,
-    root_model: Model,
-    root_id: String,
-    root_name: String,
-    root_version: String,
+    roots: Vec<(String, String, String, Model)>, // id, name, version, effective model
     requested: String,
+    reactor: &HashMap<(String, String), (String, Model)>,
+    notes: Vec<String>,
 ) -> PlanReport {
+    let root = roots
+        .first()
+        .map(|(id, _, _, _)| id.clone())
+        .unwrap_or_default();
     let mut report = PlanReport {
         ecosystem: Ecosystem::Maven,
         requested,
-        root: root_id.clone(),
-        nodes: vec![PlannedNode {
-            id: root_id.clone(),
-            name: root_name.clone(),
-            version: root_version.clone(),
-            direct: true,
-            optional: false,
-            peer: false,
-        }],
+        root,
+        nodes: roots
+            .iter()
+            .map(|(id, name, version, _)| PlannedNode {
+                id: id.clone(),
+                name: name.clone(),
+                version: version.clone(),
+                direct: true,
+                optional: false,
+                peer: false,
+            })
+            .collect(),
         edges: Vec::new(),
         conflicts: Vec::new(),
         unresolved: Vec::new(),
         truncated: false,
+        notes,
     };
 
-    // Nearest definition wins: BFS visits shallower paths first, so the first
-    // version selected for a group:artifact is the one Maven would use at that
-    // distance. Later versions are recorded as conflicts, not expanded.
+    // Nearest definition wins: reactor members are chosen up front, so an
+    // internal dependency never resolves to Maven Central.
     let mut chosen: HashMap<(String, String), String> = HashMap::new();
-    if let Some((group, artifact)) = root_name.split_once(':') {
-        chosen.insert((group.to_string(), artifact.to_string()), root_version);
+    for (_, name, version, _) in &roots {
+        if let Some((group, artifact)) = name.split_once(':') {
+            chosen.insert((group.to_string(), artifact.to_string()), version.clone());
+        }
     }
     struct Queued {
         from: String,
@@ -576,12 +889,14 @@ fn build_report(
         exclusions: Vec<(String, String)>,
     }
     let mut queue = VecDeque::new();
-    queue.push_back(Queued {
-        from: root_id.clone(),
-        parent: root_model,
-        depth: 0,
-        exclusions: Vec::new(),
-    });
+    for (id, _, _, model) in &roots {
+        queue.push_back(Queued {
+            from: id.clone(),
+            parent: model.clone(),
+            depth: 0,
+            exclusions: Vec::new(),
+        });
+    }
 
     while let Some(item) = queue.pop_front() {
         for dependency in item.parent.dependencies.iter() {
@@ -665,81 +980,108 @@ fn build_report(
                 report.truncated = true;
                 continue;
             }
-            if let Some(existing) =
-                chosen.get(&(dependency.group.clone(), dependency.artifact.clone()))
+
+            // A reactor member resolves to its own module, never Central, and
+            // its version is the reactor's, whatever the declared range said.
+            let (model, child_id, final_version) = if let Some((version, model)) =
+                reactor.get(&(dependency.group.clone(), dependency.artifact.clone()))
             {
-                if existing != &declared {
+                (
+                    model.clone(),
+                    format!("{}:{}@{version}", dependency.group, dependency.artifact),
+                    version.clone(),
+                )
+            } else {
+                let model = match client.effective(
+                    &dependency.group,
+                    &dependency.artifact,
+                    &declared,
+                    item.depth + 1,
+                    &mut HashSet::new(),
+                ) {
+                    Ok(model) => model,
+                    Err(error) => {
+                        report.unresolved.push(Unresolved {
+                            from: item.from.clone(),
+                            name: name.clone(),
+                            range: declared.clone(),
+                            required: true,
+                            reason: error,
+                        });
+                        continue;
+                    }
+                };
+                (
+                    model,
+                    format!("{}:{}@{declared}", dependency.group, dependency.artifact),
+                    declared.clone(),
+                )
+            };
+
+            let is_reactor =
+                reactor.contains_key(&(dependency.group.clone(), dependency.artifact.clone()));
+            if !is_reactor
+                && let Some(existing) =
+                    chosen.get(&(dependency.group.clone(), dependency.artifact.clone()))
+            {
+                if existing != &final_version {
                     let entry = report
                         .conflicts
                         .iter_mut()
                         .find(|conflict| conflict.name == name);
                     match entry {
                         Some(conflict) => {
-                            if !conflict.versions.contains(&declared) {
-                                conflict.versions.push(declared);
+                            if !conflict.versions.contains(&final_version) {
+                                conflict.versions.push(final_version);
                             }
                         }
                         None => report.conflicts.push(Conflict {
                             name,
-                            versions: vec![existing.clone(), declared],
+                            versions: vec![existing.clone(), final_version],
                         }),
                     }
                 }
                 continue;
             }
+
             if report.nodes.len() >= MAX_NODES {
                 report.truncated = true;
                 break;
             }
-            let child_id = format!("{}:{}@{}", dependency.group, dependency.artifact, declared);
-            let model = match client.effective(
-                &dependency.group,
-                &dependency.artifact,
-                &declared,
-                item.depth + 1,
-                &mut HashSet::new(),
-            ) {
-                Ok(model) => model,
-                Err(error) => {
-                    report.unresolved.push(Unresolved {
-                        from: item.from.clone(),
-                        name: name.clone(),
-                        range: declared.clone(),
-                        required: true,
-                        reason: error,
-                    });
-                    continue;
-                }
-            };
-            chosen.insert(
-                (dependency.group.clone(), dependency.artifact.clone()),
-                declared.clone(),
-            );
-            report.nodes.push(PlannedNode {
-                id: child_id.clone(),
-                name: name.clone(),
-                version: declared.clone(),
-                direct: item.from == root_id,
-                optional: false,
-                peer: false,
-            });
+            let already_a_node = report.nodes.iter().any(|node| node.id == child_id);
+            if !already_a_node {
+                report.nodes.push(PlannedNode {
+                    id: child_id.clone(),
+                    name: name.clone(),
+                    version: final_version.clone(),
+                    direct: item.depth == 0,
+                    optional: false,
+                    peer: false,
+                });
+            }
             report.edges.push(PlannedEdge {
                 from: item.from.clone(),
                 to: child_id.clone(),
                 range: dependency
                     .version
                     .clone()
-                    .unwrap_or_else(|| declared.clone()),
+                    .unwrap_or_else(|| final_version.clone()),
                 kind: PlanEdgeKind::Normal,
             });
-            let mut exclusions = item.exclusions.clone();
-            exclusions.extend(dependency.exclusions.iter().cloned());
-            queue.push_back(Queued {
-                from: child_id,
-                parent: model,
-                depth: item.depth + 1,
-                exclusions,
-            });
+            if !is_reactor {
+                chosen.insert(
+                    (dependency.group.clone(), dependency.artifact.clone()),
+                    final_version.clone(),
+                );
+                let mut exclusions = item.exclusions.clone();
+                exclusions.extend(dependency.exclusions.iter().cloned());
+                queue.push_back(Queued {
+                    from: child_id,
+                    parent: model,
+                    depth: item.depth + 1,
+                    exclusions,
+                });
+            }
         }
     }
 
@@ -751,6 +1093,16 @@ fn build_report(
 /// exists only next to the project (a multi-module reactor) is reported as
 /// unresolved rather than approximated.
 pub fn plan_pom(http: &HttpClient, path: &Path) -> Result<PlanReport, String> {
+    plan_pom_with(http, path, &[], &BTreeMap::new())
+}
+
+/// `plan_pom` with the `-P` profiles and `-D` system properties.
+pub fn plan_pom_with(
+    http: &HttpClient,
+    path: &Path,
+    profiles: &[String],
+    system_properties: &BTreeMap<String, String>,
+) -> Result<PlanReport, String> {
     let metadata = std::fs::metadata(path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     if metadata.len() > MAX_POM_BYTES {
@@ -767,23 +1119,98 @@ pub fn plan_pom(http: &HttpClient, path: &Path) -> Result<PlanReport, String> {
         return Err(format!("POM larger than 4 MiB: {}", path.display()));
     }
     let raw = parse_model(&body).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut client = PomClient::new(http);
-    let model = client.finish_model(raw, 0, &mut HashSet::new())?;
-    let name = match &model.group {
-        Some(group) if !model.artifact.is_empty() => format!("{group}:{}", model.artifact),
-        _ if !model.artifact.is_empty() => model.artifact.clone(),
-        _ => "project".to_string(),
+    let root_dir = path.parent().unwrap_or(Path::new("."));
+    let mut client =
+        PomClient::new(http).with_profiles(profiles.to_vec(), system_properties.clone());
+    let root_model = client.effective_local(raw, root_dir, 0, &mut HashSet::new())?;
+
+    // The reactor: the aggregator and every `<module>` that exists on disk,
+    // so an internal dependency resolves to the module, not Maven Central.
+    let name_of = |model: &Model| -> String {
+        match &model.group {
+            Some(group) if !model.artifact.is_empty() => format!("{group}:{}", model.artifact),
+            _ if !model.artifact.is_empty() => model.artifact.clone(),
+            _ => "project".to_string(),
+        }
     };
-    let version = model.version.clone().unwrap_or_else(|| "local".to_string());
-    let root_id = format!("{name}@{version}");
-    Ok(build_report(
+    let root_name = name_of(&root_model);
+    let root_version = root_model
+        .version
+        .clone()
+        .unwrap_or_else(|| "local".to_string());
+    let root_id = format!("{root_name}@{root_version}");
+    let mut roots = vec![(
+        root_id.clone(),
+        root_name.clone(),
+        root_version.clone(),
+        root_model.clone(),
+    )];
+    let mut reactor: HashMap<(String, String), (String, Model)> = HashMap::new();
+    if let Some((group, artifact)) = root_name.split_once(':') {
+        reactor.insert(
+            (group.to_string(), artifact.to_string()),
+            (root_version.clone(), root_model.clone()),
+        );
+    }
+
+    let mut module_ids: Vec<String> = Vec::new();
+    for module in root_model.modules.clone() {
+        let module_pom = root_dir.join(&module).join("pom.xml");
+        if !module_pom.is_file() {
+            continue;
+        }
+        let module_body = read_local_pom(&module_pom)?;
+        let module_raw = parse_model(&module_body)
+            .map_err(|error| format!("{}: {error}", module_pom.display()))?;
+        let module_model = client.effective_local(
+            module_raw,
+            module_pom.parent().unwrap_or(root_dir),
+            0,
+            &mut HashSet::new(),
+        )?;
+        let module_name = name_of(&module_model);
+        let module_version = module_model
+            .version
+            .clone()
+            .unwrap_or_else(|| "local".to_string());
+        let module_id = format!("{module_name}@{module_version}");
+        module_ids.push(module_id.clone());
+        roots.push((
+            module_id,
+            module_name.clone(),
+            module_version.clone(),
+            module_model.clone(),
+        ));
+        if let Some((group, artifact)) = module_name.split_once(':') {
+            reactor.insert(
+                (group.to_string(), artifact.to_string()),
+                (module_version, module_model),
+            );
+        }
+    }
+
+    let notes = std::mem::take(&mut client.jdk_notes);
+    let mut report = build_report(
         &mut client,
-        model,
-        root_id,
-        name,
-        version,
+        roots,
         path.display().to_string(),
-    ))
+        &reactor,
+        notes,
+    );
+    // The aggregator owns each module: an aggregation edge, unless the module
+    // is already reached by a dependency edge from elsewhere in the reactor.
+    for module_id in module_ids {
+        if report.edges.iter().any(|edge| edge.to == module_id) {
+            continue;
+        }
+        report.edges.push(PlannedEdge {
+            from: root_id.clone(),
+            to: module_id,
+            range: root_version.clone(),
+            kind: PlanEdgeKind::Normal,
+        });
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -920,5 +1347,240 @@ mod tests {
         let exclusions = vec![("*".to_string(), "leaf".to_string())];
         assert!(excluded(&exclusions, "com.example", "leaf"));
         assert!(!excluded(&exclusions, "com.example", "other"));
+    }
+
+    const PROFILE_POM: &str = r#"<project>
+  <groupId>com.example</groupId>
+  <artifactId>app</artifactId>
+  <version>1.0.0</version>
+  <profiles>
+    <profile>
+      <id>win</id>
+      <activation><os><family>windows</family></os></activation>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>win-lib</artifactId><version>1.0</version></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>fast</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>fast-lib</artifactId><version>1.0</version></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>opt</id>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>opt-lib</artifactId><version>1.0</version></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>jdk8</id>
+      <activation><jdk>[1.8,)</jdk></activation>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>jdk-lib</artifactId><version>1.0</version></dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>"#;
+
+    fn profile_ids<'a>(profiles: impl IntoIterator<Item = &'a Profile>) -> Vec<&'a str> {
+        profiles
+            .into_iter()
+            .map(|profile| profile.id.as_str())
+            .collect()
+    }
+
+    fn finished(
+        body: &str,
+        explicit: &[String],
+        system: &BTreeMap<String, String>,
+    ) -> (Model, Vec<String>) {
+        let raw = parse_model(body).unwrap();
+        let http = crate::http::HttpClient::for_test(None);
+        let mut client = PomClient::new(&http).with_profiles(explicit.to_vec(), system.clone());
+        let model = client
+            .finish_model(raw, 0, &mut HashSet::new())
+            .expect("finish_model");
+        (model, client.jdk_notes)
+    }
+
+    fn dependency_artifacts(model: &Model) -> Vec<&str> {
+        model
+            .dependencies
+            .iter()
+            .map(|dependency| dependency.artifact.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn profiles_are_parsed_with_their_activation() {
+        let model = parse_model(PROFILE_POM).unwrap();
+        assert_eq!(
+            profile_ids(&model.profiles),
+            vec!["win", "fast", "opt", "jdk8"]
+        );
+        let win = &model.profiles[0];
+        assert_eq!(
+            win.activation.as_ref().unwrap().os_family.as_deref(),
+            Some("windows")
+        );
+        assert!(
+            model.profiles[1]
+                .activation
+                .as_ref()
+                .unwrap()
+                .active_by_default
+        );
+        assert!(model.profiles[3].activation.as_ref().unwrap().jdk.is_some());
+    }
+
+    #[test]
+    fn an_os_activated_profile_matches_only_its_family() {
+        let model = parse_model(PROFILE_POM).unwrap();
+        let active = active_profiles(&model, &[], &BTreeMap::new());
+        // On unix, `win` is off; `fast` (activeByDefault) and nothing else is on.
+        let ids = profile_ids(active);
+        assert!(!ids.contains(&"win"), "{ids:?}");
+        assert!(ids.contains(&"fast"), "{ids:?}");
+        assert!(!ids.contains(&"opt"), "{ids:?}");
+    }
+
+    #[test]
+    fn an_explicit_profile_wins_over_active_by_default() {
+        let model = parse_model(PROFILE_POM).unwrap();
+        let explicit = vec!["win".to_string()];
+        let active = active_profiles(&model, &explicit, &BTreeMap::new());
+        let ids = profile_ids(active);
+        assert!(ids.contains(&"win"), "{ids:?}");
+        // activeByDefault is suppressed once anything else is active.
+        assert!(!ids.contains(&"fast"), "{ids:?}");
+    }
+
+    #[test]
+    fn a_property_activated_profile_needs_the_system_property() {
+        let body = r#"<project>
+  <groupId>g</groupId><artifactId>a</artifactId><version>1</version>
+  <profiles>
+    <profile>
+      <id>p</id>
+      <activation><property><name>skip.tests</name><value>true</value></property></activation>
+      <dependencies>
+        <dependency><groupId>org.example</groupId><artifactId>p-lib</artifactId><version>1</version></dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>"#;
+        let without = finished(body, &[], &BTreeMap::new()).0;
+        assert!(!dependency_artifacts(&without).contains(&"p-lib"));
+        let mut system = BTreeMap::new();
+        system.insert("skip.tests".to_string(), "true".to_string());
+        let with = finished(body, &[], &system).0;
+        assert!(dependency_artifacts(&with).contains(&"p-lib"));
+    }
+
+    #[test]
+    fn finish_model_applies_active_profile_dependencies() {
+        let (model, _) = finished(PROFILE_POM, &[], &BTreeMap::new());
+        let artifacts = dependency_artifacts(&model);
+        assert!(artifacts.contains(&"fast-lib"), "{artifacts:?}");
+        assert!(!artifacts.contains(&"win-lib"), "{artifacts:?}");
+        assert!(!artifacts.contains(&"opt-lib"), "{artifacts:?}");
+        assert!(!artifacts.contains(&"jdk-lib"), "{artifacts:?}");
+    }
+
+    #[test]
+    fn a_jdk_activated_profile_is_noted_not_applied() {
+        let (model, notes) = finished(PROFILE_POM, &[], &BTreeMap::new());
+        assert!(!dependency_artifacts(&model).contains(&"jdk-lib"));
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("jdk8") && note.contains("not checked")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_reactor_resolves_modules_and_internal_dependencies_locally() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project>
+  <groupId>com.example</groupId><artifactId>app</artifactId><version>1.0.0</version>
+  <modules><module>core</module></modules>
+  <dependencies>
+    <dependency><groupId>com.example</groupId><artifactId>core</artifactId><version>1.0.0</version></dependency>
+  </dependencies>
+</project>"#,
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("core")).unwrap();
+        std::fs::write(
+            root.join("core/pom.xml"),
+            r#"<project>
+  <parent><groupId>com.example</groupId><artifactId>app</artifactId><version>1.0.0</version></parent>
+  <artifactId>core</artifactId>
+</project>"#,
+        )
+        .unwrap();
+
+        let http = crate::http::HttpClient::for_test(None);
+        let report = plan_pom(&http, &root.join("pom.xml")).unwrap();
+        let names: Vec<&str> = report.nodes.iter().map(|node| node.name.as_str()).collect();
+        assert!(names.contains(&"com.example:core"), "{names:?}");
+        assert!(report.unresolved.is_empty(), "{:?}", report.unresolved);
+        assert!(
+            report
+                .edges
+                .iter()
+                .any(|edge| edge.from.ends_with("app@1.0.0") && edge.to.ends_with("core@1.0.0")),
+            "{:?}",
+            report.edges
+        );
+    }
+
+    #[test]
+    fn a_module_with_no_internal_dependency_gets_an_aggregation_edge() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project>
+  <groupId>com.example</groupId><artifactId>app</artifactId><version>1.0.0</version>
+  <modules><module>standalone</module></modules>
+</project>"#,
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("standalone")).unwrap();
+        std::fs::write(
+            root.join("standalone/pom.xml"),
+            r#"<project>
+  <parent><groupId>com.example</groupId><artifactId>app</artifactId><version>1.0.0</version></parent>
+  <artifactId>standalone</artifactId>
+</project>"#,
+        )
+        .unwrap();
+
+        let http = crate::http::HttpClient::for_test(None);
+        let report = plan_pom(&http, &root.join("pom.xml")).unwrap();
+        assert!(
+            report
+                .nodes
+                .iter()
+                .any(|node| node.name == "com.example:standalone"),
+            "{:?}",
+            report.nodes
+        );
+        assert!(
+            report
+                .edges
+                .iter()
+                .any(|edge| edge.from.ends_with("app@1.0.0")
+                    && edge.to.ends_with("standalone@1.0.0")),
+            "{:?}",
+            report.edges
+        );
     }
 }
