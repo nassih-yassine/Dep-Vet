@@ -2,6 +2,13 @@
 
 ## 1.0.0 — 2026-12-01
 
+- **npm 1.0.0 was published from a workstation, without provenance.** The
+  `npm-publish` job failed with `ENEEDAUTH` again (account 2FA blocks trusted
+  publishing, and the environment has no token). The package was rebuilt from
+  the attested release assets with `scripts/build-npm-packages.py`, checksums
+  and attestations verified, and published by hand as
+  `@nassihyas/dep-vet@1.0.0`. Same binaries, no provenance attestation.
+
 - **`plan maven` resolves multi-module reactors and profiles.** A local
   `<parent>` is read from its `relativePath` (default `../pom.xml`) before
   falling back to Central, `<modules>` are walked into an effective reactor,
