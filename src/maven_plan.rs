@@ -1439,10 +1439,12 @@ mod tests {
     fn an_os_activated_profile_matches_only_its_family() {
         let model = parse_model(PROFILE_POM).unwrap();
         let active = active_profiles(&model, &[], &BTreeMap::new());
-        // On unix, `win` is off; `fast` (activeByDefault) and nothing else is on.
+        // `win` activates on windows only; `fast` (activeByDefault) is the
+        // fallback everywhere else; `opt` has no activation and never applies.
         let ids = profile_ids(active);
-        assert!(!ids.contains(&"win"), "{ids:?}");
-        assert!(ids.contains(&"fast"), "{ids:?}");
+        let on_windows = os_family() == "windows";
+        assert_eq!(ids.contains(&"win"), on_windows, "{ids:?}");
+        assert_eq!(ids.contains(&"fast"), !on_windows, "{ids:?}");
         assert!(!ids.contains(&"opt"), "{ids:?}");
     }
 
@@ -1483,8 +1485,13 @@ mod tests {
     fn finish_model_applies_active_profile_dependencies() {
         let (model, _) = finished(PROFILE_POM, &[], &BTreeMap::new());
         let artifacts = dependency_artifacts(&model);
-        assert!(artifacts.contains(&"fast-lib"), "{artifacts:?}");
-        assert!(!artifacts.contains(&"win-lib"), "{artifacts:?}");
+        let on_windows = os_family() == "windows";
+        assert_eq!(artifacts.contains(&"win-lib"), on_windows, "{artifacts:?}");
+        assert_eq!(
+            artifacts.contains(&"fast-lib"),
+            !on_windows,
+            "{artifacts:?}"
+        );
         assert!(!artifacts.contains(&"opt-lib"), "{artifacts:?}");
         assert!(!artifacts.contains(&"jdk-lib"), "{artifacts:?}");
     }
