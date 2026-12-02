@@ -669,7 +669,9 @@ workflow, and scans the MCP configs on every push. The generated
 
 ## Roadmap
 
-- Multi-module Maven reactor resolution and profile evaluation.
+Maven version ranges and `LATEST`/`RELEASE` resolution, and JDK-based profile
+activation (a JVM is not present). Those are the only unbuilt features; the
+limits tables describe what registries publish, not missing work.
 
 ## License
 

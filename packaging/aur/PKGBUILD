@@ -1,6 +1,6 @@
 # Maintainer: nassih-yassine <https://github.com/nassih-yassine>
 pkgname=dep-vet-bin
-pkgver=0.16.1
+pkgver=1.0.0
 pkgrel=1
 pkgdesc="Check a dependency's risk before it enters your lockfile"
 arch=('x86_64' 'aarch64')
@@ -11,8 +11,8 @@ conflicts=('dep-vet')
 options=('!strip' '!debug')
 source_x86_64=("${url}/releases/download/v${pkgver}/dep-vet-x86_64-unknown-linux-musl.tar.xz")
 source_aarch64=("${url}/releases/download/v${pkgver}/dep-vet-aarch64-unknown-linux-musl.tar.xz")
-sha256sums_x86_64=('f694c6ce39c6a6a1ed2404ae4781a1b7bce528e9fb772671e4b36ae60b55590c')
-sha256sums_aarch64=('3589f678a2f7acb1ac49d3d88b93f09da7d09372fb292fb2c23f6cd4db4932f1')
+sha256sums_x86_64=('9e57cf353fca86f473fe61520b808b8452d9e31431dce21e99842334c8e3a754')
+sha256sums_aarch64=('9a2078c6f31be7359a6d8afab301fb18f1f06c077d3aafdf27ac03c4ce42fa79')
 
 package() {
   local target
