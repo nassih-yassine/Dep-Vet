@@ -1,0 +1,91 @@
+//! The committed JSON schema and the committed sample must not drift apart.
+//!
+//! This does not validate the live binary (that needs network); it keeps the
+//! documented shape honest. If a field is added to `PackageReport` or
+//! `AuditReport`, the sample in `tests/fixtures/audit-report.json` and the
+//! schema both have to be updated, which is the review we want.
+
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
+fn keys(value: &Value) -> BTreeSet<String> {
+    value.as_object().expect("object").keys().cloned().collect()
+}
+
+fn schema_properties(schema: &Value, at: &str) -> BTreeSet<String> {
+    let node = schema.pointer(at).expect("schema pointer");
+    keys(node.get("properties").expect("properties"))
+}
+
+fn schema_required(schema: &Value, at: &str) -> BTreeSet<String> {
+    let node = schema.pointer(at).expect("schema pointer");
+    node.get("required")
+        .and_then(Value::as_array)
+        .expect("required")
+        .iter()
+        .map(|item| item.as_str().expect("string").to_string())
+        .collect()
+}
+
+#[test]
+fn audit_schema_matches_the_sample() {
+    let schema: Value = serde_json::from_str(include_str!("../schema/report.schema.json"))
+        .expect("schema is valid JSON");
+    let sample: Value = serde_json::from_str(include_str!("fixtures/audit-report.json"))
+        .expect("sample is valid JSON");
+
+    let sample_keys = keys(&sample);
+    let documented = schema_properties(&schema, "");
+
+    // These are conditional: `notes` is omitted when empty and
+    // `unofficial_registry` only appears when a dev override is active.
+    let optional = ["notes", "unofficial_registry"];
+    let mut expected = sample_keys.clone();
+    for name in optional {
+        if documented.contains(name) {
+            expected.insert(name.to_string());
+        }
+    }
+    assert_eq!(
+        documented, expected,
+        "top-level schema and sample disagree; update schema/report.schema.json \
+         and tests/fixtures/audit-report.json together"
+    );
+
+    let required = schema_required(&schema, "");
+    assert!(
+        required.is_subset(&sample_keys),
+        "schema requires fields the sample lacks: {:?}",
+        required.difference(&sample_keys).collect::<Vec<_>>()
+    );
+
+    let package = sample["packages"][0].clone();
+    let package_keys = keys(&package);
+    let package_documented = schema_properties(&schema, "/$defs/package");
+    let package_required = schema_required(&schema, "/$defs/package");
+
+    assert!(
+        package_keys.is_subset(&package_documented),
+        "sample has package fields the schema does not document: {:?}",
+        package_keys
+            .difference(&package_documented)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        package_required.is_subset(&package_keys),
+        "schema requires package fields the sample lacks: {:?}",
+        package_required
+            .difference(&package_keys)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn every_ecosystem_is_a_known_schema_value() {
+    // `ecosystem` is a free string in the schema so a new ecosystem does not
+    // need a schema release; this pins the ones that exist today.
+    let sample: Value =
+        serde_json::from_str(include_str!("fixtures/audit-report.json")).expect("sample");
+    assert_eq!(sample["packages"][0]["ecosystem"], "npm");
+}

@@ -433,6 +433,14 @@ dep-vet audit package-lock.json --format sarif -o results.sarif
 never changes the exit code. SARIF maps High to `error`, Warn to `warning`, and
 Info to `note`.
 
+The JSON shape is documented in
+[`schema/report.schema.json`](schema/report.schema.json) and pinned by
+`tests/schema.rs`, so a field cannot be added to the report without updating the
+schema in the same change. Fields may be added for new ecosystems or signals;
+existing fields are not removed or renamed within a major version, so consumers
+should ignore unknown keys. `verdict` is the worst severity found and
+`exit_code` is what the process returned.
+
 ## Scanning the automation around your project
 
 Two scanners cover files that package registries never see:

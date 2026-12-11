@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nassih-yassine/Dep-Vet/schema/report.schema.json",
+  "title": "dep-vet audit report",
+  "description": "Output of `dep-vet audit <lockfile> --format json`. Fields may be added for new ecosystems or signals; existing fields are not removed or renamed within a major version. Consumers should ignore unknown keys. `verdict` is the worst severity found and `exit_code` is what the process returned.",
+  "type": "object",
+  "required": ["lockfile", "packages", "errors", "verdict", "exit_code"],
+  "properties": {
+    "lockfile": {
+      "type": "string",
+      "description": "Path as it was given on the command line."
+    },
+    "packages": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/package" }
+    },
+    "errors": {
+      "type": "array",
+      "description": "Lockfile or registry failures that prevented a verdict.",
+      "items": { "type": "object" }
+    },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Deliberate omissions that do not affect the verdict. Omitted when empty."
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["ok", "info", "warn", "critical"]
+    },
+    "exit_code": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "unofficial_registry": {
+      "type": "boolean",
+      "description": "Present and true only when a development registry override is active; results are then not production registry data."
+    }
+  },
+  "$defs": {
+    "package": {
+      "type": "object",
+      "required": [
+        "ecosystem",
+        "name",
+        "version",
+        "first_published_at",
+        "published_at",
+        "weekly_downloads",
+        "maintainers",
+        "publisher",
+        "install_scripts",
+        "repository",
+        "deprecated",
+        "provenance",
+        "scorecard",
+        "license",
+        "advisories",
+        "hidden_advisories",
+        "registry_url",
+        "findings"
+      ],
+      "properties": {
+        "ecosystem": { "type": "string" },
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "first_published_at": { "type": ["integer", "null"], "description": "Unix seconds." },
+        "published_at": { "type": ["integer", "null"], "description": "Unix seconds for the installed version." },
+        "weekly_downloads": { "type": ["integer", "null"] },
+        "maintainers": { "type": "array", "items": { "type": "string" } },
+        "publisher": { "type": ["string", "null"] },
+        "install_scripts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "command"],
+            "properties": {
+              "name": { "type": "string" },
+              "command": { "type": "string" }
+            }
+          }
+        },
+        "repository": { "type": ["string", "null"] },
+        "deprecated": { "type": ["string", "null"] },
+        "provenance": {
+          "type": "string",
+          "description": "Presence of an attestation, never a cryptographic verdict in this field."
+        },
+        "attestation_subject_matches": {
+          "type": "boolean",
+          "description": "Present only when a published attestation names this tarball; absence never means verified."
+        },
+        "scorecard": {
+          "type": "object",
+          "properties": {
+            "overall": { "type": ["number", "null"] },
+            "date": { "type": ["string", "null"] },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "score": { "type": "number" }
+                }
+              }
+            }
+          }
+        },
+        "license": { "type": ["string", "null"] },
+        "advisories": { "type": "array", "items": { "type": "object" } },
+        "hidden_advisories": { "type": "integer" },
+        "registry_url": { "type": ["string", "null"] },
+        "findings": { "type": "array", "items": { "type": "object" } }
+      }
+    }
+  }
+}
