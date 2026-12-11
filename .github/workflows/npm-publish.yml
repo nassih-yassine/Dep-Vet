@@ -112,13 +112,20 @@ jobs:
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
           expected="$VERSION"
+          # npm's CDN serves (and briefly caches) a 404 for a tarball right after
+          # publish. A cache-busting query turns that into either a real answer
+          # or a real failure, so this loop measures the registry, not the edge.
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            got="$(npx -y "@nassihyas/dep-vet@$expected" --version 2>/dev/null || true)"
-            case "$got" in
-              *"dep-vet $expected"*) break ;;
-            esac
+            code="$(curl -s -o /dev/null -w '%{http_code}' -r 0-1024 \
+              "https://registry.npmjs.org/@nassihyas/dep-vet/-/dep-vet-${expected}.tgz?probe=${attempt}-$(date +%s)")"
+            [ "$code" = "206" ] || [ "$code" = "200" ] && break
             sleep 30
           done
+          if [ "$code" != "206" ] && [ "$code" != "200" ]; then
+            echo "::error::npm tarball for $expected returned $code"
+            exit 1
+          fi
+          echo "tarball serves $code"
           got="$(npx -y "@nassihyas/dep-vet@$expected" --version)"
           case "$got" in
             *"dep-vet $expected"*) echo "npm serves $expected" ;;
