@@ -212,3 +212,16 @@ fn path_helper_is_stable() {
     // Guards against a test that silently reads from a different root.
     assert!(Path::new(&repo_root()).join("Cargo.toml").is_file());
 }
+
+#[test]
+fn ci_dogfood_uses_the_base_revision_policy_on_pull_requests() {
+    let ci = read(".github/workflows/ci.yml");
+    assert!(
+        ci.contains("origin/$BASE_REF:.depvet.toml"),
+        "the dogfood job must evaluate the base revision's .depvet.toml, not the PR's"
+    );
+    assert!(
+        ci.contains("rm -f .depvet.toml"),
+        "removing the path first stops a committed symlink from redirecting the write"
+    );
+}

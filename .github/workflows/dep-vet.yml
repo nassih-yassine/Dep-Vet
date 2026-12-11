@@ -108,7 +108,11 @@ jobs:
             echo "::error::invalid base ref '$base'"
             exit 3
           fi
+          # Remove the path first: a pull request may commit .depvet.toml as a
+          # symlink, and a plain redirection would follow it and clobber the
+          # link target on a self-hosted runner.
           if git cat-file -e "$base:.depvet.toml" 2>/dev/null; then
+            rm -f .depvet.toml
             git show --no-ext-diff --end-of-options "$base:.depvet.toml" > .depvet.toml
             echo "policy: using .depvet.toml from $base"
           else

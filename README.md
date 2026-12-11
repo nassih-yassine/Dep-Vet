@@ -314,7 +314,7 @@ max_download_mb = 25
 max_total_mb = 100
 max_entries = 10000
 max_file_mb = 5
-max_decompressed_mb = 200
+max_decompressed_mb = 200   # config may raise caps up to 256; see inspect
 disabled_rules = ["PY-IMPORT-001"]
 ```
 
@@ -345,7 +345,11 @@ times come from that document; fields it cannot answer (maintainers, license,
 repository) are reported as `not checked`.
 
 `match` is matched against the package name; the first matching entry wins, and
-entries in the per-user file win over the repository's. Credentials are never
+entries in the per-user file win over the repository's. A plain (non-scoped)
+pattern is a prefix only in the per-user file, where you wrote it: a repository
+file must name the package exactly, so a pull request cannot declare `lod` and
+silently route `lodash` to a host it controls. Scope patterns always match the
+whole scope. Credentials are never
 read from a repository file: put the same entry in
 `~/.config/dep-vet/registries.toml` and add
 

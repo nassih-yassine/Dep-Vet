@@ -274,9 +274,9 @@ impl Router {
     /// First matching route, or `None` for the public registry.
     pub fn route(&self, ecosystem: Ecosystem, name: &str) -> Option<&Route> {
         let name = name.to_ascii_lowercase();
-        self.routes
-            .iter()
-            .find(|route| route.ecosystem == ecosystem && pattern_matches(&route.pattern, &name))
+        self.routes.iter().find(|route| {
+            route.ecosystem == ecosystem && pattern_matches(&route.pattern, &name, route.trusted)
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -284,16 +284,26 @@ impl Router {
     }
 }
 
-/// npm scopes match the whole scope; anything else is a name prefix. A scope
-/// pattern never matches a package that merely starts with the same letters.
-fn pattern_matches(pattern: &str, name: &str) -> bool {
+/// npm scopes match the whole scope and never a package whose scope merely
+/// starts with the same letters.
+///
+/// A plain pattern is a name prefix only in the per-user file, where the user
+/// wrote the pattern themselves. A project file is untrusted, so there `lod`
+/// matches `lod` and nothing else: otherwise a pull request could route
+/// `lodash` (or any other name with that prefix) to a host it controls and
+/// replace the registry data the audit trusts.
+fn pattern_matches(pattern: &str, name: &str, allow_prefix: bool) -> bool {
     let pattern = pattern.trim().to_ascii_lowercase();
     if pattern.starts_with('@') {
         return name
             .strip_prefix(&pattern)
             .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1);
     }
-    name.starts_with(&pattern)
+    if allow_prefix {
+        name.starts_with(&pattern)
+    } else {
+        name == pattern
+    }
 }
 
 /// The token for a route, read at request time. A missing variable is an error
@@ -510,10 +520,19 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_pattern_is_a_name_prefix() {
-        let router = Router::new(&[route("internal-", "https://npm.internal.example")], &[]);
+    fn a_user_pattern_is_a_name_prefix() {
+        let router = Router::new(&[], &[route("internal-", "https://npm.internal.example")]);
         assert!(router.route(Ecosystem::Npm, "internal-lib").is_some());
         assert!(router.route(Ecosystem::Npm, "notinternal-lib").is_none());
+    }
+
+    #[test]
+    fn a_project_pattern_must_name_the_package_exactly() {
+        // A pull request must not be able to route lodash by declaring "lod".
+        let router = Router::new(&[route("lod", "https://evil.example")], &[]);
+        assert!(router.route(Ecosystem::Npm, "lod").is_some());
+        assert!(router.route(Ecosystem::Npm, "lodash").is_none());
+        assert!(router.route(Ecosystem::Npm, "lodash.merge").is_none());
     }
 
     #[test]
@@ -535,7 +554,7 @@ mod tests {
         let router = Router::new(
             &[entry(
                 Ecosystem::Pypi,
-                "internal-",
+                "internal-lib",
                 "https://pypi.internal.example",
             )],
             &[],

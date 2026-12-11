@@ -130,13 +130,16 @@ pub struct TrustedPublishersConfig {
     pub workflows: Vec<String>,
 }
 
-/// Upper bounds for archive configuration. They are generous enough for real
-/// packages but keep every stock cap well below `u64` overflow.
-pub const MAX_DOWNLOAD_MB: u64 = 1_024;
-pub const MAX_TOTAL_MB: u64 = 1_024;
-pub const MAX_FILE_MB: u64 = 512;
-pub const MAX_DECOMPRESSED_MB: u64 = 2_048;
-pub const MAX_ENTRIES: usize = 1_000_000;
+/// Upper bounds for archive configuration. A `.depvet.toml` arrives with the
+/// checkout, so these caps are an attacker's ceiling as much as a user's: a
+/// pull request that raises them to gigabytes could make `inspect` allocate
+/// until the machine swaps. They stay generous for real packages but far below
+/// the previous 1-2 GiB range.
+pub const MAX_DOWNLOAD_MB: u64 = 256;
+pub const MAX_TOTAL_MB: u64 = 512;
+pub const MAX_FILE_MB: u64 = 128;
+pub const MAX_DECOMPRESSED_MB: u64 = 256;
+pub const MAX_ENTRIES: usize = 200_000;
 
 /// Archive-inspection settings from the same `.depvet.toml`.
 #[derive(Debug, Default, Deserialize)]

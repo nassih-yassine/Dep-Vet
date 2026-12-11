@@ -368,6 +368,9 @@ pub fn is_public_ip(address: IpAddr) -> bool {
                 || address.is_multicast()
                 || (segments[0] & 0xfe00) == 0xfc00
                 || (segments[0] & 0xffc0) == 0xfe80
+                // Deprecated site-local fec0::/10: still routed inside some
+                // legacy networks, so it is not public.
+                || (segments[0] & 0xffc0) == 0xfec0
             {
                 return false;
             }
@@ -661,6 +664,8 @@ mod tests {
             "2001:30::1",
             "5f00::1",
             "5f01::1",
+            "fec0::1",
+            "fec0:0:0:ffff::1",
             "192.88.99.1",
             "::",
             "::1",

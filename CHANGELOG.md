@@ -10,6 +10,23 @@
   cold run under GNU `/usr/bin/time -v`. It is opt-in because it doubles the
   cold cost, and it prints `unavailable` instead of inventing a number.
 
+- **A repository's registry route must name the package exactly.** Plain
+  `match` patterns were applied as prefixes everywhere, so a pull request could
+  declare `match = "lod"` and route `lodash` to a host it controls, replacing
+  the metadata the audit trusts. Prefix matching now applies only to the
+  per-user file; a project file matches exact names.
+
+- **Site-local IPv6 (`fec0::/10`) is no longer treated as public**, and the
+  archive-limit ceiling a `.depvet.toml` may set is lowered (256 MiB
+  decompressed, 512 MiB total, 128 MiB per file) so a checked-in config cannot
+  turn `inspect` into a memory bomb.
+
+- **The dogfood job evaluates the base revision's policy.** `ci.yml` audited
+  `Cargo.lock` with the pull request's own `.depvet.toml`, so a PR could
+  allowlist the finding it introduced. It now restores the base file first, and
+  both workflows remove the path before writing so a committed symlink cannot
+  redirect the write.
+
 - **`dep-vet cache info|verify|clear`.** The cache had no way to see what it
   holds or remove it without finding the platform path by hand. `info` prints
   path, size, entry count, age range, and TTL; `verify` runs SQLite's integrity

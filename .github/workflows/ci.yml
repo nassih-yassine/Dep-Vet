@@ -20,6 +20,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # The audit policy is read from the base revision on pull requests.
+          fetch-depth: 0
+
+      - name: Use the base revision's policy on pull requests
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # A pull request must not allowlist its own findings. Evaluate the
+          # policy committed on the base branch instead, and remove the path
+          # first so a committed symlink cannot redirect the write.
+          git fetch --no-tags --quiet origin "$BASE_REF"
+          rm -f .depvet.toml
+          if git cat-file -e "origin/$BASE_REF:.depvet.toml" 2>/dev/null; then
+            git show --no-ext-diff --end-of-options "origin/$BASE_REF:.depvet.toml" > .depvet.toml
+            echo "policy: using .depvet.toml from origin/$BASE_REF"
+          else
+            echo "policy: no .depvet.toml on the base revision"
+          fi
 
       - name: Cache dep-vet responses
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

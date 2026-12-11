@@ -2897,7 +2897,7 @@ fn a_routed_pypi_name_is_read_from_the_simple_index_and_probed() {
     repo.write(
         ".depvet.toml",
         &format!(
-            "[[registries]]\necosystem = \"pypi\"\nmatch = \"internal-\"\nurl = \"{}\"\n",
+            "[[registries]]\necosystem = \"pypi\"\nmatch = \"internal-pkg\"\nurl = \"{}\"\n",
             private.base
         ),
     );
