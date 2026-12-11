@@ -677,3 +677,5 @@ limits tables describe what registries publish, not missing work.
 
 MIT. Dep-Vet is not affiliated with npm, PyPI, crates.io, Go, JSR, RubyGems,
 NuGet, Maven, Composer, OSV, FIRST, CISA, Google, OpenSSF, or Socket.
+
+<!-- deployment-guard proof PR: safe to close without merging -->
