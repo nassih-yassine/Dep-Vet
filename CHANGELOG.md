@@ -8,6 +8,13 @@
   package, version, rule and evidence digest must all agree, so a version bump
   or a moved advisory URL re-surfaces the finding.
 
+- **`dep-vet fix`** prints the exact update command each finding needs (and with
+  `--apply` runs it, then re-audits). It delegates to the ecosystem's own
+  resolver, so lockfiles stay valid; every npm/pnpm/composer command runs with
+  install scripts disabled, so fixing never executes the hook the tool flagged.
+  `--major` is required to cross a major version, and unsupported lockfiles are
+  reported, never guessed at.
+
 - **Faster audits.** Default concurrency is 16 instead of 8 (measured 29.7 s →
   7.5 s on a 317-package cold audit); 404 responses are negative-cached for five
   minutes instead of re-asked every run; typosquat scanning skips candidates

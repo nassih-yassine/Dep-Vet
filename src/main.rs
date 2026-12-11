@@ -484,8 +484,25 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             )
         }
 
-        Command::Update { check, json } => Ok(dep_vet::update::run(&http, *check, *json)),
+        Command::Fix {
+            lockfile: path,
+            apply,
+            major,
+            json,
+        } => commands::fix::run_fix(
+            &auditor,
+            &allowlist,
+            path,
+            commands::fix::Options {
+                apply: *apply,
+                major: *major,
+                json: *json,
+            },
+            cli,
+            jobs,
+        ),
 
+        Command::Update { check, json } => Ok(dep_vet::update::run(&http, *check, *json)),
         Command::Sbom {
             lockfile,
             format,

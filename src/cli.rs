@@ -228,6 +228,24 @@ pub enum Command {
         write_baseline: Option<std::path::PathBuf>,
     },
 
+    /// Print the update each finding needs, and optionally run it
+    Fix {
+        /// Path to the lockfile to fix
+        lockfile: std::path::PathBuf,
+
+        /// Run the commands instead of printing them
+        #[arg(long)]
+        apply: bool,
+
+        /// Allow a fix that crosses a major version
+        #[arg(long)]
+        major: bool,
+
+        /// Print machine-readable JSON instead of a human plan
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Resolve a dependency tree without installing it
     Plan {
         /// Ecosystem: npm or maven
@@ -470,6 +488,7 @@ impl Cli {
             | Command::Inspect { json, .. }
             | Command::Diff { json, .. }
             | Command::Lock { json, .. } => !*json,
+            Command::Fix { json, .. } => !*json,
             Command::Audit {
                 json,
                 format,
@@ -668,6 +687,27 @@ mod tests {
                 assert!(write_baseline.is_none());
             }
             _ => panic!("expected audit command"),
+        }
+    }
+
+    #[test]
+    fn parses_fix_command() {
+        let cli =
+            Cli::try_parse_from(["dep-vet", "fix", "package-lock.json", "--apply", "--major"])
+                .unwrap();
+        match cli.command {
+            Command::Fix {
+                lockfile,
+                apply,
+                major,
+                json,
+            } => {
+                assert_eq!(lockfile, std::path::PathBuf::from("package-lock.json"));
+                assert!(apply);
+                assert!(major);
+                assert!(!json);
+            }
+            _ => panic!("expected fix command"),
         }
     }
 
