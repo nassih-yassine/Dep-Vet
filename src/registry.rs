@@ -420,8 +420,25 @@ impl RegistryClient {
         for chunk in bulk.chunks(MAX_DOWNLOAD_NAMES) {
             downloads.extend(self.download_chunk(chunk));
         }
-        for name in names.iter().filter(|name| is_scoped(name)) {
-            downloads.extend(self.download_chunk(std::slice::from_ref(name)));
+        // Scoped names cannot ride the bulk endpoint, and fetching them one by
+        // one was 52 sequential round trips on a real lockfile. They are still
+        // independent requests, so a small pool is enough.
+        let scoped: Vec<&String> = names.iter().filter(|name| is_scoped(name)).collect();
+        const SCOPED_CONCURRENCY: usize = 6;
+        if !scoped.is_empty() {
+            let results = crate::pool::run(
+                scoped.len(),
+                SCOPED_CONCURRENCY.min(scoped.len()),
+                |index| {
+                    let mut single = std::collections::HashMap::new();
+                    single.extend(self.download_chunk(std::slice::from_ref(scoped[index])));
+                    single
+                },
+                || {},
+            );
+            for result in results.into_iter().flatten() {
+                downloads.extend(result);
+            }
         }
         downloads
     }

@@ -368,8 +368,17 @@ pub fn audit_packages(
         .iter()
         .map(|(_, package)| package.clone())
         .collect();
-    let lists = auditor.advisories_for(ecosystem, &valid_packages);
-    let counts = auditor.downloads_for(ecosystem, &valid_packages);
+    // The two phases are independent: advisories come from OSV, downloads from
+    // npm. Running them back to back paid both round trips before any package
+    // work started (measured ~10 s of dead time on a large lockfile).
+    let (lists, counts) = std::thread::scope(|scope| {
+        let advisories = scope.spawn(|| auditor.advisories_for(ecosystem, &valid_packages));
+        let downloads = scope.spawn(|| auditor.downloads_for(ecosystem, &valid_packages));
+        (
+            advisories.join().unwrap_or_default(),
+            downloads.join().unwrap_or_default(),
+        )
+    });
     let mut advisories = vec![None; packages.len()];
     let mut downloads = vec![None; packages.len()];
     for ((index, _), list) in validated.iter().zip(lists) {
