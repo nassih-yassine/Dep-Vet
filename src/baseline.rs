@@ -17,7 +17,8 @@ use crate::model::{Finding, PackageReport, Severity};
 /// could not plausibly be one.
 pub const MAX_BASELINE_BYTES: u64 = 8 * 1024 * 1024;
 const FORMAT_VERSION: u32 = 1;
-const PREFIX: &str = "known from baseline";
+/// Detail prefix a baselined finding carries, so the renderer can label it.
+pub const DETAIL_PREFIX: &str = "known from baseline";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BaselineError {
@@ -143,7 +144,7 @@ impl Baseline {
                 continue;
             }
             finding.severity = Severity::Info;
-            finding.detail = format!("{PREFIX}: {}", finding.detail);
+            finding.detail = format!("{DETAIL_PREFIX}: {}", finding.detail);
             known += 1;
         }
         if known > 0 {
@@ -253,7 +254,7 @@ mod tests {
         assert_eq!(loaded, baseline);
         assert_eq!(loaded.apply(&mut subject), 1);
         assert_eq!(subject.findings[0].severity, Severity::Info);
-        assert!(subject.findings[0].detail.starts_with(PREFIX));
+        assert!(subject.findings[0].detail.starts_with(DETAIL_PREFIX));
     }
 
     #[test]

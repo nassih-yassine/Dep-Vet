@@ -207,6 +207,8 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
         for finding in &report.findings {
             let label = if finding.allowed {
                 "[ALLOWED]".to_string()
+            } else if finding.detail.starts_with(crate::baseline::DETAIL_PREFIX) {
+                "[BASELINED]".to_string()
             } else {
                 format!("[{}]", finding.severity.label())
             };
@@ -787,7 +789,9 @@ fn render_tree(view: TreeView<'_>) -> String {
         }
         for package in view.packages.iter().filter(|package| {
             package.verdict() > Severity::Info
-                || package.findings.iter().any(|finding| finding.allowed)
+                || package.findings.iter().any(|finding| {
+                    finding.allowed || finding.detail.starts_with(crate::baseline::DETAIL_PREFIX)
+                })
         }) {
             out.push('\n');
             out.push_str(&render_human_with(package, view.color, view.fail_on));
@@ -1222,6 +1226,27 @@ mod tests {
             out.contains("fixed in 2.0.1, 2.0.2, 2.0.3 (+1 more)"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_baselined_finding_keeps_its_block_and_its_label() {
+        // Downgraded to INFO, but it must still print with evidence: hiding a
+        // known finding would make the baseline a silent allowlist.
+        let mut baselined = finding(Severity::Info);
+        baselined.detail = format!("{}: this version is yanked", crate::baseline::DETAIL_PREFIX);
+        let package = report(vec![baselined]);
+        let tree = render_audit_human_with(
+            &AuditReport {
+                lockfile: "Cargo.lock".to_string(),
+                packages: vec![package],
+                errors: vec![],
+                notes: vec![],
+            },
+            false,
+            Severity::Warn,
+        );
+        assert!(tree.contains("[BASELINED]"), "{tree}");
+        assert!(tree.contains(crate::baseline::DETAIL_PREFIX), "{tree}");
     }
 
     #[test]
