@@ -319,6 +319,14 @@ pub fn paths_to(
 
     // Breadth-first backwards from the target, so the shortest chain wins and
     // cycles are cut by refusing to revisit a node already on this chain.
+    //
+    // A dense graph can reach the same node through thousands of chains, and
+    // cloning every one is what made a crafted lockfile cost minutes of CPU.
+    // Expanding each (node, depth) once and capping total expansions keeps the
+    // worst case bounded while still finding the shortest paths.
+    const MAX_EXPANSIONS: usize = 20_000;
+    let mut seen: HashSet<(String, usize)> = HashSet::new();
+    let mut expansions = 0usize;
     let mut queue = VecDeque::from([vec![target]]);
     let mut found: Vec<Vec<String>> = Vec::new();
     while let Some(chain) = queue.pop_front() {
@@ -344,6 +352,13 @@ pub fn paths_to(
         if chain.len() > max_depth {
             continue;
         }
+        if expansions >= MAX_EXPANSIONS {
+            break;
+        }
+        if !seen.insert((current.to_string(), chain.len())) {
+            continue;
+        }
+        expansions += 1;
         for parent in parents.get(current).into_iter().flatten() {
             if chain.iter().any(|seen| seen == parent) {
                 continue;
@@ -517,6 +532,56 @@ mod tests {
                 "b@1".to_string(),
                 "c@1".to_string()
             ]]
+        );
+    }
+
+    #[test]
+    fn a_dense_graph_cannot_blow_up_the_path_search() {
+        // 300 nodes, each depending on the next ten: without an expansion cap
+        // the chain cloning made this take minutes of CPU (measured 258 s at
+        // 1000 nodes on a deep graph). The search must still be bounded and
+        // return at most the requested number of paths.
+        let count = 300;
+        let mut nodes = Vec::new();
+        for index in 0..count {
+            nodes.push(DependencyNode {
+                name: format!("p{index}"),
+                version: "1".into(),
+                path: format!("node_modules/p{index}"),
+                direct: index + 10 >= count,
+                dev: false,
+                optional: false,
+            });
+        }
+        let mut edges = Vec::new();
+        for index in 0..count {
+            for step in 1..=10 {
+                // Edges point from a parent to its child; the search walks
+                // backwards, so this creates many converging chains.
+                let to = (index + step) % count;
+                edges.push(DependencyEdge {
+                    from: format!("node_modules/p{index}"),
+                    to: format!("node_modules/p{to}"),
+                    name: format!("p{to}"),
+                    kind: EdgeKind::Normal,
+                });
+            }
+        }
+        let graph = DependencyGraph {
+            nodes,
+            edges,
+            roots: (0..10)
+                .map(|index| format!("node_modules/p{index}"))
+                .collect(),
+            unresolved: vec![],
+        };
+        let started = std::time::Instant::now();
+        let paths = paths_to(&graph, "node_modules/p1", 3, 20);
+        assert!(paths.len() <= 3);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "path search took {:?}, the expansion cap is not working",
+            started.elapsed()
         );
     }
 
