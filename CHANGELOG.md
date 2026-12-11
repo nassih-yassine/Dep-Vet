@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0 — 2026-12-11
+
+- **Audits overlap their two network phases.** Advisories (OSV) and download
+  counts (npm) ran back to back before any package work started, which was
+  measured at roughly ten seconds of dead time on a large lockfile. They are
+  independent requests, so they now run concurrently.
+
+- **Scoped npm packages are fetched in parallel.** npm's bulk downloads
+  endpoint rejects scoped names, so they were requested one at a time — 52
+  sequential round trips on one real tree. They now go through a six-way pool.
+
+- **Baselined findings stay visible.** They rendered as a bare `INFO` with no
+  evidence, because the tree report only printed detail blocks above INFO. They
+  now carry a `[BASELINED]` label and their evidence, so the baseline cannot act
+  as a silent allowlist.
+
 ## 1.1.1 — 2026-12-11
 
 - **Re-release of 1.1.0.** npm accepted `1.1.0` (provenance and metadata
