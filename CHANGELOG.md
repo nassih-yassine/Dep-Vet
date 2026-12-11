@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **`dep-vet audit --write-baseline` and `--baseline`.** Record today's findings
+  once, then fail only on new ones. Known findings stay visible with a
+  `known from baseline:` prefix and their evidence. The match is strict:
+  package, version, rule and evidence digest must all agree, so a version bump
+  or a moved advisory URL re-surfaces the finding.
+
+- **Faster audits.** Default concurrency is 16 instead of 8 (measured 29.7 s →
+  7.5 s on a 317-package cold audit); 404 responses are negative-cached for five
+  minutes instead of re-asked every run; typosquat scanning skips candidates
+  whose length makes a two-edit match impossible; and lockfile diffs build the
+  base set once instead of a linear scan per package.
+
 ## 1.0.1 — 2026-12-11
 
 - **Dependency updates.** `owo-colors` 4.4.2, `sha2` 0.11.3, `toml` 1.2.3 and

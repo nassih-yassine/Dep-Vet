@@ -218,6 +218,14 @@ pub enum Command {
         /// Write the report to a file instead of stdout
         #[arg(short = 'o', long, value_name = "PATH")]
         output: Option<std::path::PathBuf>,
+
+        /// Accept findings recorded in this baseline file, resolved next to the lockfile
+        #[arg(long, value_name = "PATH")]
+        baseline: Option<std::path::PathBuf>,
+
+        /// Write the current findings to this baseline file
+        #[arg(long, value_name = "PATH")]
+        write_baseline: Option<std::path::PathBuf>,
     },
 
     /// Resolve a dependency tree without installing it
@@ -649,11 +657,15 @@ mod tests {
                 json,
                 format,
                 output,
+                baseline,
+                write_baseline,
             } => {
                 assert_eq!(lockfile, std::path::PathBuf::from("package-lock.json"));
                 assert!(!json);
                 assert!(format.is_none());
                 assert!(output.is_none());
+                assert!(baseline.is_none());
+                assert!(write_baseline.is_none());
             }
             _ => panic!("expected audit command"),
         }

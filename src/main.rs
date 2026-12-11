@@ -459,6 +459,8 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             json,
             format,
             output,
+            baseline,
+            write_baseline,
         } => {
             let format = format.unwrap_or(if *json {
                 OutputFormat::Json
@@ -469,8 +471,14 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 &auditor,
                 &allowlist,
                 path,
-                format,
-                output.as_deref(),
+                commands::audit::Output {
+                    format,
+                    destination: output.as_deref(),
+                },
+                commands::audit::BaselineArgs {
+                    read: baseline.as_deref(),
+                    write: write_baseline.as_deref(),
+                },
                 cli,
                 jobs,
             )
@@ -545,8 +553,14 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                         &auditor,
                         &allowlist,
                         &path,
-                        OutputFormat::Human,
-                        None,
+                        commands::audit::Output {
+                            format: OutputFormat::Human,
+                            destination: None,
+                        },
+                        commands::audit::BaselineArgs {
+                            read: None,
+                            write: None,
+                        },
                         cli,
                         jobs,
                     ) {
@@ -559,8 +573,14 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                         &auditor,
                         &allowlist,
                         &path,
-                        OutputFormat::Human,
-                        None,
+                        commands::audit::Output {
+                            format: OutputFormat::Human,
+                            destination: None,
+                        },
+                        commands::audit::BaselineArgs {
+                            read: None,
+                            write: None,
+                        },
                         cli,
                         jobs,
                     ) {

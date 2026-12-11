@@ -250,6 +250,22 @@ them under `not checked` instead of treating absence as a pass.
 
 ## Configure it for your project
 
+### Adopting on a repository that already has findings
+
+`--write-baseline` records what is there today; `--baseline` then treats those
+exact findings as known, so only new ones fail the run. A known finding stays in
+the report, marked `known from baseline:`, with its evidence intact.
+
+```sh
+dep-vet audit package-lock.json --write-baseline .depvet-baseline.json
+dep-vet audit package-lock.json --baseline .depvet-baseline.json   # exit 0
+```
+
+The match is strict on purpose: same package, same version, same rule, and the
+same evidence digest. Bump a version or move an advisory URL and the finding
+comes back, because that is new information. Paths resolve next to the lockfile,
+so a repo can commit its baseline.
+
 `dep-vet` reads the nearest `.depvet.toml` walking up, or the path passed to
 `--config`. Unknown keys and invalid values are exit `3`.
 

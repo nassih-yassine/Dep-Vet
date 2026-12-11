@@ -93,15 +93,31 @@ pub fn audit_specs(
     (packages, errors)
 }
 
+/// Where the report goes and in what shape.
+pub struct Output<'a> {
+    pub format: OutputFormat,
+    pub destination: Option<&'a std::path::Path>,
+}
+
+/// Which baseline to read, and which to write.
+pub struct BaselineArgs<'a> {
+    pub read: Option<&'a std::path::Path>,
+    pub write: Option<&'a std::path::Path>,
+}
+
 pub fn run_audit(
     auditor: &Auditor,
     allowlist: &dep_vet::allowlist::Allowlist,
     path: &std::path::Path,
-    format: OutputFormat,
-    destination: Option<&std::path::Path>,
+    output_options: Output<'_>,
+    baseline_args: BaselineArgs<'_>,
     cli: &Cli,
     jobs: usize,
 ) -> anyhow::Result<u8> {
+    let format = output_options.format;
+    let destination = output_options.destination;
+    let baseline_path = baseline_args.read;
+    let write_baseline = baseline_args.write;
     let lock_format = lockfile::detect(path)?;
     let contents = lockfile::read(path)?;
     // No tree context: every package would otherwise look suspicious
@@ -125,11 +141,38 @@ pub fn run_audit(
     for report in &mut reports {
         allowlist.apply(report);
     }
+    let mut baseline_notes = Vec::new();
+    if let Some(record) = write_baseline {
+        let snapshot = dep_vet::baseline::Baseline::from_reports(&reports, now);
+        let target = dep_vet::baseline::resolve(path, record);
+        std::fs::write(&target, format!("{}\n", snapshot.to_json()))?;
+        baseline_notes.push(format!(
+            "baseline written to {} ({} finding(s))",
+            target.display(),
+            snapshot.entries.len()
+        ));
+    }
+    if let Some(known) = baseline_path {
+        let target = dep_vet::baseline::resolve(path, known);
+        let baseline = dep_vet::baseline::Baseline::load(&target)?;
+        let mut suppressed = 0;
+        for report in &mut reports {
+            suppressed += baseline.apply(report);
+        }
+        if suppressed > 0 {
+            baseline_notes.push(format!(
+                "{suppressed} finding(s) accepted by {}",
+                target.display()
+            ));
+        }
+    }
+    let mut notes = contents.notes;
+    notes.extend(baseline_notes);
     let report = AuditReport {
         lockfile: path.display().to_string(),
         packages: reports,
         errors,
-        notes: contents.notes,
+        notes,
     };
     let fail_on = cli.fail_threshold();
     let output = match format {
