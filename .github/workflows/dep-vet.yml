@@ -28,7 +28,7 @@ on:
       ref:
         description: Dep-Vet release tag or branch (a tag is what makes `uses:` pinning meaningful)
         type: string
-        default: v1.0.1
+        default: v1.1.0
 
 permissions:
   contents: read

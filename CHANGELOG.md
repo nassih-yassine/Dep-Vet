@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 — 2026-12-11
 
 - **`dep-vet audit --write-baseline` and `--baseline`.** Record today's findings
   once, then fail only on new ones. Known findings stay visible with a
