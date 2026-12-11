@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **MSRV corrected from Rust 1.88 to 1.91.** The declared floor was below what
+  the lockfile builds: `zip`/`aes` require 1.89 and `notify` 9 requires 1.91,
+  so building on 1.88 would have failed despite the metadata. The crate now
+  declares the compiler it actually needs.
+
 - Documentation and package-metadata sync: npm keywords now cover all nine
   ecosystems (`go`, `nuget`, `rubygems`, `jsr` added, capped at 20); the
   ecosystem matrix matches the per-ecosystem signal profiles (Scorecard cells

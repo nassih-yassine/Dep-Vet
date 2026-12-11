@@ -2,7 +2,7 @@
 name = "dep-vet"
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.91"
 description = "Check a package's risk before it enters your lockfile"
 repository = "https://github.com/nassih-yassine/Dep-Vet"
 homepage = "https://github.com/nassih-yassine/Dep-Vet"
