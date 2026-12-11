@@ -474,6 +474,9 @@ impl HttpClient {
         let result = loop {
             match fetch() {
                 Ok(body) => break Ok(body),
+                // A long Retry-After cannot be honoured inside the budget;
+                // retrying would only waste time before the same failure.
+                Err(error) if retry_after_exceeds_budget(error.retry_after()) => break Err(error),
                 Err(error) if error.is_transient() && attempt + 1 < max_attempts => {
                     std::thread::sleep(retry_delay(attempt, error.retry_after()));
                     attempt += 1;
@@ -692,6 +695,13 @@ pub(crate) fn retry_delay_jittered(attempt: u32, retry_after: Option<u64>) -> Du
             .unwrap_or(0),
     );
     base + Duration::from_millis(jitter)
+}
+
+/// A server asking for longer than we are willing to wait is not worth a
+/// retry: waiting 5 s against a 60 s Retry-After just burns the attempt
+/// budget and ends as "could not check" anyway. Report it immediately.
+pub(crate) fn retry_after_exceeds_budget(retry_after: Option<u64>) -> bool {
+    retry_after.is_some_and(|seconds| seconds > RETRY_CAP_SECONDS)
 }
 
 fn retry_delay(attempt: u32, retry_after: Option<u64>) -> Duration {
@@ -1095,6 +1105,17 @@ mod tests {
         assert_eq!(retry_delay(0, Some(99)), Duration::from_secs(5));
         assert_eq!(parse_retry_after("3"), Some(3));
         assert_eq!(parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+    }
+
+    #[test]
+    fn a_long_retry_after_is_not_retried_inside_the_budget() {
+        // crates.io answers 429 with Retry-After: 60. Waiting 5 s three times
+        // cannot satisfy it, so the first response is final.
+        assert!(retry_after_exceeds_budget(Some(60)));
+        assert!(retry_after_exceeds_budget(Some(6)));
+        assert!(!retry_after_exceeds_budget(Some(5)));
+        assert!(!retry_after_exceeds_budget(Some(1)));
+        assert!(!retry_after_exceeds_budget(None));
     }
 
     #[test]

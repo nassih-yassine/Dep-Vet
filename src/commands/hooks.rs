@@ -59,13 +59,17 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     // Drain stdout concurrently: a report larger than the pipe buffer would
     // otherwise block the child while we wait for it to exit, and the deadline
     // would turn a real verdict into "allow".
-    let mut pipe = match child.stdout.take() {
+    let pipe = match child.stdout.take() {
         Some(pipe) => pipe,
         None => return (3, None),
     };
     let reader = std::thread::spawn(move || {
         let mut body = String::new();
-        let _ = pipe.read_to_string(&mut body);
+        // Bound what a misbehaving child can make us hold: the deadline caps
+        // time, this caps bytes.
+        let _ = pipe
+            .take(dep_vet::hook::MAX_STDIN_BYTES + 1)
+            .read_to_string(&mut body);
         body
     });
 

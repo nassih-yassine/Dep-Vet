@@ -12,6 +12,10 @@ use crate::model::{PackageReport, Severity};
 
 const CONFIG_NAME: &str = ".depvet.toml";
 
+/// A `.depvet.toml` is small by nature; a huge one is a mistake or an attack,
+/// never a legitimate config. Refuse it before parsing.
+pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
 /// Every finding id dep-vet can emit. Keep in step with `signals.rs`.
 pub const KNOWN_FINDINGS: &[&str] = &[
     "advisory",
@@ -190,6 +194,8 @@ pub enum AllowError {
         #[source]
         source: std::io::Error,
     },
+    #[error("{path} is larger than {limit} bytes; refusing to parse it")]
+    TooLarge { path: String, limit: u64 },
     #[error("{path} is not valid TOML: {message}")]
     Toml { path: String, message: String },
     #[error("{path}: allow entry for '{package}' must have a reason")]
@@ -230,6 +236,16 @@ impl Allowlist {
                 None => return Ok(Self::default()),
             },
         };
+        let metadata = std::fs::metadata(&path).map_err(|source| AllowError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+        if metadata.len() > MAX_CONFIG_BYTES {
+            return Err(AllowError::TooLarge {
+                path: path.display().to_string(),
+                limit: MAX_CONFIG_BYTES,
+            });
+        }
         let body = std::fs::read_to_string(&path).map_err(|source| AllowError::Io {
             path: path.display().to_string(),
             source,
@@ -429,6 +445,19 @@ fn nearest(start: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::model::{Evidence, Finding, Severity};
+
+    #[test]
+    fn an_oversized_config_is_refused_before_parsing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".depvet.toml");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_CONFIG_BYTES + 1).unwrap();
+        let error = Allowlist::load(Some(&path)).unwrap_err();
+        assert!(
+            matches!(error, AllowError::TooLarge { .. }),
+            "expected TooLarge, got {error:?}"
+        );
+    }
 
     fn finding(id: &'static str, severity: Severity) -> Finding {
         Finding {

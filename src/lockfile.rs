@@ -10,6 +10,11 @@ use std::process::Command;
 
 use serde::Deserialize;
 
+/// A lockfile from a scanned repository is untrusted input. Real ones are a
+/// few MB; a size check keeps a crafted file from exhausting memory before
+/// the parser can reject it.
+pub const MAX_LOCKFILE_BYTES: u64 = 128 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LockedPackage {
     pub name: String,
@@ -148,6 +153,8 @@ pub enum LockError {
         #[source]
         source: std::io::Error,
     },
+    #[error("{path} is larger than {limit} bytes; refusing to parse it")]
+    TooLarge { path: String, limit: u64 },
     #[error(
         "lockfileVersion {0} is not supported; run `npm install` to upgrade the lockfile to v2 or v3"
     )]
@@ -166,6 +173,16 @@ pub enum LockError {
 
 pub fn read(path: &Path) -> Result<LockContents, LockError> {
     let format = detect(path)?;
+    let metadata = std::fs::metadata(path).map_err(|source| LockError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    if metadata.len() > MAX_LOCKFILE_BYTES {
+        return Err(LockError::TooLarge {
+            path: path.display().to_string(),
+            limit: MAX_LOCKFILE_BYTES,
+        });
+    }
     let body = std::fs::read_to_string(path).map_err(|source| LockError::Io {
         path: path.display().to_string(),
         source,
@@ -1277,6 +1294,19 @@ struct CargoPackage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversized_lockfile_is_refused_before_parsing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("package-lock.json");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_LOCKFILE_BYTES + 1).unwrap();
+        let error = read(&path).unwrap_err();
+        assert!(
+            matches!(error, LockError::TooLarge { .. }),
+            "expected TooLarge, got {error:?}"
+        );
+    }
 
     fn lock(body: &str) -> Vec<LockedPackage> {
         parse_npm(body).unwrap().packages

@@ -111,7 +111,10 @@ fn parse_metadata(
                 package: spec.name.clone(),
                 version: requested.clone(),
             })?,
-        None => latest(&releases),
+        None => latest(&releases).ok_or_else(|| ComposerError::VersionNotFound {
+            package: spec.name.clone(),
+            version: "a tagged release".to_string(),
+        })?,
     };
 
     let first_published_at = releases
@@ -170,7 +173,7 @@ fn parse_metadata(
         public: Default::default(),
         name: spec.name.clone(),
         version: release.version.clone(),
-        latest_version: Some(latest(&releases).version.clone()),
+        latest_version: latest(&releases).map(|release| release.version.clone()),
         candidate_weekly_downloads: None,
         release: crate::registry::ReleaseHistory {
             previous_version: previous.as_ref().map(|(previous, _)| previous.clone()),
@@ -218,15 +221,16 @@ fn parse_metadata(
 
 /// Newest tagged release by publish time. Branch aliases (`dev-main`) are not
 /// releases and are skipped; without timestamps the first tagged entry wins,
-/// because Packagist lists versions newest first.
-fn latest(releases: &[Release]) -> &Release {
+/// because Packagist lists versions newest first. `None` means the package has
+/// no tagged release at all: vetting a branch alias would report a version
+/// nobody installs.
+fn latest(releases: &[Release]) -> Option<&Release> {
     releases
         .iter()
         .filter(|release| !is_dev(&release.version))
         .filter(|release| release.time.is_some())
         .max_by_key(|release| release.time.as_deref().and_then(date::parse_timestamp))
         .or_else(|| releases.iter().find(|release| !is_dev(&release.version)))
-        .unwrap_or(&releases[0])
 }
 
 fn is_dev(version: &str) -> bool {
@@ -399,6 +403,22 @@ mod tests {
         ] } }"#;
         let meta = parse_metadata(&spec("x/y", None), body, None, "url").unwrap();
         assert_eq!(meta.version, "2.0.0");
+    }
+
+    #[test]
+    fn a_dev_only_package_is_not_reported_as_a_release() {
+        // Packagist lists `dev-main` for every package that has a branch. A
+        // package with no tagged release has nothing safe to vet, so the report
+        // must not pretend the branch alias is a release version.
+        let body = r#"{ "packages": { "x/y": [
+            { "version": "dev-main" },
+            { "version": "dev-develop" }
+        ] } }"#;
+        let error = parse_metadata(&spec("x/y", None), body, None, "url").unwrap_err();
+        assert!(
+            matches!(error, ComposerError::VersionNotFound { .. }),
+            "expected VersionNotFound, got {error:?}"
+        );
     }
 
     #[test]
