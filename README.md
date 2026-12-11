@@ -787,6 +787,11 @@ Maven version ranges and `LATEST`/`RELEASE` resolution, and JDK-based profile
 activation (a JVM is not present). Those are the only unbuilt features; the
 limits tables describe what registries publish, not missing work.
 
+What is built and what is next lives in the
+[wiki roadmap](https://github.com/nassih-yassine/Dep-Vet/wiki/Roadmap). Bugs and
+feature requests go to the
+[issue tracker](https://github.com/nassih-yassine/Dep-Vet/issues).
+
 ## License
 
 MIT. Dep-Vet is not affiliated with npm, PyPI, crates.io, Go, JSR, RubyGems,
