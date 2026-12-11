@@ -17,6 +17,14 @@ pub struct Cache {
     ttl_seconds: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stats {
+    pub entries: i64,
+    /// Unix seconds; `None` when the cache is empty.
+    pub oldest: Option<i64>,
+    pub newest: Option<i64>,
+}
+
 impl Cache {
     /// `None` when caching is disabled or the cache directory is unusable.
     /// A broken cache must never break the check.
@@ -115,6 +123,27 @@ impl Cache {
 
     pub fn ttl_seconds(&self) -> i64 {
         self.ttl_seconds
+    }
+
+    /// Row count and the oldest/newest fetch timestamps, for `cache info`.
+    pub fn stats(&self) -> rusqlite::Result<Stats> {
+        self.connection.query_row(
+            "SELECT COUNT(*), MIN(fetched_at), MAX(fetched_at) FROM http_cache",
+            [],
+            |row| {
+                Ok(Stats {
+                    entries: row.get(0)?,
+                    oldest: row.get::<_, Option<i64>>(1)?,
+                    newest: row.get::<_, Option<i64>>(2)?,
+                })
+            },
+        )
+    }
+
+    /// SQLite's own consistency check. Returns `ok` for a healthy database.
+    pub fn integrity_check(&self) -> rusqlite::Result<String> {
+        self.connection
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
     }
 
     pub fn put(&self, key: &str, body: &str, now: i64) -> rusqlite::Result<()> {

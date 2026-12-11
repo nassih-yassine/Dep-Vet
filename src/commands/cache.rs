@@ -1,0 +1,226 @@
+//! `dep-vet cache` — inspect or delete the on-disk HTTP cache.
+//!
+//! The cache is never required for correctness: a missing or broken database
+//! just means every request goes to the network. These commands exist so a
+//! user can see what is stored, how much space it takes, and remove it without
+//! hunting for the platform-specific path.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use dep_vet::cache::{self, Cache};
+
+use dep_vet::cli::CacheAction;
+
+/// Resolved location of the cache database.
+pub fn database_path() -> Option<PathBuf> {
+    cache::cache_directory().map(|directory| directory.join("http-cache.db"))
+}
+
+fn disabled() -> bool {
+    std::env::var_os("DEPVET_NO_CACHE").is_some_and(|value| !value.is_empty())
+}
+
+pub fn run(action: CacheAction) -> Result<u8> {
+    if disabled() {
+        println!("cache is disabled by DEPVET_NO_CACHE; nothing is stored");
+        return Ok(0);
+    }
+    let Some(path) = database_path() else {
+        println!("no cache directory could be determined; caching is off");
+        return Ok(0);
+    };
+    match action {
+        CacheAction::Info => {
+            print!("{}", info(&path)?);
+            Ok(0)
+        }
+        CacheAction::Clear => {
+            println!("{}", clear(&path)?);
+            Ok(0)
+        }
+        CacheAction::Verify => {
+            let (line, healthy) = verify(&path)?;
+            println!("{line}");
+            Ok(if healthy { 0 } else { 3 })
+        }
+    }
+}
+
+/// Human summary for one database path. Missing file is a normal state.
+pub fn info(path: &Path) -> Result<String> {
+    let mut out = format!("path     {}\n", path.display());
+    let size = database_size(path);
+    out.push_str(&format!("size     {}\n", human_bytes(size)));
+    let Some(cache) = open_if_present(path)? else {
+        out.push_str("entries  0 (no database yet)\n");
+        return Ok(out);
+    };
+    let stats = cache.stats().context("reading cache statistics")?;
+    out.push_str(&format!("entries  {}\n", stats.entries));
+    if let (Some(oldest), Some(newest)) = (stats.oldest, stats.newest) {
+        out.push_str(&format!(
+            "oldest   {} ago\nnewest   {} ago\n",
+            human_age(cache::now_seconds() - oldest),
+            human_age(cache::now_seconds() - newest)
+        ));
+    }
+    out.push_str(&format!("ttl      {} s\n", cache.ttl_seconds()));
+    Ok(out)
+}
+
+/// Delete the database and its WAL sidecars. Absent files are not an error.
+pub fn clear(path: &Path) -> Result<String> {
+    let mut removed = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{suffix}", path.display()));
+        match std::fs::remove_file(&candidate) {
+            Ok(()) => removed.push(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("removing {}", candidate.display()));
+            }
+        }
+    }
+    if removed.is_empty() {
+        Ok(format!("nothing to clear at {}", path.display()))
+    } else {
+        Ok(format!(
+            "cleared {} ({} file{})",
+            path.display(),
+            removed.len(),
+            if removed.len() == 1 { "" } else { "s" }
+        ))
+    }
+}
+
+/// Run SQLite's integrity check. `false` means the database is unusable and
+/// should be cleared; the caller maps that to the tool-error exit code.
+pub fn verify(path: &Path) -> Result<(String, bool)> {
+    let Some(cache) = open_if_present(path)? else {
+        return Ok((
+            format!("{} is healthy (no database yet)", path.display()),
+            true,
+        ));
+    };
+    let result = cache.integrity_check().context("running integrity check")?;
+    let healthy = result.trim().eq_ignore_ascii_case("ok");
+    Ok((
+        format!(
+            "{}: {}\n",
+            path.display(),
+            if healthy {
+                "integrity ok".to_string()
+            } else {
+                format!("integrity check failed: {result}")
+            }
+        ),
+        healthy,
+    ))
+}
+
+fn open_if_present(path: &Path) -> Result<Option<Cache>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Cache::open(path, cache::DEFAULT_TTL_SECONDS)
+        .map(Some)
+        .with_context(|| format!("opening {}", path.display()))
+}
+
+fn database_size(path: &Path) -> u64 {
+    ["", "-wal", "-shm"]
+        .iter()
+        .filter_map(|suffix| std::fs::metadata(format!("{}{suffix}", path.display())).ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn human_age(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m", seconds / 60),
+        3600..=86_399 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("depvet-cache-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn info_reports_an_absent_database_without_error() {
+        let directory = scratch("absent");
+        let path = directory.join("http-cache.db");
+        let text = info(&path).unwrap();
+        assert!(text.contains("no database yet"), "{text}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn info_counts_entries_and_clear_removes_them() {
+        let directory = scratch("roundtrip");
+        let path = directory.join("http-cache.db");
+        let cache = Cache::open(&path, cache::DEFAULT_TTL_SECONDS).unwrap();
+        cache.put("alpha", "{}", cache::now_seconds()).unwrap();
+        cache.put("beta", "{}", cache::now_seconds()).unwrap();
+        let text = info(&path).unwrap();
+        assert!(text.contains("entries  2"), "{text}");
+
+        let cleared = clear(&path).unwrap();
+        assert!(cleared.contains("cleared"), "{cleared}");
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn verify_reports_a_healthy_database() {
+        let directory = scratch("verify");
+        let path = directory.join("http-cache.db");
+        {
+            let cache = Cache::open(&path, cache::DEFAULT_TTL_SECONDS).unwrap();
+            cache.put("alpha", "{}", cache::now_seconds()).unwrap();
+        }
+        let (line, healthy) = verify(&path).unwrap();
+        assert!(healthy, "{line}");
+        assert!(line.contains("integrity ok"), "{line}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn human_units_are_stable() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1023), "1023 B");
+        assert_eq!(human_bytes(1024), "1.0 KiB");
+        assert_eq!(human_bytes(115 * 1024 * 1024), "115.0 MiB");
+        assert_eq!(human_age(0), "0s");
+        assert_eq!(human_age(90), "1m");
+        assert_eq!(human_age(7300), "2h");
+        assert_eq!(human_age(200_000), "2d");
+    }
+}

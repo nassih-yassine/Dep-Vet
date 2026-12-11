@@ -6,6 +6,17 @@
   `NPM_TOKEN` branch is gone; 1.1.0 through 1.2.0 were published with OIDC, so
   there is no reason to keep a stealable credential in the workflow.
 
+- **The benchmark can record peak memory.** `DEPVET_BENCH_MEMORY=1` adds one
+  cold run under GNU `/usr/bin/time -v`. It is opt-in because it doubles the
+  cold cost, and it prints `unavailable` instead of inventing a number.
+
+- **`dep-vet cache info|verify|clear`.** The cache had no way to see what it
+  holds or remove it without finding the platform path by hand. `info` prints
+  path, size, entry count, age range, and TTL; `verify` runs SQLite's integrity
+  check and exits 3 when the database is unusable; `clear` deletes the database
+  and its WAL sidecars. The cache stays optional: clearing it only costs a
+  refetch.
+
 - **README images are local.** The nine `shields.io`/`glama.ai` images are
   gone; the remaining badges are SVGs committed in `.github/badges`, so opening
   the README no longer fetches anything from a third party. The live version

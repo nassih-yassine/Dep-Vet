@@ -19,6 +19,12 @@ Intel i7-11800H, Linux, 16 threads. Each cold run cleared the cache first:
 | Cold, `--jobs 32` | 21.88 s | 3 | 1,090 | 1,864 entries |
 | Warm | 0.74 s | 3 | 1,090 | no new entries |
 
+Peak memory is not in the table above because these runs did not record it.
+Measure it on your own machine with `DEPVET_BENCH_MEMORY=1`, which adds one
+cold pass under GNU `/usr/bin/time -v` and prints the maximum resident set;
+the script prints `unavailable` when that tool is missing rather than a
+guessed number.
+
 All four cold runs report the same 1,090 packages and 305 advisories. The
 pre-`--jobs` build, which audited four at a time, took 118.26 s on the same
 machine and lockfile.

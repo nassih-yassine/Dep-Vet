@@ -509,6 +509,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             jobs,
         ),
 
+        Command::Cache { action } => commands::cache::run(*action),
         Command::Update { check, json } => Ok(dep_vet::update::run(&http, *check, *json)),
         Command::Sbom {
             lockfile,

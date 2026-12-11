@@ -61,6 +61,21 @@ fi
 
 measure "warm" "/tmp/dep-vet-bench-warm.txt"
 
+# Peak RSS on a cold run. Opt-in because it costs another full cold pass, and
+# silent when GNU time is missing rather than printing a fake number.
+if [ "${DEPVET_BENCH_MEMORY:-0}" = "1" ]; then
+    if [ -x /usr/bin/time ] && /usr/bin/time -v true >/dev/null 2>&1; then
+        rm -rf "$cache"
+        mkdir -p "$cache"
+        DEPVET_CACHE_DIR="$cache" /usr/bin/time -v "$BIN" audit package-lock.json \
+            >/tmp/dep-vet-bench-memory.txt 2>/tmp/dep-vet-bench-time.txt || true
+        peak=$(awk -F': ' '/Maximum resident set size/{print $2}' /tmp/dep-vet-bench-time.txt)
+        printf 'peak memory (cold): %s KB\n' "${peak:-unavailable}"
+    else
+        echo "peak memory: unavailable (needs GNU /usr/bin/time -v)" >&2
+    fi
+fi
+
 
 if command -v sqlite3 >/dev/null 2>&1; then
     db=$(find "$cache" -name '*.db' | head -1)

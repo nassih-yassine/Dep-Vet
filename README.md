@@ -542,7 +542,16 @@ Responses are cached in `~/.cache/dep-vet` (platform equivalent elsewhere):
 registry metadata for 24 hours, advisories for five minutes, verified archives
 for 30 days. A fresh entry skips the network; a stale entry is used only after a
 network error, `5xx`, or `429`, and a `404` never falls back. `--no-cache`
-bypasses it.
+bypasses it for one run.
+
+```sh
+dep-vet cache info     # path, size, entry count, age range, TTL
+dep-vet cache verify   # SQLite integrity check; exit 3 when corrupt
+dep-vet cache clear    # delete it; the next audit refetches
+```
+
+The cache is never required: a missing or corrupt database only means every
+request goes to the network, so `cache clear` is always safe.
 
 What that buys, measured on a 1,090-package lockfile (OWASP NodeGoat pinned at
 `c5cb68a`, release build, i7-11800H, 16 threads): 47.21 s cold at `--jobs 8` (the default

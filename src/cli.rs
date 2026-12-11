@@ -394,6 +394,12 @@ pub enum Command {
         json: bool,
     },
 
+    /// Inspect or clear the on-disk HTTP cache
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
+    },
+
     /// Report the latest release and how to update this install
     Update {
         /// Exit 1 when a newer release exists, 0 when current, 3 on failure
@@ -512,9 +518,20 @@ impl Cli {
             | Command::Guard { .. }
             | Command::Sbom { .. }
             | Command::Watch { .. }
+            | Command::Cache { .. }
             | Command::Update { .. } => false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum CacheAction {
+    /// Show the cache path, size, entry count, and age range
+    Info,
+    /// Delete the cache database; the next audit refetches
+    Clear,
+    /// Run SQLite's integrity check
+    Verify,
 }
 
 #[cfg(test)]
