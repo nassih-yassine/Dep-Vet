@@ -39,7 +39,7 @@ pub struct Cli {
     #[arg(long, global = true, value_enum)]
     pub fail_on: Option<FailOn>,
 
-    /// Packages to audit at once (default: cores, at most 8; env DEPVET_JOBS)
+    /// Packages to audit at once (default: cores, at most 16; env DEPVET_JOBS)
     #[arg(long, global = true, value_name = "N")]
     pub jobs: Option<usize>,
 }

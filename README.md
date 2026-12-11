@@ -191,6 +191,26 @@ bounded and exit `3` on a required unresolved edge or truncation.
 
 `tree` is offline and reads only `package-lock.json` v2/v3.
 
+### After the verdict: fixing what it finds
+
+```sh
+dep-vet fix package-lock.json              # print the update each finding needs
+dep-vet fix package-lock.json --apply      # run those commands, then re-audit
+dep-vet fix Cargo.lock --apply --major     # allow a major-version jump
+```
+
+`fix` chooses the lowest fixed version above the current one and hands the work
+to the ecosystem's own resolver (`npm install --package-lock-only`,
+`cargo update --precise`, `composer update`, and so on), so the lockfile stays
+valid instead of being rewritten by hand. It never runs install scripts:
+npm/pnpm get `--ignore-scripts` and Composer gets `--no-scripts`, so applying a
+fix cannot execute the hook the tool just flagged.
+
+`--apply` runs the plan in order, stops at the first failing command so the tree
+stays consistent, and then re-audits to prove the finding is gone. Transitive
+packages with no pinnable version and lockfiles without a lockfile-only update
+command are reported, never guessed at.
+
 ### Before releasing, and inside agents
 
 ```sh
@@ -520,10 +540,11 @@ previous 4-at-a-time build took 118.26 s. The script and method are in
 [`examples/benchmark`](examples/benchmark/README.md).
 
 `--jobs N` (or `DEPVET_JOBS`) sets how many packages are audited at once. The
-default is the machine's cores capped at 8; the cap is 32, and `0` or a larger
-value is exit `3`. Maven trees stay one coordinate at a time because Central
-answers a burst with `403`. The bench script times `--jobs 4` against
-`--jobs 8` as well.
+default is the machine's cores capped at 16; the cap is 32, and `0` or a larger
+value is exit `3`. Sixteen is the default because the cold audit is
+network-latency bound: on a 317-package tree it took 29.7 s at 8 workers and
+7.5 s at 32. Maven trees stay one coordinate at a time because Central answers a
+burst with `403`. The bench script times `--jobs 4` against `--jobs 8` as well.
 
 Network errors, `429`, and `5xx` retry up to three times with exponential
 backoff; `Retry-After` is honoured up to five seconds. The passive update hint is
