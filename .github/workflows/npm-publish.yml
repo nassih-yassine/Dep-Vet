@@ -108,7 +108,9 @@ jobs:
           # npm's CDN serves (and briefly caches) a 404 for a tarball right after
           # publish. A cache-busting query turns that into either a real answer
           # or a real failure, so this loop measures the registry, not the edge.
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+          # The edge cache kept 1.3.0 at 404 for longer than five minutes while
+          # the registry already carried its integrity hash, so allow ten.
+          for attempt in $(seq 1 20); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -r 0-1024 \
               "https://registry.npmjs.org/@nassihyas/dep-vet/-/dep-vet-${expected}.tgz?probe=${attempt}-$(date +%s)")"
             [ "$code" = "206" ] || [ "$code" = "200" ] && break
