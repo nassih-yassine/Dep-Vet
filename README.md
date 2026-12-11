@@ -681,7 +681,7 @@ No channel asks for blind trust. Each proves something narrower than "safe":
 | Docker | image digest | cosign keyless signature, SBOM, and provenance |
 | crates.io | `.crate` checksum from the index | none: crates.io does not sign artifacts |
 | Linux packages | built in CI from the attested musl archives | SLSA attestation from `packaging.yml` |
-| SBOM (`dep-vet.cdx.json`) | generated from the tagged tree | attestation from `sbom.yml`; `gh attestation verify dep-vet.cdx.json --repo nassih-yassine/Dep-Vet` |
+| SBOM (`dep-vet.cdx.json`) | generated from the tagged tree | attestation from `sbom.yml`: `gh attestation verify dep-vet.cdx.json --repo nassih-yassine/Dep-Vet --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/sbom.yml` |
 
 ```sh
 sha256sum -c dep-vet-x86_64-unknown-linux-musl.tar.xz.sha256
@@ -689,6 +689,12 @@ gh attestation verify dep-vet-x86_64-unknown-linux-musl.tar.xz \
   --repo nassih-yassine/Dep-Vet \
   --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/release.yml \
   --source-ref refs/tags/v1.3.0
+
+# The SBOM is built by sbom.yml, which runs from the default branch and checks
+# out the tag. Its attested source ref is therefore refs/heads/main.
+gh attestation verify dep-vet.cdx.json \
+  --repo nassih-yassine/Dep-Vet \
+  --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/sbom.yml
 ```
 
 `inspect npm` verifies Sigstore bundles offline against the embedded PublicGood
