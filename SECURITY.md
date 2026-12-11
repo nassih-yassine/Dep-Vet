@@ -175,7 +175,7 @@ can run yourself, and each proves something narrower than "this is safe".
 | Channel | Integrity | Authenticity |
 |---|---|---|
 | GitHub release archives | `.sha256` sidecar | SLSA provenance attestation from `release.yml` |
-| npm | registry tarball digest | none yet: every publish so far predates provenance |
+| npm | registry tarball digest | SLSA provenance from `npm-publish.yml` (npm trusted publishing) for 1.0.1 and later; 1.0.0 predates it |
 | Docker | image digest | cosign keyless signature, plus SBOM and provenance attestations |
 | crates.io | `.crate` checksum from the registry index | none: crates.io does not sign artifacts |
 | `.deb`, `.rpm`, `.apk`, pacman | package contents, built in CI from the attested musl archives | SLSA attestation from `packaging.yml` (no GPG signature) |
@@ -190,19 +190,19 @@ gh attestation verify dep-vet-x86_64-unknown-linux-musl.tar.xz \
   --source-ref refs/tags/v1.2.0
 ```
 
-npm: **no published version carries provenance yet.** npm blocks trusted
-publishers and token creation until the account has 2FA, so the releases were
-uploaded with an existing session and the registry reports no attestation. The
-command below is what to run; until provenance exists it reports the absence
-rather than a signature:
+npm: **1.0.0 carries no provenance** — it was uploaded manually before trusted
+publishing was configured. 1.0.1 and later are published by CI with
+`--provenance`, so the registry carries a SLSA attestation for them. Verify it
+offline against the embedded Sigstore root:
 
 ```sh
 dep-vet inspect npm @nassihyas/dep-vet@1.2.0
 ```
 
-Once trusted publishing is configured, `npm-publish.yml` publishes with
-`--provenance` and the same command verifies the attestation offline against the
-embedded Sigstore root.
+Trusted publishing is configured: `npm-publish.yml` publishes with
+`--provenance`, and `dep-vet inspect` verifies the attestation offline. The
+attestation proves which workflow and commit built the tarball; it does not
+prove the maintainer account was not compromised.
 
 Docker, by digest rather than tag:
 

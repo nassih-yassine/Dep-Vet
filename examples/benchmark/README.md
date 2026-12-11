@@ -14,7 +14,7 @@ Intel i7-11800H, Linux, 16 threads. Each cold run cleared the cache first:
 | Run | Wall time | Exit | Packages | Cache |
 |---|---:|---:|---:|---:|
 | Cold, `--jobs 4` | 56.61 s | 3 | 1,090 | 1,864 entries, 115 MiB |
-| Cold, `--jobs 8` (default) | 47.21 s | 3 | 1,090 | 1,864 entries, 115 MiB |
+| Cold, `--jobs 8` (the default when measured) | 47.21 s | 3 | 1,090 | 1,864 entries, 115 MiB |
 | Cold, `--jobs 16` | 27.90 s | 3 | 1,090 | 1,864 entries |
 | Cold, `--jobs 32` | 21.88 s | 3 | 1,090 | 1,864 entries |
 | Warm | 0.74 s | 3 | 1,090 | no new entries |

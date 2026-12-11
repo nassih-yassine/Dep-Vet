@@ -8,8 +8,9 @@
 pub const MAX_JOBS: usize = 32;
 
 /// Default when neither the flag nor the environment says otherwise.
-/// Measured on a 317-package cold audit: 29.7 s at 8 workers, 7.5 s at 32, so
-/// sixteen is the point where the machine stops being the bottleneck.
+/// Measured on a 317-package cold audit: 29.7 s at 8 workers, 7.5 s at 32.
+/// Sixteen is the chosen default; 32 is still faster on a many-threaded machine
+/// and remains available through `--jobs`.
 pub const DEFAULT_JOBS: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
