@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 — 2026-12-12
 
 - **npm publishes only through trusted publishing.** The long-lived
   `NPM_TOKEN` branch is gone; 1.1.0 through 1.2.0 were published with OIDC, so
