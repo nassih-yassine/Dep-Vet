@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **npm publishes only through trusted publishing.** The long-lived
+  `NPM_TOKEN` branch is gone; 1.1.0 through 1.2.0 were published with OIDC, so
+  there is no reason to keep a stealable credential in the workflow.
+
+- **Property tests cover the untrusted parsers.** Arbitrary strings now drive
+  every lockfile parser, `.depvet.toml`, archive entry paths, and URL policy.
+  The invariants: never panic, never accept an absolute or `..` archive path,
+  and never accept a non-https or credential-bearing URL without an explicit
+  override.
+
+- **README documents the build floor and release targets.** Rust 1.91
+  (edition 2024), no C toolchain, and a table of the seven released targets.
+
 - **The reusable action verifies what it installs.** It used to pipe a
   downloaded installer into `sh`. It now downloads the musl archive, checks its
   SLSA attestation with `gh attestation verify` against this repository and the

@@ -610,6 +610,21 @@ PowerShell installer, `.deb`, `.rpm`, `.apk`, and pacman packages on the
 [releases page](https://github.com/nassih-yassine/Dep-Vet/releases). AUR:
 `packaging/aur/PKGBUILD` builds `dep-vet-bin` from the same static binaries.
 
+**Build requirements.** Rust 1.91 or newer (the `rust-version` in
+`Cargo.toml`), edition 2024. A C toolchain is not needed: TLS is `rustls`, and
+the static Linux builds do not link OpenSSL. Builds are tested and released for:
+
+| Target | Released | Notes |
+|---|---|---|
+| `x86_64-unknown-linux-musl` | yes | static; used by the Docker image and Linux packages |
+| `aarch64-unknown-linux-musl` | yes | static |
+| `x86_64-unknown-linux-gnu` | yes | dynamic glibc |
+| `aarch64-unknown-linux-gnu` | yes | dynamic glibc |
+| `x86_64-apple-darwin` | yes | macOS 11+ |
+| `aarch64-apple-darwin` | yes | Apple Silicon |
+| `x86_64-pc-windows-msvc` | yes | Windows 10+ |
+| other targets | no | `cargo install dep-vet` builds from source |
+
 ## Verify what you downloaded
 
 No channel asks for blind trust. Each proves something narrower than "safe":

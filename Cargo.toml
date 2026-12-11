@@ -40,6 +40,7 @@ quick-xml = "0.42"
 [dev-dependencies]
 assert_cmd = "2.2.2"
 predicates = "3.1.4"
+proptest = "1.11.0"
 tempfile = "3.27.0"
 
 # The profile that 'dist' will build with

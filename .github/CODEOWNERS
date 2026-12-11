@@ -1,0 +1,10 @@
+# Everything in this repository is owned by the maintainer. Pull requests that
+# change release, packaging, or supply-chain files need that review explicitly.
+*                       @nassih-yassine
+
+/.github/workflows/     @nassih-yassine
+/dist-workspace.toml    @nassih-yassine
+/deny.toml              @nassih-yassine
+/packaging/             @nassih-yassine
+/npm/                   @nassih-yassine
+/scripts/               @nassih-yassine

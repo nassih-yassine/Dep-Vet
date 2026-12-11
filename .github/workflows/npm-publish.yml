@@ -21,9 +21,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: npm-publish
     env:
-      # Trusted publishing needs no token. A token is only a fallback for
-      # accounts that have not configured a trusted publisher yet.
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # Trusted publishing only. A long-lived NPM_TOKEN is deliberately not
+      # read: 1.1.0 through 1.2.0 were published this way, so the OIDC path is
+      # proven and there is no reason to keep a stealable credential.
       TAG: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || inputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -85,7 +85,6 @@ jobs:
             --assets assets \
             --output dist-npm
       - name: Check OIDC availability
-        if: env.NPM_TOKEN == ''
         run: |
           if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
             echo "oidc: id-token endpoint available"
@@ -96,14 +95,8 @@ jobs:
           npm config get registry
           npm config get provenance || true
       - name: Publish with provenance through trusted publishing
-        if: steps.check.outputs.needed == 'true' && env.NPM_TOKEN == ''
+        if: steps.check.outputs.needed == 'true'
         env:
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: npm publish "$(pwd)/dist-npm/dep-vet" --provenance --access public --loglevel=http
-      - name: Publish with provenance through a token
-        if: steps.check.outputs.needed == 'true' && env.NPM_TOKEN != ''
-        env:
-          NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
           VERSION: ${{ steps.tag.outputs.version }}
         run: npm publish "$(pwd)/dist-npm/dep-vet" --provenance --access public --loglevel=http
       - name: Dogfood the published package
