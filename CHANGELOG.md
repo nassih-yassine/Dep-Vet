@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 — 2026-12-12
 
 - **Releases carry a CycloneDX SBOM.** `sbom.yml` runs after a successful
   Release, generates `dep-vet.cdx.json` from the tagged tree, refuses to publish
