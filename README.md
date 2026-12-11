@@ -8,15 +8,12 @@
 
 <p>
 <img alt="ci" src="https://github.com/nassih-yassine/Dep-Vet/actions/workflows/ci.yml/badge.svg">
-<img alt="release" src="https://img.shields.io/github/v/release/nassih-yassine/Dep-Vet">
-<a href="https://crates.io/crates/dep-vet"><img alt="crates.io" src="https://img.shields.io/crates/v/dep-vet"></a>
-<a href="https://www.npmjs.com/package/@nassihyas/dep-vet"><img alt="npm" src="https://img.shields.io/npm/v/@nassihyas/dep-vet"></a>
-<a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=dep-vet"><img alt="MCP Registry" src="https://img.shields.io/badge/MCP%20Registry-listed-success.svg"></a>
-<img alt="license MIT" src="https://img.shields.io/badge/license-MIT-blue.svg">
-<img alt="no runtime" src="https://img.shields.io/badge/runtime-none%20(linux%20musl%3A%20static)-success.svg">
-<img alt="no telemetry" src="https://img.shields.io/badge/telemetry-none-success.svg">
-<img alt="10 ecosystems" src="https://img.shields.io/badge/ecosystems-10-success.svg">
-<img alt="platforms" src="https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20Windows-success.svg">
+<a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=dep-vet"><img alt="MCP Registry" src=".github/badges/mcp-registry.svg"></a>
+<img alt="license MIT" src=".github/badges/license.svg">
+<img alt="no runtime" src=".github/badges/runtime.svg">
+<img alt="no telemetry" src=".github/badges/telemetry.svg">
+<img alt="10 ecosystems" src=".github/badges/ecosystems.svg">
+<img alt="platforms" src=".github/badges/platforms.svg">
 </p>
 
 </div>
@@ -488,9 +485,7 @@ run is allowed unless `--strict`.
 The MCP server exposes `vet_package`, `vet_command`, and `vet_lockfile_change`.
 It is listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`, and in the
-[Glama MCP directory](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet):
-
-[![Dep-Vet MCP server](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet/badges/score.svg)](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet)
+[Glama MCP directory](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet).
 
 In OpenCode, configure it under `mcp.servers`:
 

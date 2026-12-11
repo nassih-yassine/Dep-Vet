@@ -6,6 +6,11 @@
   `NPM_TOKEN` branch is gone; 1.1.0 through 1.2.0 were published with OIDC, so
   there is no reason to keep a stealable credential in the workflow.
 
+- **README images are local.** The nine `shields.io`/`glama.ai` images are
+  gone; the remaining badges are SVGs committed in `.github/badges`, so opening
+  the README no longer fetches anything from a third party. The live version
+  badges were dropped rather than kept as remote images.
+
 - **The audit JSON has a committed schema.** `schema/report.schema.json`
   documents the shape and `tests/schema.rs` fails if the schema and the sample
   report drift, so a new field cannot land undocumented. The stability rule is
