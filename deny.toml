@@ -1,0 +1,51 @@
+# cargo-deny policy. Run with `cargo deny check`; CI runs the same command.
+#
+# The allow list is the set of licences actually present in the dependency
+# graph, not a broad whitelist. Adding a dependency with a new licence is a
+# deliberate edit here, which is the point.
+
+[graph]
+# Check the graph the release actually builds for Linux. Windows and macOS
+# targets add crates that this check would otherwise never see.
+targets = ["x86_64-unknown-linux-musl"]
+
+[advisories]
+version = 2
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    # Two HTTP stacks or two TLS stacks in one binary is a supply-chain and
+    # size problem; catch an accidental second one early.
+    { name = "openssl" },
+    { name = "native-tls" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "bzip2-1.0.6",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The reusable action verifies what it installs.** It used to pipe a
+  downloaded installer into `sh`. It now downloads the musl archive, checks its
+  SLSA attestation with `gh attestation verify` against this repository and the
+  requested tag, and only then runs the binary; a missing release or failed
+  verification falls back to `cargo install --locked` at the same ref.
+
+- **CI runs `cargo deny`.** `deny.toml` pins the licence allow list to what the
+  graph actually uses, denies wildcard dependencies, unknown registries and git
+  sources, and bans a second TLS stack (`openssl`, `native-tls`).
+
 - **`fix --apply` no longer runs package scripts on Yarn or Bun.** Yarn 1 and
   Yarn 2+ were given the same `yarn up` command; Yarn 1 has no `up` and treats
   it as `yarn run up`, so a project script of that name would have executed.

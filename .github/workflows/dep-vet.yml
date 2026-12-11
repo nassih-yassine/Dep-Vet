@@ -9,8 +9,8 @@ name: dep-vet
 #         contents: read
 #         pull-requests: write
 #
-# It installs the dep-vet release named by `ref` (falling back to a source
-# build), vets every package the lockfile change adds against the PR base, and
+# It installs the dep-vet release named by `ref` after verifying its SLSA
+# attestation (falling back to a locked source build), vets every package the lockfile change adds against the PR base, and
 # keeps one sticky PR comment. The report always lands in the job log and the
 # step summary, so a read-only token only loses the comment.
 
@@ -47,20 +47,36 @@ jobs:
       - name: Install dep-vet
         env:
           REF: ${{ inputs.ref }}
-          DEP_VET_NO_MODIFY_PATH: "1"
+          GH_TOKEN: ${{ github.token }}
         run: |
-          installer=$(mktemp)
-          if curl --proto '=https' --tlsv1.2 -fsSL -o "$installer" \
-            "https://github.com/nassih-yassine/Dep-Vet/releases/download/$REF/dep-vet-installer.sh" \
-            && sh "$installer"; then
-            dep-vet --version
-            exit 0
-          fi
-          echo "no release for $REF; building from source"
+          # Never execute a downloaded installer. Take the musl archive, check
+          # that its SLSA attestation names this repository and tag, then run
+          # the binary. Anything that fails verification falls back to a locked
+          # source build at the same ref.
+          repo=nassih-yassine/Dep-Vet
+          target=x86_64-unknown-linux-musl
           if printf '%s' "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            cargo install --git https://github.com/nassih-yassine/Dep-Vet.git --tag "$REF" --locked
+            tmp=$(mktemp -d)
+            archive="$tmp/dep-vet-$target.tar.xz"
+            if curl --proto '=https' --tlsv1.2 -fsSL -o "$archive" \
+                "https://github.com/$repo/releases/download/$REF/dep-vet-$target.tar.xz" \
+              && gh attestation verify "$archive" \
+                  --repo "$repo" \
+                  --signer-workflow "$repo/.github/workflows/release.yml" \
+                  --source-ref "refs/tags/$REF"; then
+              tar -xJf "$archive" -C "$tmp"
+              mkdir -p "$RUNNER_TEMP/bin"
+              install -m 0755 "$tmp/dep-vet-$target/dep-vet" "$RUNNER_TEMP/bin/dep-vet"
+              echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+              "$RUNNER_TEMP/bin/dep-vet" --version
+              exit 0
+            fi
+            echo "release $REF is missing or its attestation did not verify; building from source"
+          fi
+          if printf '%s' "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            cargo install --git "https://github.com/$repo.git" --tag "$REF" --locked
           else
-            cargo install --git https://github.com/nassih-yassine/Dep-Vet.git --branch "$REF" --locked
+            cargo install --git "https://github.com/$repo.git" --branch "$REF" --locked
           fi
 
       - name: Vet new dependencies

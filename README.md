@@ -416,7 +416,12 @@ jobs:
 
 The action also evaluates `.depvet.toml` from the **base** revision, so a pull
 request cannot add allow entries or loosen `[policy]` to pass its own check.
-`ref` pins the binary; `uses:` alone only pins the workflow file.
+`ref` pins the binary; `uses:` alone only pins the workflow file. The workflow
+installs that release by downloading the musl archive and checking its SLSA
+attestation against this repository and tag with `gh attestation verify`; it
+never executes a downloaded installer. If the tag has no release or the
+attestation does not verify, it falls back to a locked source build at the same
+ref.
 
 For other CI systems:
 

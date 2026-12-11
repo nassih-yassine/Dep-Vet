@@ -83,5 +83,11 @@ jobs:
           cargo install cargo-audit --version 0.23.0 --locked --quiet
           cargo audit
 
+      - name: Deny bad licences, sources, and bans
+        if: runner.os == 'Linux'
+        run: |
+          cargo install cargo-deny --version 0.22.1 --locked --quiet
+          cargo deny check
+
       - name: Test
         run: cargo test --locked --all-targets
