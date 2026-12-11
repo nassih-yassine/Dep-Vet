@@ -812,6 +812,7 @@ fn seed_for(ecosystem: Ecosystem) -> &'static [&'static str] {
         Ecosystem::NuGet => typosquat::popular_nuget(),
         Ecosystem::Maven => typosquat::POPULAR_MAVEN,
         Ecosystem::Composer => typosquat::POPULAR_COMPOSER,
+        Ecosystem::Pub => typosquat::popular_pub(),
     }
 }
 

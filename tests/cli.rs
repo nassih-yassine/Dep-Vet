@@ -224,6 +224,7 @@ impl MockRegistry {
             .env("DEPVET_GOOGLE_MAVEN_BASE", &self.base)
             .env("DEPVET_COMPOSER_BASE", &self.base)
             .env("DEPVET_PACKAGIST_BASE", &self.base)
+            .env("DEPVET_PUB_BASE", &self.base)
             .env("DEPVET_GO_BASE", &self.base)
             .env("DEPVET_EPSS_BASE", &self.base)
             .env("DEPVET_KEV_BASE", format!("{}/kev.json", self.base))
@@ -7934,6 +7935,184 @@ fn unknown_gem_is_a_tool_error() {
         .assert()
         .code(3)
         .stderr(predicate::str::contains("was not found on RubyGems"));
+}
+
+const PUB_DOCUMENT: &str = r#"{
+    "name": "http",
+    "latest": {
+        "version": "1.2.2",
+        "published": "2024-05-01T12:00:00.000Z",
+        "pubspec": {
+            "name": "http",
+            "version": "1.2.2",
+            "repository": "https://github.com/dart-lang/http",
+            "dependencies": { "async": "^2.11.0", "http_parser": "^4.0.2" }
+        },
+        "archive_url": "https://pub.dev/api/archives/http-1.2.2.tar.gz",
+        "archive_sha256": "abc123"
+    },
+    "versions": [
+        {
+            "version": "1.2.1",
+            "published": "2024-01-01T00:00:00.000Z",
+            "pubspec": { "name": "http", "version": "1.2.1", "dependencies": { "async": "^2.0.0" } }
+        },
+        {
+            "version": "1.2.2",
+            "published": "2024-05-01T12:00:00.000Z",
+            "pubspec": {
+                "name": "http",
+                "version": "1.2.2",
+                "repository": "https://github.com/dart-lang/http",
+                "dependencies": { "async": "^2.11.0", "http_parser": "^4.0.2" }
+            }
+        }
+    ]
+}"#;
+
+const PUB_PUBLISHER: &str = r#"{ "publisherId": "dart.dev" }"#;
+
+const PUB_ADVISORY: &str = r#"{"results":[{"vulns":[{"id":"GHSA-pub-0001"}]}]}"#;
+
+const PUB_ADVISORY_DETAIL: &str = r#"{
+    "id": "GHSA-pub-0001",
+    "summary": "test advisory for a Dart package",
+    "database_specific": { "severity": "HIGH" },
+    "affected": [
+        {
+            "package": { "ecosystem": "Pub", "name": "http" },
+            "ranges": [
+                { "type": "ECOSYSTEM", "events": [ { "introduced": "0" }, { "fixed": "2.0.0" } ] }
+            ]
+        }
+    ]
+}"#;
+
+fn pub_registry(name: &str, document: &str) -> MockRegistry {
+    let mut routes = HashMap::new();
+    routes.insert(format!("/api/packages/{name}"), (200, document.to_string()));
+    routes.insert(
+        format!("/api/packages/{name}/publisher"),
+        (200, PUB_PUBLISHER.to_string()),
+    );
+    routes.insert(
+        "/v1/querybatch".to_string(),
+        (200, NO_ADVISORIES.to_string()),
+    );
+    MockRegistry::start(routes)
+}
+
+#[test]
+fn pub_reports_publisher_and_missing_signals() {
+    let registry = pub_registry("http", PUB_DOCUMENT);
+    let output = registry
+        .command()
+        .args(["pub", "http", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["ecosystem"], "pub");
+    assert_eq!(value["version"], "1.2.2");
+    assert_eq!(value["repository"], "https://github.com/dart-lang/http");
+    assert_eq!(value["publisher"], "dart.dev");
+    assert_eq!(value["maintainers"][0], "dart.dev");
+    let not_checked = value["not_checked"].as_array().unwrap();
+    for signal in ["execution", "downloads"] {
+        assert!(not_checked.iter().any(|entry| entry == signal), "{signal}");
+    }
+    assert!(
+        !not_checked.iter().any(|entry| entry == "maintainers"),
+        "{not_checked:?}"
+    );
+}
+
+#[test]
+fn a_pub_advisory_sets_the_verdict() {
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/packages/http".to_string(),
+        (200, PUB_DOCUMENT.to_string()),
+    );
+    routes.insert(
+        "/api/packages/http/publisher".to_string(),
+        (200, PUB_PUBLISHER.to_string()),
+    );
+    routes.insert(
+        "/v1/querybatch".to_string(),
+        (200, PUB_ADVISORY.to_string()),
+    );
+    routes.insert(
+        "/v1/vulns/GHSA-pub-0001".to_string(),
+        (200, PUB_ADVISORY_DETAIL.to_string()),
+    );
+    let registry = MockRegistry::start(routes);
+
+    registry
+        .command()
+        .args(["pub", "http", "--json"])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::contains("GHSA-pub-0001"));
+}
+
+#[test]
+fn audit_reads_pubspec_lock_and_reports_local_sources() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("pubspec.lock"),
+        r#"packages:
+  http:
+    dependency: "direct main"
+    description:
+      name: http
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.2.2"
+  local_pkg:
+    dependency: "direct main"
+    description:
+      path: "../local_pkg"
+      relative: true
+    source: path
+    version: "0.1.0"
+  git_pkg:
+    dependency: "direct main"
+    description:
+      url: "https://github.com/example/git_pkg.git"
+      ref: main
+    source: git
+    version: "1.0.0"
+"#,
+    )
+    .unwrap();
+
+    let registry = pub_registry("http", PUB_DOCUMENT);
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "pubspec.lock", "--json"])
+        .assert()
+        .code(3)
+        .get_output()
+        .stdout
+        .clone();
+
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(value["packages"][0]["name"], "http");
+    let errors = value["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let messages = errors
+        .iter()
+        .map(|error| error["message"].as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(messages.contains("path dependency"), "{messages}");
+    assert!(messages.contains("git dependency"), "{messages}");
 }
 
 const NUGET_FLAT: &str = r#"{ "versions": ["12.0.3", "13.0.1", "13.0.4-beta1"] }"#;

@@ -418,6 +418,13 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             emit_package(cli, *json, &report)
         }
 
+        Command::Pub { package, json } => {
+            let spec = PackageSpec::parse_pub(package)?;
+            let mut report = auditor.audit_pub(&spec, now_seconds(), None)?;
+            allowlist.apply(&mut report);
+            emit_package(cli, *json, &report)
+        }
+
         Command::Gem { package, json } => {
             let spec = PackageSpec::parse_gem(package)?;
             let mut report = auditor.audit_gem(&spec, now_seconds(), None)?;

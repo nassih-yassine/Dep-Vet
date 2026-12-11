@@ -121,6 +121,7 @@ fn allowed_hosts(ecosystem: Ecosystem) -> &'static [&'static str] {
         Ecosystem::NuGet => &["api.nuget.org", "globalcdn.nuget.org"],
         Ecosystem::Maven => &["repo.maven.apache.org", "dl.google.com"],
         Ecosystem::Composer => &["repo.packagist.org", "dist.packagist.org"],
+        Ecosystem::Pub => &["pub.dev"],
         Ecosystem::Jsr => &[],
     }
 }

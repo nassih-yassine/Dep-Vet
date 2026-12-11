@@ -350,6 +350,12 @@ fn resolve(
         Ecosystem::NuGet => Ok(resolve_nuget(name, version)),
         Ecosystem::Maven => resolve_maven(name, version),
         Ecosystem::Composer => resolve_composer(http, name, version),
+        Ecosystem::Pub => Err(InspectError::Unavailable(
+            Ecosystem::Pub,
+            "the pub.dev archive is a checksum, not an attestation, and archive \
+             inspection is not implemented yet"
+                .to_string(),
+        )),
         Ecosystem::Jsr => Err(InspectError::Unavailable(
             Ecosystem::Jsr,
             "the JSR archive URL is not documented yet".to_string(),

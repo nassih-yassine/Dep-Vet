@@ -347,6 +347,16 @@ pub enum Command {
         json: bool,
     },
 
+    /// Vet a Dart or Flutter package before adding it
+    Pub {
+        /// Package name with optional exact version: http@1.2.2
+        package: String,
+
+        /// Print machine-readable JSON instead of a human report
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Scan MCP server configs without starting the servers
     McpConfig {
         /// Config file or directory (default: the known names in this directory)
@@ -465,6 +475,7 @@ impl Cli {
                 | Command::Nuget { .. }
                 | Command::Maven { .. }
                 | Command::Composer { .. }
+                | Command::Pub { .. }
         )
     }
 
@@ -483,6 +494,7 @@ impl Cli {
             | Command::Nuget { json, .. }
             | Command::Maven { json, .. }
             | Command::Composer { json, .. }
+            | Command::Pub { json, .. }
             | Command::Workflows { json, .. }
             | Command::McpConfig { json, .. }
             | Command::Inspect { json, .. }
@@ -591,6 +603,18 @@ mod tests {
                 assert!(!json);
             }
             _ => panic!("expected inspect command"),
+        }
+    }
+
+    #[test]
+    fn parses_pub_command() {
+        let cli = Cli::try_parse_from(["dep-vet", "pub", "http@1.2.2"]).unwrap();
+        match cli.command {
+            Command::Pub { package, json } => {
+                assert_eq!(package, "http@1.2.2");
+                assert!(!json);
+            }
+            _ => panic!("expected pub command"),
         }
     }
 

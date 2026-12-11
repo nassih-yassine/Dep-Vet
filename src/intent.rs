@@ -171,6 +171,7 @@ fn spec(ecosystem: Ecosystem, raw: &str) -> Result<PackageSpec, String> {
         Ecosystem::NuGet => PackageSpec::parse_nuget(raw),
         Ecosystem::Maven => PackageSpec::parse_maven(raw),
         Ecosystem::Composer => PackageSpec::parse_composer(raw),
+        Ecosystem::Pub => PackageSpec::parse_pub(raw),
     }
     .map_err(|error| error.to_string())
 }

@@ -125,6 +125,21 @@ impl PackageSpec {
         Ok(spec)
     }
 
+    /// Pub reference: `name` or `name@1.2.3`. Pub package names are lowercase
+    /// letters, digits, and underscores, and must start with a letter.
+    pub fn parse_pub(input: &str) -> Result<Self, SpecError> {
+        let spec = Self::parse(input)?;
+        let mut characters = spec.name.chars();
+        let starts_with_letter = characters
+            .next()
+            .is_some_and(|first| first.is_ascii_lowercase());
+        let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        if !starts_with_letter || !spec.name.chars().all(allowed) {
+            return Err(SpecError::InvalidName(spec.name));
+        }
+        Ok(spec)
+    }
+
     /// JSR reference: `@scope/name` or `@scope/name@1.2.3`.
     pub fn parse_jsr(input: &str) -> Result<Self, SpecError> {
         let spec = Self::parse(input)?;
@@ -349,6 +364,7 @@ pub enum Ecosystem {
     Maven,
     #[serde(rename = "composer")]
     Composer,
+    Pub,
 }
 
 /// Whether two package names refer to the same package. Case is folded for
@@ -373,6 +389,7 @@ impl Ecosystem {
             Self::NuGet => "nuget",
             Self::Maven => "maven",
             Self::Composer => "composer",
+            Self::Pub => "pub",
         }
     }
 
@@ -389,6 +406,7 @@ impl Ecosystem {
             Self::NuGet => "NuGet",
             Self::Maven => "Maven",
             Self::Composer => "Packagist",
+            Self::Pub => "Pub",
         }
     }
 }
@@ -409,6 +427,7 @@ impl Ecosystem {
                 format!("https://search.maven.org/artifact/{group}/{artifact}/{version}/jar")
             }
             Self::Composer => format!("https://packagist.org/packages/{name}#{version}"),
+            Self::Pub => format!("https://pub.dev/packages/{name}/versions/{version}"),
         }
     }
 
@@ -427,6 +446,7 @@ impl Ecosystem {
                 format!("https://search.maven.org/artifact/{group}/{artifact}")
             }
             Self::Composer => format!("https://packagist.org/packages/{name}"),
+            Self::Pub => format!("https://pub.dev/packages/{name}"),
         }
     }
 }
@@ -577,6 +597,21 @@ impl Profile {
     /// Packagist exposes maintainers, repository metadata, and an abandoned
     /// flag, but no install-time file list and no weekly download figure.
     pub const COMPOSER: Self = Self {
+        execution: false,
+        maintainers: true,
+        advisories: true,
+        repository: true,
+        downloads: false,
+        deprecation: true,
+        typosquat: true,
+        freshness: true,
+        dependencies: true,
+        scorecard: true,
+    };
+
+    /// Pub publishes a checksum but no attestation, no download figure, and no
+    /// install-time file list. The publisher lookup and discontinued flag work.
+    pub const PUB: Self = Self {
         execution: false,
         maintainers: true,
         advisories: true,
@@ -1129,6 +1164,19 @@ mod tests {
         assert_eq!(Ecosystem::RubyGems.osv_name(), "RubyGems");
         assert_eq!(Ecosystem::NuGet.osv_name(), "NuGet");
         assert_eq!(Ecosystem::Composer.osv_name(), "Packagist");
+        assert_eq!(Ecosystem::Pub.osv_name(), "Pub");
+    }
+
+    #[test]
+    fn pub_urls_point_at_the_package_page() {
+        assert_eq!(
+            Ecosystem::Pub.package_url("http", "1.2.2"),
+            "https://pub.dev/packages/http/versions/1.2.2"
+        );
+        assert_eq!(
+            Ecosystem::Pub.project_url("http"),
+            "https://pub.dev/packages/http"
+        );
     }
 
     #[test]
@@ -1217,6 +1265,18 @@ mod tests {
         );
         for input in ["@scope/x", "foo/bar", "foo bar", "rack@"] {
             assert!(PackageSpec::parse_gem(input).is_err(), "accepted {input:?}");
+        }
+    }
+
+    #[test]
+    fn parses_pub_specs() {
+        assert_eq!(PackageSpec::parse_pub("http").unwrap(), spec("http", None));
+        assert_eq!(
+            PackageSpec::parse_pub("shared_preferences@2.3.2").unwrap(),
+            spec("shared_preferences", Some("2.3.2"))
+        );
+        for input in ["@scope/x", "foo/bar", "Foo", "1package", "foo-bar", "http@"] {
+            assert!(PackageSpec::parse_pub(input).is_err(), "accepted {input:?}");
         }
     }
 

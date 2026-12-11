@@ -59,6 +59,7 @@ pub enum Format {
     Gemfile,
     NugetLock,
     Composer,
+    PubspecLock,
     Gradle,
     MavenTree,
     Pipfile,
@@ -74,6 +75,7 @@ impl Format {
             Self::Gemfile => crate::model::Ecosystem::RubyGems,
             Self::NugetLock => crate::model::Ecosystem::NuGet,
             Self::Composer => crate::model::Ecosystem::Composer,
+            Self::PubspecLock => crate::model::Ecosystem::Pub,
             Self::Gradle | Self::MavenTree => crate::model::Ecosystem::Maven,
             Self::Pipfile => crate::model::Ecosystem::Pypi,
             Self::PackagesConfig => crate::model::Ecosystem::NuGet,
@@ -100,6 +102,7 @@ pub fn detect(path: &Path) -> Result<Format, LockError> {
         "Gemfile.lock" => Ok(Format::Gemfile),
         "packages.lock.json" => Ok(Format::NugetLock),
         "composer.lock" => Ok(Format::Composer),
+        "pubspec.lock" => Ok(Format::PubspecLock),
         "gradle.lockfile" | "buildscript-gradle.lockfile" | "settings-gradle.lockfile" => {
             Ok(Format::Gradle)
         }
@@ -127,6 +130,7 @@ pub fn parse(format: Format, body: &str) -> Result<LockContents, LockError> {
         Format::Gemfile => Ok(parse_gemfile(body)),
         Format::NugetLock => parse_nuget_lock(body),
         Format::Composer => parse_composer_lock(body),
+        Format::PubspecLock => parse_pubspec_lock(body),
         Format::Gradle => Ok(parse_gradle(body)),
         Format::MavenTree => parse_maven_tree(body),
         Format::Pipfile => parse_pipfile(body),
@@ -1202,6 +1206,210 @@ fn push_go_requirement(
     }
 }
 
+fn parse_pubspec_lock(body: &str) -> Result<LockContents, LockError> {
+    let mut packages = Vec::new();
+    let mut skipped = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut sections: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut in_packages = false;
+    let mut in_description = false;
+    let mut saw_packages = false;
+    let mut current: Option<PubEntry> = None;
+
+    for raw in body.lines() {
+        let line = raw.trim_end();
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let leading: String = line.chars().take_while(|ch| ch.is_whitespace()).collect();
+        if leading.contains('\t') {
+            return Err(pub_malformed("tab indentation is not valid in this file"));
+        }
+        let indent = leading.chars().count();
+        let content = line[indent..].trim();
+        if indent == 0 && matches!(content, "---" | "...") {
+            continue;
+        }
+
+        if indent == 0 {
+            in_packages = false;
+            in_description = false;
+            flush_pub_entry(current.take(), &mut packages, &mut skipped);
+            let Some((key, value)) = content.split_once(':') else {
+                return Err(pub_malformed(&format!(
+                    "mapping key expected, got {content:?}"
+                )));
+            };
+            let key = key.trim();
+            if key.is_empty() {
+                return Err(pub_malformed("empty top-level key"));
+            }
+            if !sections.insert(key.to_string()) {
+                return Err(pub_malformed(&format!("duplicate top-level key '{key}'")));
+            }
+            if key == "packages" {
+                saw_packages = true;
+                in_packages = value.trim() != "{}";
+            }
+            continue;
+        }
+
+        if !in_packages {
+            continue;
+        }
+
+        match indent {
+            2 => {
+                let Some(name) = content.strip_suffix(':') else {
+                    return Err(pub_malformed(&format!(
+                        "package key expected, got {content:?}"
+                    )));
+                };
+                let name = pub_unquote(name)?;
+                if name.is_empty() {
+                    return Err(pub_malformed("empty package key"));
+                }
+                if !seen.insert(name.clone()) {
+                    return Err(pub_malformed(&format!("duplicate package key '{name}'")));
+                }
+                in_description = false;
+                flush_pub_entry(current.take(), &mut packages, &mut skipped);
+                current = Some(PubEntry {
+                    name,
+                    ..PubEntry::default()
+                });
+            }
+            4 => {
+                let Some(entry) = current.as_mut() else {
+                    return Err(pub_malformed("package field outside a package entry"));
+                };
+                in_description = false;
+                let Some((field, value)) = content.split_once(':') else {
+                    return Err(pub_malformed(&format!(
+                        "package field expected, got {content:?}"
+                    )));
+                };
+                let value = pub_unquote(value)?;
+                match field.trim() {
+                    "source" => entry.source = Some(value),
+                    "version" => entry.version = Some(value),
+                    "description" if value.is_empty() => in_description = true,
+                    "description" => entry.description = Some(value),
+                    _ => {}
+                }
+            }
+            _ if in_description => {
+                let Some(entry) = current.as_mut() else {
+                    return Err(pub_malformed("description outside a package entry"));
+                };
+                let Some((field, value)) = content.split_once(':') else {
+                    return Err(pub_malformed(&format!(
+                        "description field expected, got {content:?}"
+                    )));
+                };
+                if field.trim() == "url" {
+                    entry.hosted_url = Some(pub_unquote(value)?);
+                }
+            }
+            _ => {
+                return Err(pub_malformed(&format!(
+                    "unexpected indentation before {content:?}"
+                )));
+            }
+        }
+    }
+
+    flush_pub_entry(current.take(), &mut packages, &mut skipped);
+    if !saw_packages {
+        return Err(pub_malformed("pubspec.lock has no `packages` map"));
+    }
+    Ok(finish(packages, skipped))
+}
+
+#[derive(Debug, Default)]
+struct PubEntry {
+    name: String,
+    source: Option<String>,
+    version: Option<String>,
+    /// `description: flutter` for SDK packages.
+    description: Option<String>,
+    /// Hosted entries name their registry under `description.url`.
+    hosted_url: Option<String>,
+}
+
+fn flush_pub_entry(
+    entry: Option<PubEntry>,
+    packages: &mut Vec<LockedPackage>,
+    skipped: &mut Vec<(String, String)>,
+) {
+    let Some(entry) = entry else {
+        return;
+    };
+    let label = match &entry.version {
+        Some(version) if !version.is_empty() => format!("{}@{version}", entry.name),
+        _ => entry.name.clone(),
+    };
+    match entry.source.as_deref() {
+        Some("hosted") => {
+            let url = entry.hosted_url.as_deref().unwrap_or("https://pub.dev");
+            if !is_pub_dev(url) {
+                skipped.push((label, format!("hosted on {url}, not pub.dev")));
+                return;
+            }
+            match entry.version {
+                Some(version) if !version.is_empty() => packages.push(LockedPackage {
+                    name: entry.name,
+                    version,
+                }),
+                _ => skipped.push((
+                    entry.name,
+                    "hosted pubspec.lock entry without a version".to_string(),
+                )),
+            }
+        }
+        Some("git") => skipped.push((
+            label,
+            "git dependency, not published on pub.dev".to_string(),
+        )),
+        Some("path") => skipped.push((
+            label,
+            "path dependency, not published on pub.dev".to_string(),
+        )),
+        Some("sdk") => skipped.push((
+            label,
+            format!(
+                "SDK package ({}), not published on pub.dev",
+                entry.description.as_deref().unwrap_or("sdk")
+            ),
+        )),
+        Some(other) => skipped.push((label, format!("{other} source, not published on pub.dev"))),
+        None => skipped.push((label, "pubspec.lock entry without a source".to_string())),
+    }
+}
+
+fn is_pub_dev(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .is_some_and(|url| matches!(url.host_str(), Some("pub.dev") | Some("pub.dartlang.org")))
+}
+
+fn pub_unquote(value: &str) -> Result<String, LockError> {
+    let value = value.trim();
+    for quote in ['"', '\''] {
+        if let Some(rest) = value.strip_prefix(quote) {
+            let Some(unquoted) = rest.strip_suffix(quote) else {
+                return Err(pub_malformed("unterminated quoted value"));
+            };
+            return Ok(unquoted.to_string());
+        }
+    }
+    Ok(value.to_string())
+}
+
+fn pub_malformed(message: &str) -> LockError {
+    LockError::Malformed(format!("pubspec.lock: {message}"))
+}
+
 fn finish(mut packages: Vec<LockedPackage>, skipped: Vec<(String, String)>) -> LockContents {
     packages.sort();
     packages.dedup();
@@ -2121,5 +2329,128 @@ replace example.com/old => example.com/new v1.0.0
     fn diff_is_empty_when_nothing_changed() {
         let packages = vec![package("a", "1.0.0")];
         assert!(added(&packages, &packages).is_empty());
+    }
+
+    #[test]
+    fn pubspec_lock_keeps_hosted_entries_and_reports_local_sources() {
+        let body = r#"# Generated by pub
+packages:
+  http:
+    dependency: "direct main"
+    description:
+      name: http
+      sha256: "abc123"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.2.2"
+  flutter_bloc:
+    dependency: transitive
+    description:
+      name: flutter_bloc
+      sha256: "def456"
+      url: "https://pub.dev"
+    source: hosted
+    version: "8.1.6"
+  local_pkg:
+    dependency: "direct main"
+    description:
+      path: "../local_pkg"
+      relative: true
+    source: path
+    version: "0.1.0"
+  git_pkg:
+    dependency: "direct main"
+    description:
+      ref: main
+      resolved-ref: "0123456789abcdef"
+      url: "https://github.com/example/git_pkg.git"
+    source: git
+    version: "1.0.0"
+  flutter:
+    dependency: "direct main"
+    description: flutter
+    source: sdk
+    version: "0.0.0"
+sdks:
+  dart: ">=3.0.0 <4.0.0"
+"#;
+        let contents = parse(Format::PubspecLock, body).unwrap();
+        assert_eq!(
+            contents.packages,
+            vec![package("flutter_bloc", "8.1.6"), package("http", "1.2.2")]
+        );
+        assert_eq!(contents.skipped.len(), 3, "{:?}", contents.skipped);
+        let reasons = contents
+            .skipped
+            .iter()
+            .map(|(_, reason)| reason.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(reasons.contains("path dependency"), "{reasons}");
+        assert!(reasons.contains("git dependency"), "{reasons}");
+        assert!(reasons.contains("SDK package (flutter)"), "{reasons}");
+    }
+
+    #[test]
+    fn pubspec_lock_skips_a_private_hosted_registry() {
+        let body = r#"packages:
+  internal_pkg:
+    dependency: "direct main"
+    description:
+      name: internal_pkg
+      url: "https://packages.example.test"
+    source: hosted
+    version: "1.0.0"
+"#;
+        let contents = parse(Format::PubspecLock, body).unwrap();
+        assert!(contents.packages.is_empty());
+        assert_eq!(contents.skipped.len(), 1);
+        assert!(
+            contents.skipped[0]
+                .1
+                .contains("hosted on https://packages.example.test")
+        );
+    }
+
+    #[test]
+    fn pubspec_lock_rejects_duplicate_package_keys() {
+        let body = r#"packages:
+  http:
+    source: hosted
+    version: "1.2.2"
+  http:
+    source: hosted
+    version: "1.2.1"
+"#;
+        let error = parse(Format::PubspecLock, body).unwrap_err();
+        assert!(
+            error.to_string().contains("duplicate package key 'http'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn pubspec_lock_rejects_malformed_yaml() {
+        for body in [
+            "packages:\n  http:\n    source: hosted\n    version: \"1.2.2\n",
+            "packages:\n  http:\n   source: hosted\n",
+            "packages:\n\thttp:\n\t\tsource: hosted\n",
+            "not a lockfile\n",
+        ] {
+            assert!(
+                matches!(
+                    parse(Format::PubspecLock, body),
+                    Err(LockError::Malformed(_))
+                ),
+                "accepted {body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_pubspec_lock_is_valid_and_empty() {
+        let contents = parse(Format::PubspecLock, "packages: {}\n").unwrap();
+        assert!(contents.packages.is_empty());
+        assert!(contents.skipped.is_empty());
     }
 }

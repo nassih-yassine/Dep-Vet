@@ -239,7 +239,7 @@ pub fn tools() -> Value {
                     "ecosystem": {
                         "type": "string",
                         "description": "Registry to query. Required; there is no default.",
-                        "enum": ["npm", "pypi", "crates", "go", "jsr", "rubygems", "nuget", "maven", "composer"]
+                        "enum": ["npm", "pypi", "crates", "go", "jsr", "rubygems", "nuget", "maven", "composer", "pub"]
                     },
                     "name": {
                         "type": "string",
@@ -540,6 +540,14 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|value| value == "pypi")
+        );
+        assert!(
+            package["inputSchema"]["properties"]["ecosystem"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "pub"),
+            "the Pub ecosystem must be selectable"
         );
     }
 

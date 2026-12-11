@@ -190,7 +190,8 @@ pub fn command_for(
         | Format::Gradle
         | Format::MavenTree
         | Format::Pipfile
-        | Format::PackagesConfig => return None,
+        | Format::PackagesConfig
+        | Format::PubspecLock => return None,
     };
     Some(argv)
 }
@@ -249,6 +250,7 @@ fn format_name(format: Format) -> &'static str {
         Format::MavenTree => "maven",
         Format::Pipfile => "pipfile",
         Format::PackagesConfig => "packages.config",
+        Format::PubspecLock => "pubspec.lock",
     }
 }
 

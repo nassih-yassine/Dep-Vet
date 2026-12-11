@@ -114,6 +114,7 @@ pub fn purl(ecosystem: Ecosystem, name: &str, version: &str) -> Option<String> {
                 encode(package)
             ))
         }
+        Ecosystem::Pub => Some(format!("pkg:pub/{}@{encoded_version}", encode(name))),
         Ecosystem::Jsr => None,
     }
 }
@@ -604,6 +605,10 @@ mod tests {
         assert_eq!(
             purl(Ecosystem::Composer, "vendor/pkg", "1.0.0").as_deref(),
             Some("pkg:composer/vendor/pkg@1.0.0")
+        );
+        assert_eq!(
+            purl(Ecosystem::Pub, "flutter_bloc", "8.1.6").as_deref(),
+            Some("pkg:pub/flutter_bloc@8.1.6")
         );
         assert_eq!(purl(Ecosystem::Jsr, "@std/assert", "1.0.0"), None);
         assert_eq!(purl(Ecosystem::Maven, "no-colon", "1.0"), None);

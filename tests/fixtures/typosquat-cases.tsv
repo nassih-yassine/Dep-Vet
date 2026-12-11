@@ -66,3 +66,8 @@ go	github.com/gin-gonic/ginn	github.com/gin-gonic/gin	synthetic	appended charact
 go	github.com/gin-gonic/gin	-	legit	real package, exact seed match
 jsr	@std/assertt	@std/assert	synthetic	appended character
 jsr	@std/assert	-	legit	real package, exact seed match
+pub	providr	provider	synthetic	deleted character
+pub	htttp	http	synthetic	appended character
+pub	pr0vider	provider	synthetic	digit-for-letter homoglyph
+pub	provider	-	legit	real package, exact seed match
+pub	http_parser	-	legit	real package, longer name

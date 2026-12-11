@@ -38,6 +38,7 @@ pub mod plan;
 pub mod pool;
 pub mod progress;
 pub mod provenance;
+pub mod pubdev;
 pub mod pypi;
 pub mod pypi_simple;
 pub mod registries;

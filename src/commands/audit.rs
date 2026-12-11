@@ -47,6 +47,9 @@ pub fn audit_intent(
         Ecosystem::Composer => auditor
             .audit_composer(spec, now, None)
             .map_err(|error| error.to_string()),
+        Ecosystem::Pub => auditor
+            .audit_pub(spec, now, None)
+            .map_err(|error| error.to_string()),
     };
     result
 }
@@ -299,6 +302,7 @@ pub fn inspect_ecosystem(value: &str) -> anyhow::Result<Ecosystem> {
         "nuget" => Ecosystem::NuGet,
         "maven" => Ecosystem::Maven,
         "composer" => Ecosystem::Composer,
+        "pub" | "dart" | "flutter" => Ecosystem::Pub,
         other => anyhow::bail!("unknown ecosystem '{other}'"),
     })
 }
@@ -314,6 +318,7 @@ pub fn inspect_spec(ecosystem: Ecosystem, input: &str) -> anyhow::Result<Package
         Ecosystem::NuGet => PackageSpec::parse_nuget(input)?,
         Ecosystem::Maven => PackageSpec::parse_maven(input)?,
         Ecosystem::Composer => PackageSpec::parse_composer(input)?,
+        Ecosystem::Pub => PackageSpec::parse_pub(input)?,
     })
 }
 
@@ -332,6 +337,7 @@ pub fn spec_for(
         Ecosystem::NuGet => PackageSpec::parse_nuget(&format!("{name}@{version}")),
         Ecosystem::Maven => PackageSpec::parse_maven(&format!("{name}@{version}")),
         Ecosystem::Composer => PackageSpec::parse_composer(&format!("{name}@{version}")),
+        Ecosystem::Pub => PackageSpec::parse_pub(&format!("{name}@{version}")),
     }
 }
 
@@ -438,6 +444,9 @@ pub fn audit_packages(
                     .map_err(|e| e.to_string()),
                 Ecosystem::Composer => auditor
                     .audit_composer(&spec, now, Some(pre))
+                    .map_err(|e| e.to_string()),
+                Ecosystem::Pub => auditor
+                    .audit_pub(&spec, now, Some(pre))
                     .map_err(|e| e.to_string()),
             };
             audited.map_err(|message| LockFetchError {

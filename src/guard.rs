@@ -159,6 +159,7 @@ fn ecosystem_label_for(ecosystem: &crate::model::Ecosystem) -> &'static str {
         Ecosystem::NuGet => "nuget",
         Ecosystem::Maven => "maven",
         Ecosystem::Composer => "composer",
+        Ecosystem::Pub => "pub",
     }
 }
 

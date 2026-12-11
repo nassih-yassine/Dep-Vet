@@ -15,7 +15,7 @@
 <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-blue.svg">
 <img alt="no runtime" src="https://img.shields.io/badge/runtime-none%20(linux%20musl%3A%20static)-success.svg">
 <img alt="no telemetry" src="https://img.shields.io/badge/telemetry-none-success.svg">
-<img alt="9 ecosystems" src="https://img.shields.io/badge/ecosystems-9-success.svg">
+<img alt="10 ecosystems" src="https://img.shields.io/badge/ecosystems-10-success.svg">
 <img alt="platforms" src="https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20Windows-success.svg">
 </p>
 
@@ -112,7 +112,7 @@ finding exists; `--fail-on info` fails on any finding, including an
 informational one (that exits `1`, never `2`). JSON and SARIF carry the same
 effective `exit_code`, so a script reading the field cannot disagree with the
 process. The flag applies to `audit`, `lock`, and the single-package checks (`npm`,
-`pypi`, `crates`, `go`, `jsr`, `gem`, `nuget`, `maven`, `composer`). Commands
+`pypi`, `crates`, `go`, `jsr`, `gem`, `nuget`, `maven`, `composer`, `pub`). Commands
 that own their exit code (`guard`, `hook`, `update`, `plan`, `tree`, `sbom`,
 `watch`, `inspect`, `diff`, `workflows`, `mcp-config`, `mcp`) refuse it with
 exit `3` rather than ignoring it, including an explicit `--fail-on warn`;
@@ -127,7 +127,7 @@ honestly exits `3`, lives in
 ### Before adding one package
 
 ```sh
-dep-vet npm express@5.3.0            # pypi, crates, go, jsr, gem, nuget, maven, composer
+dep-vet npm express@5.3.0            # pypi, crates, go, jsr, gem, nuget, maven, composer, pub
 dep-vet npm crossenv --json
 ```
 
@@ -157,6 +157,7 @@ inputs:
 | `Gemfile.lock` | RubyGems | `PATH`/`GIT` sections |
 | `packages.lock.json`, `packages.config` | NuGet | unresolved entries, project references |
 | `composer.lock` | Composer | path/git/URL sources |
+| `pubspec.lock` | Pub | `git`/`path`/`sdk` entries, private hosted registries |
 | `gradle.lockfile` | Maven | unlocked configurations |
 | `maven-tree.txt` | Maven | a malformed line or an empty tree |
 | `deno.lock` | npm + JSR | JSR advisories do not exist |
@@ -235,6 +236,7 @@ automation around your project.
 | PyPI | Full | advisories, sdist build, provenance presence, yanked releases, dependency history, repository, license, Scorecard, archive `inspect` | maintainers, downloads |
 | crates.io | Full | advisories, owners, publisher, yanked releases, repository, typosquats, freshness, dependency history, license, Scorecard | install scripts (no file list), downloads, provenance |
 | Composer | Full | advisories, maintainers, abandoned flag, repository, dependency history, license, Scorecard, archive `inspect` | install scripts, downloads |
+| Pub | Basic | advisories, publisher, discontinued flag, repository, dependency history, typosquats, freshness, Scorecard | install scripts, downloads, license, archive `inspect` |
 | RubyGems | Basic | advisories, repository, yanked releases, license, freshness, Scorecard | maintainers, downloads, install scripts, dependency history |
 | NuGet | Basic | advisories, deprecation, dependency history, license | repository, maintainers, downloads, install scripts, scorecard |
 | JSR | Basic | repository, deprecation, freshness, typosquats, Scorecard | advisories (OSV does not publish JSR), maintainers, downloads, install scripts |
@@ -694,7 +696,7 @@ workflow, and scans the MCP configs on every push. The generated
 | `src/lockfile.rs` | lockfile parsing, git-ref diff, Maven tree text |
 | `src/plan.rs`, `src/maven_plan.rs` | npm and Maven tree resolution |
 | `src/registry.rs`, `src/pypi.rs`, `src/crates.rs` | npm, PyPI, crates.io clients |
-| `src/go.rs`, `src/jsr.rs`, `src/rubygems.rs`, `src/nuget.rs`, `src/maven.rs`, `src/composer.rs` | other ecosystem clients |
+| `src/go.rs`, `src/jsr.rs`, `src/rubygems.rs`, `src/nuget.rs`, `src/maven.rs`, `src/composer.rs`, `src/pubdev.rs` | other ecosystem clients |
 | `src/osv.rs`, `src/exploit.rs` | advisories, EPSS, CISA KEV |
 | `src/scorecard.rs`, `src/license.rs` | repository score, SPDX normalisation |
 | `src/archive/`, `src/rules.rs`, `src/inspect.rs` | bounded archive extraction, source rules, release diff |
@@ -713,5 +715,5 @@ limits tables describe what registries publish, not missing work.
 ## License
 
 MIT. Dep-Vet is not affiliated with npm, PyPI, crates.io, Go, JSR, RubyGems,
-NuGet, Maven, Composer, OSV, FIRST, CISA, Google, OpenSSF, or Socket.
+NuGet, Maven, Composer, pub.dev, OSV, FIRST, CISA, Google, OpenSSF, or Socket.
 

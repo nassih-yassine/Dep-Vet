@@ -265,6 +265,13 @@ pub const POPULAR_COMPOSER: &[&str] = &[
     "vlucas/phpdotenv",
 ];
 
+/// Provisional Pub seed. pub.dev publishes no download ranking, so this list is
+/// curated; see `data/popular-pub.txt`.
+pub fn popular_pub() -> &'static [&'static str] {
+    static LIST: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    seed(&LIST, include_str!("../data/popular-pub.txt"))
+}
+
 /// A popular name that `name` is suspiciously close to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suspect<'a> {
@@ -568,6 +575,23 @@ mod tests {
     }
 
     #[test]
+    fn pub_seed_is_clean() {
+        let mut sorted = popular_pub().to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), popular_pub().len(), "duplicate Pub names");
+        assert!(
+            popular_pub()
+                .iter()
+                .all(|name| *name == name.to_ascii_lowercase()),
+            "Pub seed names must be lowercase"
+        );
+        for name in ["http", "provider", "flutter_bloc", "shared_preferences"] {
+            assert!(popular_pub().contains(&name), "missing {name}");
+        }
+    }
+
+    #[test]
     fn jsr_seed_is_clean() {
         let mut sorted = POPULAR_JSR.to_vec();
         sorted.sort_unstable();
@@ -857,6 +881,7 @@ mod tests {
                 "nuget" => popular_nuget(),
                 "maven" => POPULAR_MAVEN,
                 "composer" => POPULAR_COMPOSER,
+                "pub" => popular_pub(),
                 other => panic!("unknown ecosystem in dataset: {other}"),
             }
         };

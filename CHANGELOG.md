@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Pub (Dart and Flutter) support.** `dep-vet pub http@1.2.2` reads
+  `pub.dev`'s package document and publisher endpoint, and `audit`/`sbom`/MCP
+  accept `pubspec.lock`. Hosted entries are audited; `git`, `path`, and `sdk`
+  entries are reported as not auditable instead of silently skipped. The report
+  marks execution, downloads, and license as `not checked`, and a failed
+  publisher lookup says maintainers are unknown rather than listing none.
+
 ## 1.2.0 — 2026-12-11
 
 - **Audits overlap their two network phases.** Advisories (OSV) and download

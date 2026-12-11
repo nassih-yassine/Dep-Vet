@@ -14,6 +14,7 @@ use crate::memo::LookupMemo;
 use crate::model::{Ecosystem, PackageReport, PackageSpec, Profile};
 use crate::nuget::{NugetClient, NugetError};
 use crate::osv::{AdvisoryList, OsvClient, OsvQuery};
+use crate::pubdev::{PubDevClient, PubDevError};
 use crate::pypi::{PypiClient, PypiError};
 use crate::registry::{PackageMeta, RegistryClient, RegistryError};
 use crate::rubygems::{GemClient, GemError};
@@ -38,6 +39,7 @@ pub struct Auditor {
     nuget: NugetClient,
     maven: MavenClient,
     composer: ComposerClient,
+    pubdev: PubDevClient,
     osv: OsvClient,
     scorecard: Option<ScorecardClient>,
     /// Repository to scorecard, memoised for the life of the run. A monorepo
@@ -69,6 +71,7 @@ impl Auditor {
             nuget: NugetClient::from_env(Arc::clone(http)),
             maven: MavenClient::from_env(Arc::clone(http)),
             composer: ComposerClient::from_env(Arc::clone(http)),
+            pubdev: PubDevClient::from_env(Arc::clone(http)),
             osv: OsvClient::from_env(Arc::clone(http)),
             scorecard: Some(ScorecardClient::from_env(Arc::clone(http))),
             scorecards: LookupMemo::new(),
@@ -206,6 +209,33 @@ impl Auditor {
             advisories.as_ref(),
             &[],
             Profile::COMPOSER,
+            now,
+            &self.policy,
+        ))
+    }
+
+    pub fn audit_pub(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, PubDevError> {
+        let mut meta = self.pubdev.fetch(spec)?;
+        self.attach_scorecard(&mut meta);
+        let advisories = match pre {
+            Some(pre) => pre.advisories.cloned(),
+            None => self
+                .osv
+                .query(Ecosystem::Pub, &meta.name, &meta.version)
+                .ok(),
+        };
+        Ok(signals::report_with_policy(
+            meta,
+            Ecosystem::Pub,
+            None,
+            advisories.as_ref(),
+            &[],
+            Profile::PUB,
             now,
             &self.policy,
         ))
