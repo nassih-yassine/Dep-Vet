@@ -50,8 +50,19 @@ pub const ADVISORY_MAX_STALE_SECONDS: i64 = 24 * 60 * 60;
 pub const MAX_ATTEMPTS: u32 = 3;
 /// Advisories change hourly; a day-old answer is the one staleness that matters.
 pub const ADVISORY_TTL_SECONDS: i64 = 300;
+/// A 404 is usually "this repository has no Scorecard" and stays true for a
+/// while. Caching it stops every run re-querying the same misses.
+pub const NEGATIVE_TTL_SECONDS: i64 = 300;
+/// Bodies are text, so a NUL-prefixed string cannot collide with a real one.
+pub const NOT_FOUND_MARKER: &str = "\u{0}404";
 const RETRY_BASE_MS: u64 = 150;
 const RETRY_CAP_SECONDS: u64 = 5;
+
+/// A cached negative answer is stored as a marker; callers must turn it back
+/// into the failure rather than serving an empty body as success.
+pub(crate) fn marker_status(body: &str) -> Option<u16> {
+    (body == NOT_FOUND_MARKER).then_some(404)
+}
 
 impl HttpError {
     pub(crate) fn retry_after(&self) -> Option<u64> {
@@ -465,6 +476,15 @@ impl HttpClient {
             } else {
                 cache.ttl_seconds()
             });
+            if let Ok(Some(body)) = cache.fresh_with(key, now, NEGATIVE_TTL_SECONDS)
+                && let Some(status) = marker_status(&body)
+            {
+                return Err(HttpError::Status {
+                    status,
+                    url: key.to_string(),
+                    retry_after: None,
+                });
+            }
             if let Ok(Some(body)) = cache.fresh_with(key, now, ttl) {
                 return Ok((body, Source::Fresh));
             }
@@ -495,6 +515,14 @@ impl HttpClient {
                 Ok((body, Source::Network))
             }
             Err(error) => {
+                // A 404 is an answer, not a failure: remember it so the next run
+                // does not re-ask a registry that has already said no.
+                if let HttpError::Status { status: 404, .. } = &error
+                    && let Some(cache) = &self.cache
+                    && let Ok(cache) = cache.lock()
+                {
+                    let _ = cache.put(key, NOT_FOUND_MARKER, now);
+                }
                 if error.is_transient()
                     && let Some(cache) = &self.cache
                     && let Ok(cache) = cache.lock()
@@ -1116,6 +1144,41 @@ mod tests {
         assert!(!retry_after_exceeds_budget(Some(5)));
         assert!(!retry_after_exceeds_budget(Some(1)));
         assert!(!retry_after_exceeds_budget(None));
+    }
+
+    #[test]
+    fn a_cached_404_comes_back_as_a_failure_not_an_empty_body() {
+        let (_directory, cache) = cache(60);
+        let http = HttpClient::with_cache(Some(cache));
+        let mut attempts = 0;
+        let key = "https://example.invalid/missing";
+        // First call: the fetch reports 404 and must be remembered.
+        let first = http.cached(key, || {
+            attempts += 1;
+            Err(HttpError::Status {
+                status: 404,
+                url: key.to_string(),
+                retry_after: None,
+            })
+        });
+        assert!(matches!(first, Err(HttpError::Status { status: 404, .. })));
+        // Second call: no network at all, still a 404 rather than "".
+        let second = http.cached(key, || {
+            attempts += 1;
+            Ok("should not be fetched".to_string())
+        });
+        assert!(
+            matches!(second, Err(HttpError::Status { status: 404, .. })),
+            "cached 404 must not become a successful body: {second:?}"
+        );
+        assert_eq!(attempts, 1, "the negative answer must skip the network");
+    }
+
+    #[test]
+    fn a_marker_body_reports_the_cached_404() {
+        assert_eq!(marker_status(NOT_FOUND_MARKER), Some(404));
+        assert_eq!(marker_status("{}"), None);
+        assert_eq!(marker_status(""), None);
     }
 
     #[test]
