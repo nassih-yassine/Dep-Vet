@@ -92,7 +92,9 @@ pub fn run_fix(
     let Options { apply, major, json } = options;
     let format = lockfile::detect(path)?;
     let (reports, errors) = gather(auditor, allowlist, path, jobs)?;
-    let planned = plan(format, &reports, major);
+    let directory = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let yarn = dep_vet::fix::YarnFlavor::detect(directory.unwrap_or(Path::new(".")));
+    let planned = plan(format, &reports, major, yarn);
 
     if json {
         println!("{}", render_json(&planned));
@@ -116,7 +118,6 @@ pub fn run_fix(
         return Ok(1);
     }
 
-    let directory = path.parent().filter(|p| !p.as_os_str().is_empty());
     let mut runner = ProcessRunner::new(directory.unwrap_or(Path::new(".")));
     let failures = apply_plan(&planned, &mut runner);
 

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`fix --apply` no longer runs package scripts on Yarn or Bun.** Yarn 1 and
+  Yarn 2+ were given the same `yarn up` command; Yarn 1 has no `up` and treats
+  it as `yarn run up`, so a project script of that name would have executed.
+  Classic is now detected by the absence of `.yarnrc.yml` and runs
+  `yarn upgrade --ignore-scripts`; Berry runs `yarn up --mode=skip-build`.
+  Bun now gets `--lockfile-only --ignore-scripts`, and Composer adds
+  `--no-plugins --no-install`. Package names and versions from a lockfile are
+  rejected before they reach argv if they are option-shaped or contain
+  whitespace. `0.x` minor jumps (0.9 to 0.10) now count as major.
+
+- **`go get` is documented as the exception.** It rewrites `go.mod` and
+  downloads modules; it is not lockfile-only, and the code comment no longer
+  claims every planned command is.
+
 - **Pub (Dart and Flutter) support.** `dep-vet pub http@1.2.2` reads
   `pub.dev`'s package document and publisher endpoint, and `audit`/`sbom`/MCP
   accept `pubspec.lock`. Hosted entries are audited; `git`, `path`, and `sdk`

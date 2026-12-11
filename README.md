@@ -203,9 +203,12 @@ dep-vet fix Cargo.lock --apply --major     # allow a major-version jump
 `fix` chooses the lowest fixed version above the current one and hands the work
 to the ecosystem's own resolver (`npm install --package-lock-only`,
 `cargo update --precise`, `composer update`, and so on), so the lockfile stays
-valid instead of being rewritten by hand. It never runs install scripts:
-npm/pnpm get `--ignore-scripts` and Composer gets `--no-scripts`, so applying a
-fix cannot execute the hook the tool just flagged.
+valid instead of being rewritten by hand. Package-manager scripts stay off:
+npm/pnpm/Bun get `--ignore-scripts`, Composer gets `--no-scripts --no-plugins
+--no-install`, Yarn Classic gets `--ignore-scripts`, and Yarn Berry gets
+`--mode=skip-build`. Yarn Classic is detected by the absence of `.yarnrc.yml`
+and uses `yarn upgrade`; Berry uses `yarn up`. `go get` is the one command that
+writes `go.mod` and downloads modules rather than touching a lockfile alone.
 
 `--apply` runs the plan in order, stops at the first failing command so the tree
 stays consistent, and then re-audits to prove the finding is gone. Transitive
@@ -534,8 +537,8 @@ network error, `5xx`, or `429`, and a `404` never falls back. `--no-cache`
 bypasses it.
 
 What that buys, measured on a 1,090-package lockfile (OWASP NodeGoat pinned at
-`c5cb68a`, release build, i7-11800H, 16 threads): 47.21 s cold at the default
-`--jobs 8` and 0.74 s warm, with 1,864 cache entries and 115 MiB after the cold
+`c5cb68a`, release build, i7-11800H, 16 threads): 47.21 s cold at `--jobs 8` (the default
+when measured) and 0.74 s warm, with 1,864 cache entries and 115 MiB after the cold
 run. The same tree takes 56.61 s at `--jobs 4`, 27.90 s at `--jobs 16`, and
 21.88 s at `--jobs 32`, with the same 1,090 packages and 305 advisories; the
 previous 4-at-a-time build took 118.26 s. The script and method are in
@@ -543,9 +546,9 @@ previous 4-at-a-time build took 118.26 s. The script and method are in
 
 `--jobs N` (or `DEPVET_JOBS`) sets how many packages are audited at once. The
 default is the machine's cores capped at 16; the cap is 32, and `0` or a larger
-value is exit `3`. Sixteen is the default because the cold audit is
-network-latency bound: on a 317-package tree it took 29.7 s at 8 workers and
-7.5 s at 32. Maven trees stay one coordinate at a time because Central answers a
+value is exit `3`. Sixteen is the chosen default: on a 317-package
+tree it took 29.7 s at 8 workers and 7.5 s at 32, so more workers still help on
+a many-threaded machine. Maven trees stay one coordinate at a time because Central answers a
 burst with `403`. The bench script times `--jobs 4` against `--jobs 8` as well.
 
 Network errors, `429`, and `5xx` retry up to three times with exponential
@@ -609,7 +612,7 @@ No channel asks for blind trust. Each proves something narrower than "safe":
 | Channel | Integrity | Authenticity |
 |---|---|---|
 | GitHub release archives | `.sha256` sidecar and aggregate `sha256.sum` | SLSA provenance attestation from `release.yml` |
-| npm | registry tarball digest | no published version carries provenance yet (account 2FA blocks trusted publishing) |
+| npm | registry tarball digest | SLSA provenance from `npm-publish.yml` (trusted publishing) for 1.0.1+; 1.0.0 was a manual publish with none |
 | Docker | image digest | cosign keyless signature, SBOM, and provenance |
 | crates.io | `.crate` checksum from the index | none: crates.io does not sign artifacts |
 | Linux packages | built in CI from the attested musl archives | SLSA attestation from `packaging.yml` |

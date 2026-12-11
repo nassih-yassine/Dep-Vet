@@ -37,7 +37,12 @@ const UNKNOWN_FIX_REASON: &str = "fix unknown (advisory details unavailable)";
 
 /// Build the plan: one entry per package that has a fix we can run, one skip
 /// reason for each package that has findings but no usable fix.
-pub fn plan(format: Format, reports: &[PackageReport], allow_major: bool) -> Plan {
+pub fn plan(
+    format: Format,
+    reports: &[PackageReport],
+    allow_major: bool,
+    yarn: YarnFlavor,
+) -> Plan {
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
 
@@ -82,7 +87,7 @@ pub fn plan(format: Format, reports: &[PackageReport], allow_major: bool) -> Pla
         };
 
         let major = crosses_major(&report.version, target);
-        let Some(command) = command_for(format, &report.name, target, major) else {
+        let Some(command) = command_for(format, &report.name, target, major, yarn) else {
             skipped.push(Skipped {
                 package: report.name.clone(),
                 reason: format!(
@@ -120,16 +125,70 @@ pub fn plan(format: Format, reports: &[PackageReport], allow_major: bool) -> Pla
     Plan { entries, skipped }
 }
 
-/// The argv for one package under a format that has a lockfile-only update
-/// command honouring an exact pin. Everything else returns `None` so the
-/// caller prints the command instead of running a resolver that would move
-/// more than the one package.
+/// Yarn 1 and Yarn 2+ do not share an update command. Berry always ships a
+/// `.yarnrc.yml`, so its presence is the reliable discriminator.
+///
+/// Classic gets `yarn upgrade --ignore-scripts`; Berry gets `yarn up` with
+/// `--mode=skip-build`, the only supported way to keep dependency build scripts
+/// from running during its install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YarnFlavor {
+    Classic,
+    Berry,
+}
+
+impl YarnFlavor {
+    pub fn detect(workspace: &std::path::Path) -> Self {
+        if workspace.join(".yarnrc.yml").is_file() {
+            Self::Berry
+        } else {
+            Self::Classic
+        }
+    }
+}
+
+/// Lockfile values are untrusted input. A package name may carry a scope
+/// (`@scope/name`), but never a leading `-`, whitespace or control characters.
+fn safe_package(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '@' | '+'))
+}
+
+/// A version must look like a version. Requiring a leading digit also rejects
+/// the sentinel words some advisory feeds use (`none`, `unspecified`), which
+/// would otherwise become `go get pkg@none`.
+fn safe_version(value: &str) -> bool {
+    let mut characters = value.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_digit())
+        && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~'))
+}
+
+/// The argv for one package under a format that has an exact-pin update
+/// command which does not install into the project. Everything else returns
+/// `None` so the caller prints the command instead of running a resolver that
+/// would move more than the one package.
+///
+/// Two exceptions are deliberate and documented: `go get` rewrites `go.mod`
+/// and downloads modules rather than touching a lockfile only, and Yarn Berry
+/// still performs the project install (with build scripts skipped) because it
+/// has no lockfile-only update mode.
 pub fn command_for(
     format: Format,
     package: &str,
     version: &str,
     _major: bool,
+    yarn: YarnFlavor,
 ) -> Option<Vec<String>> {
+    // A lockfile value reaches argv, so reject anything option-shaped or
+    // shell-adjacent instead of trusting the registry data that produced it.
+    if !safe_package(package) || !safe_version(version) {
+        return None;
+    }
     let argv = match format {
         Format::Npm => vec![
             "npm".to_string(),
@@ -145,15 +204,29 @@ pub fn command_for(
             "--lockfile-only".to_string(),
             "--ignore-scripts".to_string(),
         ],
-        Format::Yarn => vec![
-            "yarn".to_string(),
-            "up".to_string(),
-            format!("{package}@{version}"),
-        ],
+        // Classic has no `up` (Yarn 1 treats it as `yarn run up`, which could
+        // execute a project script of that name). Berry has `up` but runs
+        // dependency build scripts unless told not to.
+        Format::Yarn => match yarn {
+            YarnFlavor::Classic => vec![
+                "yarn".to_string(),
+                "upgrade".to_string(),
+                format!("{package}@{version}"),
+                "--ignore-scripts".to_string(),
+            ],
+            YarnFlavor::Berry => vec![
+                "yarn".to_string(),
+                "up".to_string(),
+                format!("{package}@{version}"),
+                "--mode=skip-build".to_string(),
+            ],
+        },
         Format::Bun => vec![
             "bun".to_string(),
             "update".to_string(),
             format!("{package}@{version}"),
+            "--lockfile-only".to_string(),
+            "--ignore-scripts".to_string(),
         ],
         Format::Cargo => vec![
             "cargo".to_string(),
@@ -179,6 +252,8 @@ pub fn command_for(
             "update".to_string(),
             format!("{package}:{version}"),
             "--no-scripts".to_string(),
+            "--no-plugins".to_string(),
+            "--no-install".to_string(),
         ],
         // No lockfile-only command honours an exact pin for these. Running
         // their resolver would touch more than the one package.
@@ -201,9 +276,26 @@ pub fn command_for(
 /// has no leading number there is no major to compare, and the answer is false.
 pub fn crosses_major(current: &str, target: &str) -> bool {
     match (leading_number(current), leading_number(target)) {
-        (Some(current), Some(target)) => current != target,
+        (Some(current_major), Some(target_major)) => {
+            if current_major != target_major {
+                return true;
+            }
+            // Semver treats the minor as breaking while the major is 0, so
+            // 0.9 -> 0.10 is a major-level jump even though the number grew.
+            if current_major == 0 {
+                return match (leading_minor(current), leading_minor(target)) {
+                    (Some(current), Some(target)) => current != target,
+                    _ => false,
+                };
+            }
+            false
+        }
         _ => false,
     }
+}
+
+fn leading_minor(version: &str) -> Option<u64> {
+    version.split(['.', '-', '+']).nth(1)?.parse().ok()
 }
 
 fn skip_reason(fixed: &[&str], current: &str, fix_unknown: bool, allow_major: bool) -> String {
@@ -390,6 +482,7 @@ mod tests {
                 vec![upgrade(&["1.10.0", "1.0.3", "2.0.0"], &["GHSA-1"])],
             )],
             false,
+            YarnFlavor::Classic,
         );
         assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
         assert_eq!(planned.entries.len(), 1);
@@ -406,6 +499,7 @@ mod tests {
                 vec![upgrade(&["2.0.0"], &["GHSA-2"])],
             )],
             false,
+            YarnFlavor::Classic,
         );
         assert!(planned.entries.is_empty());
         assert_eq!(planned.skipped.len(), 1);
@@ -425,6 +519,7 @@ mod tests {
                 vec![upgrade(&["2.0.0"], &["GHSA-3"])],
             )],
             true,
+            YarnFlavor::Classic,
         );
         assert_eq!(planned.entries.len(), 1);
         assert_eq!(planned.entries[0].target, "2.0.0");
@@ -437,12 +532,15 @@ mod tests {
         assert!(crosses_major("1.2.3", "2.0.0"));
         assert!(!crosses_major("1.2.3", "1.10.0"));
         assert!(!crosses_major("1.2.3", "1.2.4"));
-        assert!(!crosses_major("0.9.0", "0.10.0"));
+        // Semver treats the minor as breaking while the major is 0.
+        assert!(crosses_major("0.9.0", "0.10.0"));
+        assert!(!crosses_major("0.9.0", "0.9.5"));
     }
 
     #[test]
     fn npm_and_composer_never_run_install_scripts() {
-        let npm = command_for(Format::Npm, "left-pad", "1.0.3", false).unwrap();
+        let npm =
+            command_for(Format::Npm, "left-pad", "1.0.3", false, YarnFlavor::Classic).unwrap();
         assert_eq!(
             npm,
             argv(&[
@@ -455,7 +553,14 @@ mod tests {
         );
         assert!(npm.iter().any(|part| part == "--ignore-scripts"));
 
-        let composer = command_for(Format::Composer, "symfony/console", "7.2.1", false).unwrap();
+        let composer = command_for(
+            Format::Composer,
+            "symfony/console",
+            "7.2.1",
+            false,
+            YarnFlavor::Classic,
+        )
+        .unwrap();
         assert_eq!(
             composer,
             argv(&[
@@ -463,9 +568,13 @@ mod tests {
                 "update",
                 "symfony/console:7.2.1",
                 "--no-scripts",
+                "--no-plugins",
+                "--no-install",
             ])
         );
         assert!(composer.iter().any(|part| part == "--no-scripts"));
+        assert!(composer.iter().any(|part| part == "--no-plugins"));
+        assert!(composer.iter().any(|part| part == "--no-install"));
     }
 
     #[test]
@@ -481,8 +590,20 @@ mod tests {
                     "--ignore-scripts",
                 ]),
             ),
-            (Format::Yarn, argv(&["yarn", "up", "pkg@1.2.3"])),
-            (Format::Bun, argv(&["bun", "update", "pkg@1.2.3"])),
+            (
+                Format::Yarn,
+                argv(&["yarn", "upgrade", "pkg@1.2.3", "--ignore-scripts"]),
+            ),
+            (
+                Format::Bun,
+                argv(&[
+                    "bun",
+                    "update",
+                    "pkg@1.2.3",
+                    "--lockfile-only",
+                    "--ignore-scripts",
+                ]),
+            ),
             (
                 Format::Cargo,
                 argv(&["cargo", "update", "-p", "pkg", "--precise", "1.2.3"]),
@@ -495,11 +616,80 @@ mod tests {
         ];
         for (format, expected) in cases {
             assert_eq!(
-                command_for(format, "pkg", "1.2.3", false),
+                command_for(format, "pkg", "1.2.3", false, YarnFlavor::Classic),
                 Some(expected),
                 "{format:?}"
             );
         }
+    }
+
+    #[test]
+    fn yarn_classic_never_treats_up_as_a_project_script() {
+        // Yarn 1 has no `up`; it would fall through to `yarn run up` and
+        // execute a script of that name.
+        let classic = command_for(
+            Format::Yarn,
+            "left-pad",
+            "1.0.3",
+            false,
+            YarnFlavor::Classic,
+        )
+        .unwrap();
+        assert_eq!(classic[1], "upgrade");
+        assert!(classic.iter().any(|part| part == "--ignore-scripts"));
+        assert!(!classic.iter().any(|part| part == "up"));
+
+        let berry =
+            command_for(Format::Yarn, "left-pad", "1.0.3", false, YarnFlavor::Berry).unwrap();
+        assert_eq!(berry[1], "up");
+        assert!(berry.iter().any(|part| part == "--mode=skip-build"));
+    }
+
+    #[test]
+    fn yarn_flavor_detection_uses_the_berry_config_file() {
+        let dir = std::env::temp_dir().join(format!("depvet-yarn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join(".yarnrc.yml"));
+        assert_eq!(YarnFlavor::detect(&dir), YarnFlavor::Classic);
+        std::fs::write(dir.join(".yarnrc.yml"), "nodeLinker: node-modules\n").unwrap();
+        assert_eq!(YarnFlavor::detect(&dir), YarnFlavor::Berry);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bun_stays_lockfile_only() {
+        let bun =
+            command_for(Format::Bun, "left-pad", "1.0.3", false, YarnFlavor::Classic).unwrap();
+        assert!(bun.iter().any(|part| part == "--lockfile-only"));
+        assert!(bun.iter().any(|part| part == "--ignore-scripts"));
+    }
+
+    #[test]
+    fn option_shaped_lockfile_values_never_reach_argv() {
+        for package in ["-g", "--prefix", "left pad", "left\npad", ""] {
+            assert_eq!(
+                command_for(Format::Npm, package, "1.0.0", false, YarnFlavor::Classic),
+                None,
+                "{package:?} must be rejected"
+            );
+        }
+        for version in ["--force", "-1.0.0", "1.0.0 2.0.0", "none", ""] {
+            assert_eq!(
+                command_for(Format::Npm, "left-pad", version, false, YarnFlavor::Classic),
+                None,
+                "{version:?} must be rejected"
+            );
+        }
+        assert!(
+            command_for(
+                Format::Npm,
+                "@scope/pkg",
+                "1.0.0",
+                false,
+                YarnFlavor::Classic
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -512,6 +702,7 @@ mod tests {
                 vec![upgrade(&["3.2.9"], &["CVE-1"])],
             )],
             false,
+            YarnFlavor::Classic,
         );
         assert!(planned.entries.is_empty());
         assert_eq!(planned.skipped.len(), 1);
@@ -519,7 +710,10 @@ mod tests {
             planned.skipped[0].reason,
             "gemfile has no lockfile-only update command"
         );
-        assert_eq!(command_for(Format::Gemfile, "rack", "3.2.9", false), None);
+        assert_eq!(
+            command_for(Format::Gemfile, "rack", "3.2.9", false, YarnFlavor::Classic),
+            None
+        );
     }
 
     #[test]
@@ -531,6 +725,7 @@ mod tests {
                 report("alpha", "2.0.0", vec![upgrade(&["2.1.0"], &["A"])]),
             ],
             false,
+            YarnFlavor::Classic,
         );
         let order: Vec<&str> = planned
             .entries
@@ -542,7 +737,12 @@ mod tests {
 
     #[test]
     fn a_report_without_upgrades_is_ignored() {
-        let planned = plan(Format::Npm, &[report("clean", "1.0.0", Vec::new())], false);
+        let planned = plan(
+            Format::Npm,
+            &[report("clean", "1.0.0", Vec::new())],
+            false,
+            YarnFlavor::Classic,
+        );
         assert!(planned.entries.is_empty());
         assert!(planned.skipped.is_empty());
     }
@@ -556,6 +756,7 @@ mod tests {
                 report("dup", "1.0.0", vec![upgrade(&["1.0.1"], &["D"])]),
             ],
             false,
+            YarnFlavor::Classic,
         );
         assert_eq!(planned.entries.len(), 1);
         assert_eq!(planned.entries[0].current, "1.0.0");
@@ -570,6 +771,7 @@ mod tests {
             Format::Npm,
             &[report("mystery", "1.0.0", vec![unknown])],
             false,
+            YarnFlavor::Classic,
         );
         assert_eq!(planned.skipped.len(), 1);
         assert_eq!(
@@ -584,6 +786,7 @@ mod tests {
             Format::Npm,
             &[report("unfixed", "1.0.0", vec![upgrade(&[], &["GHSA-4"])])],
             false,
+            YarnFlavor::Classic,
         );
         assert!(planned.entries.is_empty());
         assert_eq!(planned.skipped.len(), 1);
@@ -600,6 +803,7 @@ mod tests {
                 vec![upgrade(&["1.0.0", "2.0.0"], &["GHSA-5"])],
             )],
             false,
+            YarnFlavor::Classic,
         );
         assert!(planned.entries.is_empty());
         assert_eq!(planned.skipped.len(), 1);
