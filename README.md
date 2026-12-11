@@ -213,13 +213,13 @@ automation around your project.
 |---|---|---|---|
 | npm | Full | advisories, install scripts, typosquats, maintainers/publisher history, downloads, provenance and attestation verification, repository, deprecation, freshness, license, Scorecard, archive `inspect`, `tree`/`plan` | — |
 | PyPI | Full | advisories, sdist build, provenance presence, yanked releases, dependency history, repository, license, Scorecard, archive `inspect` | maintainers, downloads |
-| crates.io | Full | advisories, owners, publisher, yanked releases, repository, dependency history, license, Scorecard | install scripts (no file list), downloads, provenance |
+| crates.io | Full | advisories, owners, publisher, yanked releases, repository, typosquats, freshness, dependency history, license, Scorecard | install scripts (no file list), downloads, provenance |
 | Composer | Full | advisories, maintainers, abandoned flag, repository, dependency history, license, Scorecard, archive `inspect` | install scripts, downloads |
-| RubyGems | Basic | advisories, repository, yanked releases, license, freshness | maintainers, downloads, install scripts, dependency history |
-| NuGet | Basic | advisories, deprecation, dependency history, license | repository, maintainers, downloads, install scripts |
-| JSR | Basic | repository, deprecation, freshness | advisories (OSV does not publish JSR), maintainers, downloads, install scripts |
-| Maven / AndroidX | Basic | advisories, versions; `plan maven` reads POM trees (reactor + profiles) | repository, maintainers, downloads, install scripts, deprecation |
-| Go | Basic | advisories, versions | repository, maintainers, downloads, install scripts, dependency history |
+| RubyGems | Basic | advisories, repository, yanked releases, license, freshness, Scorecard | maintainers, downloads, install scripts, dependency history |
+| NuGet | Basic | advisories, deprecation, dependency history, license | repository, maintainers, downloads, install scripts, scorecard |
+| JSR | Basic | repository, deprecation, freshness, typosquats, Scorecard | advisories (OSV does not publish JSR), maintainers, downloads, install scripts |
+| Maven / AndroidX | Basic | advisories, versions; `plan maven` reads POM trees (reactor + profiles) | repository, maintainers, downloads, install scripts, deprecation, scorecard |
+| Go | Basic | advisories, versions | repository, maintainers, downloads, install scripts, dependency history, scorecard |
 
 "Basic" means the registry does not expose the missing signals; the report lists
 them under `not checked` instead of treating absence as a pass.
@@ -238,7 +238,7 @@ them under `not checked` instead of treating absence as a pass.
 | Automation | Unpinned actions, `pull_request_target` checkouts, script injection, `write-all`, pipe-to-shell, secret echo, persisted credentials, artifact downloads, self-hosted PRs, `secrets: inherit`, `$GITHUB_ENV` writes |
 | Agent configs | Network launchers, unpinned MCP packages, literal secrets (redacted), non-https URLs, unknown script hosts, prompt-injection text, unreadable servers |
 
-### How Dep-Vet compares to npm audit and Socket
+## How Dep-Vet compares to npm audit and Socket
 
 | | Dep-Vet | `npm audit` | Socket.dev |
 |---|---|---|---|

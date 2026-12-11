@@ -131,6 +131,52 @@ fn example_workflow_pins_match_the_workflow_default() {
     assert_pins_follow_the_default("examples/github-action.yml");
 }
 
+/// Version pins in the npm tarball README: the inspect example
+/// (`dep-vet@<version>`) and the Docker image tag (`dep-vet:v<version>`).
+/// These shapes carry no `ref:`/`refs/tags/` marker, so `quoted_tags` cannot
+/// see them; take them explicitly so a lagging copy fails loudly.
+fn npm_readme_versions(body: &str) -> Vec<String> {
+    let mut versions = Vec::new();
+    for (marker, prefix) in [("dep-vet@", ""), ("dep-vet:", "")] {
+        let mut rest = body;
+        while let Some(index) = rest.find(marker) {
+            let after = &rest[index + marker.len()..];
+            let version: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect();
+            if version.contains('.') {
+                versions.push(format!("{prefix}{version}"));
+            }
+            rest = after;
+        }
+    }
+    versions
+}
+
+#[test]
+fn security_md_pins_match_the_workflow_default() {
+    assert_pins_follow_the_default("SECURITY.md");
+}
+
+#[test]
+fn npm_readme_pins_match_the_workflow_default() {
+    let default = workflow_default_ref();
+    let versions = npm_readme_versions(&read("npm/dep-vet/README.md"));
+    assert!(
+        !versions.is_empty(),
+        "npm README no longer quotes a version pin; the pin test cannot guard it"
+    );
+    let stale: Vec<&String> = versions
+        .iter()
+        .filter(|version| **version != default && **version != default.trim_start_matches('v'))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "npm README quotes {stale:?} but the reusable workflow defaults to {default}"
+    );
+}
+
 #[test]
 fn workflow_default_is_a_release_tag() {
     let default = workflow_default_ref();

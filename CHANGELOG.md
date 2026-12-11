@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Documentation and package-metadata sync: npm keywords now cover all nine
+  ecosystems (`go`, `nuget`, `rubygems`, `jsr` added, capped at 20); the
+  ecosystem matrix matches the per-ecosystem signal profiles (Scorecard cells
+  corrected); `SECURITY.md` examples quote the current release tag, and the
+  pin-guard tests now cover `SECURITY.md` and the npm README. npm 1.0.0 still
+  carries no provenance attestation (see 1.0.0 entry).
+
 ## 1.0.0 — 2026-12-01
 
 - **npm 1.0.0 was published from a workstation, without provenance.** The

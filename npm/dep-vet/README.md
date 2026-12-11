@@ -8,11 +8,18 @@ npx @nassihyas/dep-vet npm crossenv
 ```
 
 ```
-crossenv 0.0.2-security
-  HIGH  advisory  crossenv is malware
-        advisory: GHSA-c2m4-w5hm-vqjw
-        also known as: CVE-2017-16074
-        fixes: use cross-env instead
+npm/crossenv@0.0.2-security
+
+  verdict      HIGH (exit 2)
+  first seen   2017-07-19
+  published    2017-08-02
+  maintainers  npm
+
+  1 finding
+
+  [HIGH]  name is close to a popular package
+        'crossenv' is 1 edit(s) away from the popular package 'cross-env'
+        -> https://www.npmjs.com/package/crossenv/v/0.0.2-security
 ```
 
 ## What it checks
