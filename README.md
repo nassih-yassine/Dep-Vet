@@ -383,10 +383,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.1.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.1.1
     with:
       lockfile: package-lock.json
-      ref: v1.1.0
+      ref: v1.1.1
 ```
 
 The action also evaluates `.depvet.toml` from the **base** revision, so a pull
@@ -596,7 +596,7 @@ sha256sum -c dep-vet-x86_64-unknown-linux-musl.tar.xz.sha256
 gh attestation verify dep-vet-x86_64-unknown-linux-musl.tar.xz \
   --repo nassih-yassine/Dep-Vet \
   --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.1.0
+  --source-ref refs/tags/v1.1.1
 ```
 
 `inspect npm` verifies Sigstore bundles offline against the embedded PublicGood

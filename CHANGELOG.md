@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 — 2026-12-11
+
+- **Re-release of 1.1.0.** npm accepted `1.1.0` (provenance and metadata
+  present) but its tarball returned 404 within minutes, so `npx` and `npm i`
+  could not fetch it. Same code, new patch version.
+
 ## 1.1.0 — 2026-12-11
 
 - **`dep-vet audit --write-baseline` and `--baseline`.** Record today's findings
