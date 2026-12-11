@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Releases carry a CycloneDX SBOM.** `sbom.yml` runs after a successful
+  Release, generates `dep-vet.cdx.json` from the tagged tree, refuses to publish
+  a stub, attests the file, and attaches it to the GitHub release.
+
 - **`dep-vet completions <shell>` and `dep-vet man`.** Completion scripts for
   bash, zsh, fish, elvish, and PowerShell, and the roff man page, are printed
   from the binary, so a package does not need to ship a second artifact. A

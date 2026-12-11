@@ -1,0 +1,70 @@
+name: sbom
+
+# Attach a CycloneDX SBOM to a release and attest it.
+#
+# Release is created with GITHUB_TOKEN, and events caused by GITHUB_TOKEN do
+# not start other workflows, so this listens for the Release run finishing
+# rather than the `release: published` event. workflow_dispatch exists so an
+# existing release can be backfilled.
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the SBOM to (vX.Y.Z)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  attach:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    env:
+      TAG: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || inputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Validate the tag
+        run: |
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || {
+            echo "::error::not a release tag: '$TAG'"
+            exit 1
+          }
+
+      - name: Install cargo-cyclonedx
+        run: cargo install cargo-cyclonedx --version 0.5.10 --locked --quiet
+
+      - name: Generate the SBOM
+        run: |
+          cargo cyclonedx --format json --describe crate --quiet
+          python3 - <<'PY'
+          import json, sys
+          document = json.load(open("dep-vet.cdx.json"))
+          assert document["bomFormat"] == "CycloneDX", document.get("bomFormat")
+          components = document.get("components", [])
+          if len(components) < 50:
+              sys.exit(f"SBOM has {len(components)} components; refusing to publish a stub")
+          print(f"CycloneDX {document['specVersion']} with {len(components)} components")
+          PY
+
+      - name: Attest the SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dep-vet.cdx.json
+
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dep-vet.cdx.json --clobber
