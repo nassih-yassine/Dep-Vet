@@ -187,7 +187,7 @@ sha256sum -c dep-vet-x86_64-unknown-linux-musl.tar.xz.sha256
 gh attestation verify dep-vet-x86_64-unknown-linux-musl.tar.xz \
   --repo nassih-yassine/Dep-Vet \
   --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.0.0
+  --source-ref refs/tags/v1.0.1
 ```
 
 npm: **no published version carries provenance yet.** npm blocks trusted
@@ -197,7 +197,7 @@ command below is what to run; until provenance exists it reports the absence
 rather than a signature:
 
 ```sh
-dep-vet inspect npm @nassihyas/dep-vet@1.0.0
+dep-vet inspect npm @nassihyas/dep-vet@1.0.1
 ```
 
 Once trusted publishing is configured, `npm-publish.yml` publishes with
@@ -222,7 +222,7 @@ run, because GitHub's OIDC token describes the dispatch ref rather than the tag
 that was checked out:
 
 ```sh
-gh attestation verify dep-vet_1.0.0-1_amd64.deb \
+gh attestation verify dep-vet_1.0.1-1_amd64.deb \
   --repo nassih-yassine/Dep-Vet \
   --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/packaging.yml \
   --source-ref refs/heads/main

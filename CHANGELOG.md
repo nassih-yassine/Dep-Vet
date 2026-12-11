@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 — 2026-12-11
+
+- **Dependency updates.** `owo-colors` 4.4.2, `sha2` 0.11.3, `toml` 1.2.3 and
+  `zip` 9.9.0, plus `pin-project-lite` 0.2.19, `serde` 1.0.230 and
+  `serde_json` 1.0.157 — moving off yanked releases (`pin-project-lite`
+  0.2.18, `serde` 1.0.229) and the `serde_json` advisories
+  RUSTSEC-2026-0649/0650/0659.
 
 - **MSRV corrected from Rust 1.88 to 1.91.** The declared floor was below what
   the lockfile builds: `zip`/`aes` require 1.89 and `notify` 9 requires 1.91,
