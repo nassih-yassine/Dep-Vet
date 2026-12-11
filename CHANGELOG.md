@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **`dep-vet completions <shell>` and `dep-vet man`.** Completion scripts for
+  bash, zsh, fish, elvish, and PowerShell, and the roff man page, are printed
+  from the binary, so a package does not need to ship a second artifact. A
+  closed pipe (`dep-vet man | head`) exits 0 instead of reporting a tool error.
+
+- **Known-malicious corpus tests.** `tests/corpus.rs` pins the shapes that must
+  stay flagged: documented and one-edit typosquats, and install hooks that fetch
+  and run a script or eval a base64 blob on a fresh package. It also records the
+  heuristic's known false positive (`ndarray` → `isarray`) rather than hiding
+  it.
+
+- **Workspace guidance.** README documents that one invocation reads one
+  lockfile, with a loop that preserves the worst exit code, and notes that pnpm
+  keeps one root lockfile.
+
 ## 1.3.0 — 2026-12-12
 
 - **npm publishes only through trusted publishing.** The long-lived

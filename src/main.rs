@@ -2,7 +2,7 @@ use std::io::{self};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use commands::output::{emit, emit_package, now_seconds, use_color};
 use dep_vet::auditor::Auditor;
 use dep_vet::cli::{Cli, Command, OutputFormat, SbomFormat};
@@ -509,6 +509,21 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             jobs,
         ),
 
+        Command::Completions { shell } => {
+            let mut command = Cli::command();
+            // clap_complete ignores write errors, so a closed pipe exits 0.
+            clap_complete::generate(*shell, &mut command, "dep-vet", &mut io::stdout());
+            Ok(0)
+        }
+        Command::Man => {
+            let mut out = io::stdout();
+            // `dep-vet man | head` closes the pipe; that is not an error.
+            match clap_mangen::Man::new(Cli::command()).render(&mut out) {
+                Ok(()) => Ok(0),
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(0),
+                Err(error) => Err(error.into()),
+            }
+        }
         Command::Cache { action } => commands::cache::run(*action),
         Command::Update { check, json } => Ok(dep_vet::update::run(&http, *check, *json)),
         Command::Sbom {

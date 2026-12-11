@@ -169,6 +169,25 @@ dep-vet audit maven-tree.txt
 The file and the copied log both parse. Versions are Maven's decisions, never a
 range; profiles and BOM imports are Maven's job. An unreadable line exits `3`.
 
+#### Workspaces and multiple lockfiles
+
+One invocation reads one lockfile. There is no merged workspace mode, because
+each ecosystem resolves versions differently and a merged verdict would hide
+which file a finding came from. Audit each lockfile and combine the exit codes:
+
+```sh
+status=0
+for lock in package-lock.json apps/*/package-lock.json; do
+  dep-vet audit "$lock" || status=$?
+done
+exit "$status"
+```
+
+A pnpm workspace keeps one `pnpm-lock.yaml` at the root, so one run covers every
+package; pass that file, not the per-package manifests. A monorepo with npm and
+Cargo audits both, and each report names its own lockfile. `--jobs` applies per
+invocation; running four audits in parallel multiplies it.
+
 ### Before installing a new tree
 
 ```sh
@@ -625,6 +644,16 @@ docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:latest a
 PowerShell installer, `.deb`, `.rpm`, `.apk`, and pacman packages on the
 [releases page](https://github.com/nassih-yassine/Dep-Vet/releases). AUR:
 `packaging/aur/PKGBUILD` builds `dep-vet-bin` from the same static binaries.
+
+**Completions and man page.** The binary can print both, so packaged installs do
+not need a second artifact:
+
+```sh
+dep-vet completions bash > ~/.local/share/bash-completion/completions/dep-vet
+dep-vet completions zsh  > ~/.zfunc/_dep-vet
+dep-vet completions fish > ~/.config/fish/completions/dep-vet.fish
+dep-vet man | man -l -
+```
 
 **Build requirements.** Rust 1.91 or newer (the `rust-version` in
 `Cargo.toml`), edition 2024. A C toolchain is not needed: TLS is `rustls`, and

@@ -394,6 +394,16 @@ pub enum Command {
         json: bool,
     },
 
+    /// Print a shell completion script to stdout
+    Completions {
+        /// Shell to generate for
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+
+    /// Print the roff man page to stdout
+    Man,
+
     /// Inspect or clear the on-disk HTTP cache
     Cache {
         #[command(subcommand)]
@@ -518,6 +528,8 @@ impl Cli {
             | Command::Guard { .. }
             | Command::Sbom { .. }
             | Command::Watch { .. }
+            | Command::Completions { .. }
+            | Command::Man
             | Command::Cache { .. }
             | Command::Update { .. } => false,
         }
@@ -537,6 +549,39 @@ pub enum CacheAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn completions_are_generated_for_every_supported_shell() {
+        for shell in [
+            clap_complete::Shell::Bash,
+            clap_complete::Shell::Zsh,
+            clap_complete::Shell::Fish,
+            clap_complete::Shell::PowerShell,
+        ] {
+            let mut command = Cli::command();
+            let mut out = Vec::new();
+            clap_complete::generate(shell, &mut command, "dep-vet", &mut out);
+            let text = String::from_utf8(out).expect("completion is utf-8");
+            assert!(
+                text.contains("dep-vet"),
+                "{shell:?} produced no command name"
+            );
+            assert!(text.len() > 200, "{shell:?} produced a stub: {text}");
+        }
+    }
+
+    #[test]
+    fn the_man_page_names_the_binary_and_documents_subcommands() {
+        let mut out = Vec::new();
+        clap_mangen::Man::new(Cli::command())
+            .render(&mut out)
+            .expect("render man page");
+        let text = String::from_utf8(out).expect("man page is utf-8");
+        assert!(text.contains(".TH dep-vet"), "{text}");
+        assert!(text.contains("audit"), "man page should document audit");
+        assert!(text.contains("fix"), "man page should document fix");
+    }
 
     #[test]
     fn parses_npm_command() {
