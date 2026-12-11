@@ -239,7 +239,11 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
         }
     }
 
-    if !report.upgrades.is_empty() {
+    // An allowed finding keeps its evidence but not its remedy: telling the
+    // user to replace a package they have just reviewed and allowed would
+    // contradict the reason they wrote.
+    let actionable = report.findings.is_empty() || report.findings.iter().any(|f| !f.allowed);
+    if !report.upgrades.is_empty() && actionable {
         out.push_str(&render_advice(&report.upgrades, &report.version));
     }
 
@@ -718,7 +722,11 @@ struct TreeView<'a> {
 fn render_tree_advice(packages: &[PackageReport]) -> Option<String> {
     let mut advised: Vec<&PackageReport> = packages
         .iter()
-        .filter(|package| !package.upgrades.is_empty())
+        .filter(|package| {
+            !package.upgrades.is_empty()
+                && (package.findings.is_empty()
+                    || package.findings.iter().any(|finding| !finding.allowed))
+        })
         .collect();
     if advised.is_empty() {
         return None;
@@ -1206,6 +1214,24 @@ mod tests {
         let out = render_human(&report, false);
         assert!(out.contains("use cross-env instead"), "{out}");
         assert!(!out.contains("fixed in"), "{out}");
+    }
+
+    #[test]
+    fn an_allowed_finding_has_no_advice_block() {
+        let mut allowed = finding(Severity::Info);
+        allowed.allowed = true;
+        let mut report = report_with_upgrades(
+            vec![{
+                let mut item = upgrade(&[], None);
+                item.replace_with = Some("ndarray".to_string());
+                item
+            }],
+            "0.1.4",
+        );
+        report.findings = vec![allowed];
+        let out = render_human(&report, false);
+        assert!(!out.contains("  fixes"), "{out}");
+        assert!(!out.contains("use ndarray instead"), "{out}");
     }
 
     #[test]

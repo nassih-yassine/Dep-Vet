@@ -192,6 +192,9 @@ mod tests {
         let text = info(&path).unwrap();
         assert!(text.contains("entries  2"), "{text}");
 
+        // SQLite holds the file open until the connection drops; Windows
+        // refuses to delete a file with a live handle.
+        drop(cache);
         let cleared = clear(&path).unwrap();
         assert!(cleared.contains("cleared"), "{cleared}");
         assert!(!path.exists());

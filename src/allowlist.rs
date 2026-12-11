@@ -425,7 +425,7 @@ impl Allowlist {
             finding.severity = Severity::Info;
             finding.detail = format!(
                 "allowed by {CONFIG_NAME}: {}. {}",
-                entry.reason.trim(),
+                entry.reason.trim().trim_end_matches('.'),
                 finding.detail
             );
         }
@@ -777,6 +777,11 @@ reason = "internal fork, reviewed 2026-11"
         assert!(finding.allowed);
         assert_eq!(finding.severity, Severity::Info);
         assert!(finding.detail.contains("internal fork, reviewed 2026-11"));
+        assert!(
+            !finding.detail.contains("2026-11.."),
+            "a reason ending in a period must not produce a double period: {}",
+            finding.detail
+        );
         assert_eq!(report.exit_code(), 0);
     }
 

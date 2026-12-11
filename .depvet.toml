@@ -1,0 +1,9 @@
+# Reviewed exceptions for dep-vet's own dependency audit.
+#
+# An allowed finding stays visible as INFO with this reason attached, so the
+# exception explains itself in the report.
+
+[[allow]]
+package = "unarray"
+finding = "typosquat"
+reason = "Real crate, pulled in by proptest. Its name is two edits from ndarray, but it has been on crates.io since 2022 and is maintained by proptest's authors; ndarray is not a drop-in replacement."
