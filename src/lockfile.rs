@@ -15,7 +15,7 @@ use serde::Deserialize;
 /// the parser can reject it.
 pub const MAX_LOCKFILE_BYTES: u64 = 128 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LockedPackage {
     pub name: String,
     pub version: String,
@@ -237,9 +237,12 @@ pub fn parse_npm(body: &str) -> Result<LockContents, LockError> {
 /// Packages present now that the base revision did not have. A version bump
 /// counts as new: the new tarball has not been reviewed.
 pub fn added(current: &[LockedPackage], base: &[LockedPackage]) -> Vec<LockedPackage> {
+    // `contains` on a Vec made this O(n*m); a lock diff over two thousand
+    // packages is quadratic for no reason.
+    let known: std::collections::HashSet<&LockedPackage> = base.iter().collect();
     let mut added: Vec<LockedPackage> = current
         .iter()
-        .filter(|package| !base.contains(package))
+        .filter(|package| !known.contains(*package))
         .cloned()
         .collect();
     added.sort();
@@ -1306,6 +1309,54 @@ mod tests {
             matches!(error, LockError::TooLarge { .. }),
             "expected TooLarge, got {error:?}"
         );
+    }
+
+    #[test]
+    fn added_is_sorted_and_excludes_the_base() {
+        let base = vec![LockedPackage {
+            name: "a".to_string(),
+            version: "1.0.0".to_string(),
+        }];
+        let current = vec![
+            LockedPackage {
+                name: "c".to_string(),
+                version: "3.0.0".to_string(),
+            },
+            LockedPackage {
+                name: "a".to_string(),
+                version: "1.0.0".to_string(),
+            },
+            LockedPackage {
+                name: "b".to_string(),
+                version: "2.0.0".to_string(),
+            },
+        ];
+        assert_eq!(
+            added(&current, &base),
+            vec![
+                LockedPackage {
+                    name: "b".to_string(),
+                    version: "2.0.0".to_string()
+                },
+                LockedPackage {
+                    name: "c".to_string(),
+                    version: "3.0.0".to_string()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_version_bump_counts_as_added() {
+        let base = vec![LockedPackage {
+            name: "a".to_string(),
+            version: "1.0.0".to_string(),
+        }];
+        let current = vec![LockedPackage {
+            name: "a".to_string(),
+            version: "1.0.1".to_string(),
+        }];
+        assert_eq!(added(&current, &base), current);
     }
 
     fn lock(body: &str) -> Vec<LockedPackage> {
