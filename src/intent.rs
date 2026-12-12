@@ -359,12 +359,14 @@ fn npm_like(
 
 fn ephemeral(outcome: &mut ParseOutcome, segment: &str, tokens: &[String], ecosystem: Ecosystem) {
     let mut collected = Collected::new();
+    let mut saw_package = false;
     let mut index = 0;
     while index < tokens.len() {
         let token = &tokens[index];
         if matches!(token.as_str(), "--package" | "-p") {
             if let Some(raw) = tokens.get(index + 1) {
                 collected.push(ecosystem, raw);
+                saw_package = true;
             }
             index += 2;
             continue;
@@ -372,6 +374,7 @@ fn ephemeral(outcome: &mut ParseOutcome, segment: &str, tokens: &[String], ecosy
         // Attached forms: `--package=evil`, `-pevil`.
         if let Some(raw) = token.strip_prefix("--package=") {
             collected.push(ecosystem, raw);
+            saw_package = true;
             index += 1;
             continue;
         }
@@ -384,8 +387,10 @@ fn ephemeral(outcome: &mut ParseOutcome, segment: &str, tokens: &[String], ecosy
             index += 1;
             continue;
         }
-        // The first non-flag token is the package; the rest is its command.
-        collected.push(ecosystem, token);
+        // With `--package`, this token is the command to run, not a package.
+        if !saw_package {
+            collected.push(ecosystem, token);
+        }
         break;
     }
     finish(

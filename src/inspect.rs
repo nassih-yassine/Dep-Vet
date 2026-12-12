@@ -345,7 +345,18 @@ fn resolve(
 ) -> Result<ArchiveRef, InspectError> {
     match ecosystem {
         Ecosystem::Npm => resolve_npm(http, router.route(Ecosystem::Npm, name), name, version),
-        Ecosystem::Pypi => resolve_pypi(http, name, version),
+        Ecosystem::Pypi => {
+            if let Some(route) = router.route(Ecosystem::Pypi, name) {
+                return Err(InspectError::Unavailable(
+                    Ecosystem::Pypi,
+                    format!(
+                        "{} is routed to {}; archive inspection of a private index is not implemented, and the name is never sent to the public index",
+                        name, route.base
+                    ),
+                ));
+            }
+            resolve_pypi(http, name, version)
+        }
         Ecosystem::CratesIo => resolve_crates(http, name, version),
         Ecosystem::Go => Ok(resolve_go(name, version)),
         Ecosystem::RubyGems => resolve_gem(http, name, version),

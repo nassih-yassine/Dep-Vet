@@ -740,6 +740,17 @@ fn inherit_parent(
     managed.extend(parent.managed);
     let mut dependencies = model.dependencies;
     dependencies.extend(parent.dependencies);
+    // A child re-declaring an inherited coordinate overrides it; keeping both
+    // would report a phantom conflict.
+    let mut seen = std::collections::HashSet::new();
+    dependencies.retain(|dependency| {
+        seen.insert((
+            dependency.group.clone(),
+            dependency.artifact.clone(),
+            dependency.kind.clone(),
+            dependency.classifier.clone(),
+        ))
+    });
     model.properties = properties;
     model.managed = managed;
     model.dependencies = dependencies;
@@ -908,6 +919,9 @@ fn build_report(
         /// The root project's dependencyManagement, which Maven applies to
         /// transitive dependencies as well.
         root_managed: Vec<Dependency>,
+        /// The root model, so a root-managed `${property}` interpolates
+        /// against the POM that declared it, not the transitive one.
+        root_model: Model,
     }
     let mut queue = VecDeque::new();
     for (id, _, _, model) in &roots {
@@ -917,6 +931,7 @@ fn build_report(
             depth: 0,
             exclusions: Vec::new(),
             root_managed: model.managed.clone(),
+            root_model: model.clone(),
         });
     }
 
@@ -931,20 +946,24 @@ fn build_report(
             if excluded(&item.exclusions, &dependency.group, &dependency.artifact) {
                 continue;
             }
-            let raw_version = if item.depth > 0 {
-                // Root dependencyManagement wins over a transitive POM's own
-                // declared version, then that POM's own management, then the
-                // declaration.
+            let root_version = if item.depth > 0 {
                 managed_version_in(&item.root_managed, dependency)
-                    .map(str::to_string)
-                    .or_else(|| dependency.version.clone())
-                    .or_else(|| managed_version(&item.parent, dependency).map(str::to_string))
             } else {
-                dependency
+                None
+            };
+            let raw_version = match root_version {
+                // Root dependencyManagement wins over a transitive POM's own
+                // declared version.
+                Some(version) => Some(version.to_string()),
+                None if item.depth > 0 => dependency
+                    .version
+                    .clone()
+                    .or_else(|| managed_version(&item.parent, dependency).map(str::to_string)),
+                None => dependency
                     .version
                     .as_deref()
                     .map(str::to_string)
-                    .or_else(|| managed_version(&item.parent, dependency).map(str::to_string))
+                    .or_else(|| managed_version(&item.parent, dependency).map(str::to_string)),
             };
             let name = format!("{}:{}", dependency.group, dependency.artifact);
             let Some(raw_version) = raw_version else {
@@ -958,7 +977,12 @@ fn build_report(
                 });
                 continue;
             };
-            let declared = match interpolate(&raw_version, &item.parent) {
+            let source = if root_version.is_some() {
+                &item.root_model
+            } else {
+                &item.parent
+            };
+            let declared = match interpolate(&raw_version, source) {
                 Ok(declared) if !declared.is_empty() => declared,
                 Ok(_) => {
                     report.unresolved.push(Unresolved {
@@ -1113,6 +1137,7 @@ fn build_report(
                     depth: item.depth + 1,
                     exclusions,
                     root_managed: item.root_managed.clone(),
+                    root_model: item.root_model.clone(),
                 });
             }
         }

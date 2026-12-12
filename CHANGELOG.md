@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Maven root management interpolates its own properties**, and an inherited
+  dependency re-declared by the child no longer shows a phantom conflict.
+- **`inspect` refuses a routed PyPI name** instead of sending it to pypi.org:
+  private-index archive inspection is not implemented, and the name never
+  leaves the machine.
+- **The printed Go fix carries the `v`**, matching the command `fix --apply`
+  runs.
+- **The audit header counts only rows with findings**, so clean rows no longer
+  add ``info`` to the summary.
+- **`npx --package=pkg cmd` audits `pkg` only**, not the command token.
+- **Yarn's lockfile marker requires a selector line**, not any line ending in
+  a colon.
+
 - **A report can no longer overwrite its own lockfile.** `audit -o`,
   `--write-baseline`, and `sbom -o` refuse a destination equal to the input.
 - **Garbage lockfiles are not clean.** `yarn.lock`, `pnpm-lock.yaml`,

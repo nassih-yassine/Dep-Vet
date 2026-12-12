@@ -274,7 +274,7 @@ fn upgrade_command(ecosystem: crate::model::Ecosystem, name: &str, target: &str)
         Ecosystem::Npm => format!("npm install {name}@{target}"),
         Ecosystem::Pypi => format!("pip install {name}=={target}"),
         Ecosystem::CratesIo => format!("cargo update -p {name} --precise {target}"),
-        Ecosystem::Go => format!("go get {name}@{target}"),
+        Ecosystem::Go => format!("go get {name}@v{}", target.trim_start_matches('v')),
         Ecosystem::Jsr => format!("npx jsr add {name}@{target}"),
         Ecosystem::RubyGems => format!("bundle update {name}"),
         Ecosystem::NuGet => format!("dotnet add package {name} --version {target}"),
@@ -821,7 +821,12 @@ struct TreeView<'a> {
 /// are absent, so this never reads as an "out of date" list.
 /// `: 2 high, 1 warn` after the package count, or nothing when all are clean.
 fn tree_counts(packages: &[&PackageReport]) -> String {
-    let parts = severity_parts(packages.iter().map(|package| package.verdict()));
+    let parts = severity_parts(
+        packages
+            .iter()
+            .filter(|package| !package.findings.is_empty())
+            .map(|package| package.verdict()),
+    );
     if parts.is_empty() {
         String::new()
     } else {
@@ -1475,6 +1480,28 @@ mod tests {
         let out = render_human(&report, false);
         assert!(!out.contains("  what to do"), "{out}");
         assert!(!out.contains("use ndarray instead"), "{out}");
+    }
+
+    #[test]
+    fn a_go_fix_command_carries_the_v_prefix() {
+        let mut report = report_with_upgrades(vec![upgrade(&["1.9.1"], None)], "1.9.0");
+        report.ecosystem = crate::model::Ecosystem::Go;
+        let out = render_human(&report, false);
+        assert!(out.contains("go get evil-pkg@v1.9.1"), "{out}");
+        assert!(!out.contains("@1.9.1\n"), "{out}");
+    }
+
+    #[test]
+    fn clean_rows_do_not_count_as_info_in_the_tree_header() {
+        let mut audit = audit_report();
+        let mut high = report(vec![finding(Severity::High)]);
+        high.name = "risky".to_string();
+        let mut clean = report(vec![]);
+        clean.name = "clean".to_string();
+        audit.packages = vec![clean, high];
+        let text = render_audit_human(&audit, false);
+        assert!(text.contains("1 high"), "{text}");
+        assert!(!text.contains("1 info"), "{text}");
     }
 
     #[test]
