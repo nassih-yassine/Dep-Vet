@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A clean audit no longer prints one row per package.** The table lists
+  packages with findings; the counts line still totals everything, and
+  `--verbose` restores the full list. `lock` always lists its new packages,
+  because those are the answer.
+
 - **`fix` ignores findings you allowed.** It planned a replacement for a
   typosquat that `.depvet.toml` (or a baseline) had already accepted, so
   `fix Cargo.lock` on dep-vet's own tree offered to swap `unarray` for

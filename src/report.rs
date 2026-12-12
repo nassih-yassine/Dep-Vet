@@ -724,6 +724,7 @@ pub fn render_lock_human(report: &LockReport, color: bool) -> String {
 pub fn render_lock_human_with(report: &LockReport, color: bool, fail_on: Severity) -> String {
     render_tree(TreeView {
         verbose: false,
+        list_all: true,
         header: format!("{} vs {}", report.lockfile, report.base),
         empty: "no new packages".to_string(),
         noun: "new package",
@@ -783,6 +784,7 @@ pub fn render_audit_human_full(
 ) -> String {
     render_tree(TreeView {
         verbose,
+        list_all: verbose,
         header: format!("{} (every installed package)", report.lockfile),
         empty: if report.errors.is_empty() {
             "lockfile has no packages".to_string()
@@ -803,6 +805,9 @@ pub fn render_audit_human_full(
 
 struct TreeView<'a> {
     verbose: bool,
+    /// List every package, including clean ones. `lock` does: the new
+    /// packages are the answer. `audit` leaves it to `--verbose`.
+    list_all: bool,
     header: String,
     empty: String,
     noun: &'static str,
@@ -949,18 +954,28 @@ fn render_tree(view: TreeView<'_>) -> String {
             tree_counts(view.packages)
         ));
 
-        let name_width = view
+        // A clean package needs no row. `--verbose` lists every package.
+        let visible: Vec<&PackageReport> = view
             .packages
+            .iter()
+            .filter(|package| {
+                view.list_all || package.verdict() > Severity::Info || !package.findings.is_empty()
+            })
+            .collect();
+        let hidden = view.packages.len().saturating_sub(visible.len());
+        let name_width = visible
             .iter()
             .map(|package| package.name.len() + package.version.len() + 1)
             .max()
             .unwrap_or(10)
             .clamp(10, 40);
-        out.push_str(&format!(
-            "  {:<name_width$}  {:<7}  {:<8}  {}\n",
-            "PACKAGE", "VERDICT", "FINDINGS", "FIX"
-        ));
-        for package in view.packages {
+        if !visible.is_empty() {
+            out.push_str(&format!(
+                "  {:<name_width$}  {:<7}  {:<8}  {}\n",
+                "PACKAGE", "VERDICT", "FINDINGS", "FIX"
+            ));
+        }
+        for package in &visible {
             let severity = package.verdict();
             let found = package.findings.len();
             out.push_str(&format!(
@@ -973,6 +988,12 @@ fn render_tree(view: TreeView<'_>) -> String {
                     found.to_string()
                 },
                 tree_fix(package),
+            ));
+        }
+        if hidden > 0 {
+            out.push_str(&format!(
+                "\n  {hidden} clean package{} hidden; --verbose lists every package\n",
+                if hidden == 1 { "" } else { "s" }
             ));
         }
         // A clean line must not imply the disabled signals were checked.
