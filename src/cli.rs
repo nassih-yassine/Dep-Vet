@@ -273,7 +273,7 @@ pub enum Command {
 
     /// Write a CycloneDX or SPDX inventory from a lockfile
     Sbom {
-        /// Lockfile to read (default: nearest package-lock.json)
+        /// Lockfile to read: package-lock.json or Cargo.lock (default: nearest)
         lockfile: Option<std::path::PathBuf>,
 
         /// SBOM format
@@ -293,7 +293,7 @@ pub enum Command {
 
     /// Show the dependency graph a lockfile already resolved
     Tree {
-        /// Lockfile to read (default: nearest package-lock.json)
+        /// Lockfile to read: package-lock.json or Cargo.lock (default: nearest)
         lockfile: Option<std::path::PathBuf>,
 
         /// Print machine-readable JSON instead of a human tree
@@ -405,8 +405,12 @@ pub enum Command {
         shell: clap_complete::Shell,
     },
 
-    /// Print the roff man page to stdout
-    Man,
+    /// Print the manual: readable text on a terminal, roff when piped
+    Man {
+        /// Print the roff source even on a terminal
+        #[arg(long)]
+        roff: bool,
+    },
 
     /// Inspect or clear the on-disk HTTP cache
     Cache {
@@ -533,7 +537,7 @@ impl Cli {
             | Command::Sbom { .. }
             | Command::Watch { .. }
             | Command::Completions { .. }
-            | Command::Man
+            | Command::Man { .. }
             | Command::Cache { .. }
             | Command::Update { .. } => false,
         }

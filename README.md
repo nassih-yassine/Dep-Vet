@@ -232,7 +232,7 @@ family; JDK activation is reported `not checked` rather than guessed. Version
 ranges and `LATEST`/`RELEASE` are reported as unresolved. Both resolvers are
 bounded and exit `3` on a required unresolved edge or truncation.
 
-`tree` is offline and reads only `package-lock.json` v2/v3.
+`tree` is offline. It reads `package-lock.json` v2/v3 and `Cargo.lock` v3/v4; the resolver never fetches anything.
 
 ### After the verdict: fixing what it finds
 
@@ -678,7 +678,9 @@ not need a second artifact:
 dep-vet completions bash > ~/.local/share/bash-completion/completions/dep-vet
 dep-vet completions zsh  > ~/.zfunc/_dep-vet
 dep-vet completions fish > ~/.config/fish/completions/dep-vet.fish
-dep-vet man | man -l -
+dep-vet man            # readable on a terminal
+dep-vet man | man -l - # roff through the real paginator
+dep-vet man --roff     # force the roff source
 ```
 
 **Build requirements.** Rust 1.91 or newer (the `rust-version` in

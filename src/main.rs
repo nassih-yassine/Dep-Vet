@@ -552,14 +552,24 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 Err(error) => Err(error.into()),
             }
         }
-        Command::Man => {
-            let mut out = io::stdout();
-            // `dep-vet man | head` closes the pipe; that is not an error.
-            match clap_mangen::Man::new(Cli::command()).render(&mut out) {
-                Ok(()) => Ok(0),
-                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(0),
-                Err(error) => Err(error.into()),
+        Command::Man { roff } => {
+            let mut source = Vec::new();
+            clap_mangen::Man::new(Cli::command()).render(&mut source)?;
+            if *roff || !io::stdout().is_terminal() {
+                // roff is the machine form: pipes and `man -l -` get it.
+                let text = String::from_utf8_lossy(&source);
+                return match commands::output::write_stdout(&text) {
+                    Ok(()) => Ok(0),
+                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(0),
+                    Err(error) => Err(error.into()),
+                };
             }
+            // A terminal gets the readable form, not `.TH` and escape codes.
+            println!(
+                "dep-vet manual\n\nThe roff page is printed when this output is piped:\n  dep-vet man | man -l -\nUse --roff to print the source here.\n"
+            );
+            print!("{}", Cli::command().render_long_help());
+            Ok(0)
         }
         Command::Cache { action } => commands::cache::run(*action),
         Command::Update { check, json } => Ok(dep_vet::update::run(&http, *check, *json)),
@@ -677,28 +687,40 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
         } => {
             let path = match path {
                 Some(path) => path.clone(),
-                None => lockfile::nearest(std::path::Path::new(".")).ok_or_else(|| {
-                    anyhow::anyhow!("no package-lock.json found; pass a lockfile path")
-                })?,
+                None => lockfile::nearest(std::path::Path::new("."))
+                    .or_else(|| {
+                        let mut directory = Some(std::path::Path::new("."));
+                        while let Some(current) = directory {
+                            let candidate = current.join("Cargo.lock");
+                            if candidate.is_file() {
+                                return Some(candidate);
+                            }
+                            directory = current.parent();
+                        }
+                        None
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "no package-lock.json or Cargo.lock found; pass a lockfile path"
+                        )
+                    })?,
             };
-            if lockfile::detect(&path)? != lockfile::Format::Npm {
-                anyhow::bail!(
-                    "tree currently reads package-lock.json only; {} is not supported yet",
-                    path.display()
-                );
-            }
             let body = std::fs::read_to_string(&path)?;
-            let graph = dep_vet::graph::npm_from_package_lock(&body)
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            if *json {
-                println!("{}", serde_json::to_string_pretty(&graph)?);
-            } else {
-                print!(
-                    "{}",
-                    dep_vet::graph::render_tree(&graph, &path.display().to_string())
-                );
+            let format = lockfile::detect(&path)?;
+            let graph = match format {
+                lockfile::Format::Npm => dep_vet::graph::npm_from_package_lock(&body),
+                lockfile::Format::Cargo => dep_vet::graph::cargo_from_lock(&body),
+                other => anyhow::bail!(
+                    "tree reads package-lock.json and Cargo.lock; {other:?} is not supported yet"
+                ),
             }
-            Ok(0)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let text = if *json {
+                serde_json::to_string_pretty(&graph)?
+            } else {
+                dep_vet::graph::render_tree(&graph, &path.display().to_string())
+            };
+            emit(&text, 0)
         }
 
         Command::Lock {

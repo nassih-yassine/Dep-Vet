@@ -36,8 +36,23 @@ pub fn ensure_distinct(input: &std::path::Path, output: &std::path::Path) -> any
             }
         })
     };
-    let input = resolve(input);
-    let output = resolve(output);
+    // `canonicalize` returns a verbatim `\\?\` path on Windows while
+    // `absolute` does not; compare the same spelling.
+    let normalize = |path: std::path::PathBuf| {
+        #[cfg(windows)]
+        {
+            path.to_string_lossy()
+                .strip_prefix(r"\\?\")
+                .map(std::path::PathBuf::from)
+                .unwrap_or(path)
+        }
+        #[cfg(not(windows))]
+        {
+            path
+        }
+    };
+    let input = normalize(resolve(input));
+    let output = normalize(resolve(output));
     if input == output {
         anyhow::bail!(
             "refusing to overwrite the input lockfile {}; choose another output path",

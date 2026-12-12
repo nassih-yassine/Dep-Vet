@@ -176,6 +176,118 @@ fn resolve(
     }
 }
 
+/// Build the graph for a `Cargo.lock` (v3/v4).
+///
+/// Cargo records dependencies by name, optionally with a version and source.
+/// A name with one version resolves directly; a name with several needs the
+/// version Cargo wrote, otherwise the edge is reported unresolved rather than
+/// guessed.
+pub fn cargo_from_lock(body: &str) -> Result<DependencyGraph, String> {
+    #[derive(serde::Deserialize)]
+    struct Document {
+        #[serde(default)]
+        package: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+        #[serde(default)]
+        source: Option<String>,
+        #[serde(default)]
+        dependencies: Vec<String>,
+    }
+
+    let document: Document =
+        toml::from_str(body).map_err(|error| format!("invalid Cargo.lock: {error}"))?;
+    if document.package.is_empty() {
+        return Err("Cargo.lock has no packages".to_string());
+    }
+
+    let mut nodes = Vec::new();
+    let mut by_key: std::collections::HashMap<(String, String), String> =
+        std::collections::HashMap::new();
+    let mut versions: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut roots = Vec::new();
+    for package in &document.package {
+        let path = format!("{}@{}", package.name, package.version);
+        by_key.insert(
+            (package.name.clone(), package.version.clone()),
+            path.clone(),
+        );
+        versions
+            .entry(package.name.clone())
+            .or_default()
+            .push(package.version.clone());
+        if package.source.is_none() {
+            roots.push(path.clone());
+        }
+        nodes.push(DependencyNode {
+            name: package.name.clone(),
+            version: package.version.clone(),
+            path,
+            direct: false,
+            dev: false,
+            optional: false,
+        });
+    }
+
+    let mut edges = Vec::new();
+    let mut unresolved = Vec::new();
+    for package in &document.package {
+        let from = format!("{}@{}", package.name, package.version);
+        for dependency in &package.dependencies {
+            let mut parts = dependency.split_whitespace();
+            let Some(name) = parts.next() else {
+                continue;
+            };
+            let version = parts.next().filter(|part| !part.starts_with('('));
+            let target = match version {
+                Some(version) => by_key
+                    .get(&(name.to_string(), version.to_string()))
+                    .cloned(),
+                None => match versions.get(name).map(Vec::as_slice) {
+                    Some([only]) => by_key.get(&(name.to_string(), only.clone())).cloned(),
+                    _ => None,
+                },
+            };
+            match target {
+                Some(to) => edges.push(DependencyEdge {
+                    from: from.clone(),
+                    to,
+                    name: name.to_string(),
+                    kind: EdgeKind::Normal,
+                }),
+                None => unresolved.push(format!("{from}:{dependency}")),
+            }
+        }
+    }
+
+    // A lockfile without a source-less root (unusual) gets every node that
+    // nothing depends on, so the tree still shows something.
+    if roots.is_empty() {
+        let reached: std::collections::HashSet<&str> =
+            edges.iter().map(|edge| edge.to.as_str()).collect();
+        roots = nodes
+            .iter()
+            .filter(|node| !reached.contains(node.path.as_str()))
+            .map(|node| node.path.clone())
+            .collect();
+    }
+    let root_set: std::collections::HashSet<&str> = roots.iter().map(String::as_str).collect();
+    for node in &mut nodes {
+        node.direct = root_set.contains(node.path.as_str());
+    }
+
+    Ok(DependencyGraph {
+        nodes,
+        edges,
+        roots,
+        unresolved,
+    })
+}
+
 /// Render a readable tree. Cycles (possible through peer edges) are cut with a
 /// visited set, and both depth and line count are bounded.
 pub fn render_tree(graph: &DependencyGraph, lockfile: &str) -> String {
@@ -568,6 +680,63 @@ mod tests {
                 "c@1".to_string()
             ]]
         );
+    }
+
+    #[test]
+    fn cargo_lock_builds_edges_and_roots() {
+        let body = r#"
+version = 4
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["left", "right 2.0.0"]
+
+[[package]]
+name = "left"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = ["shared"]
+
+[[package]]
+name = "right"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = ["shared"]
+
+[[package]]
+name = "shared"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let graph = cargo_from_lock(body).unwrap();
+        assert_eq!(graph.nodes.len(), 4);
+        assert_eq!(graph.roots, vec!["app@0.1.0"]);
+        assert_eq!(graph.edges.len(), 4, "{:?}", graph.edges);
+        assert!(graph.unresolved.is_empty(), "{:?}", graph.unresolved);
+        assert!(graph.nodes.iter().find(|n| n.name == "app").unwrap().direct);
+        let tree = render_tree(&graph, "Cargo.lock");
+        assert!(tree.contains("left@1.0.0"), "{tree}");
+        assert!(tree.contains("shared@3.0.0"), "{tree}");
+    }
+
+    #[test]
+    fn cargo_lock_reports_an_ambiguous_dependency() {
+        let body = r#"
+version = 4
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["dup"]
+[[package]]
+name = "dup"
+version = "1.0.0"
+[[package]]
+name = "dup"
+version = "2.0.0"
+"#;
+        let graph = cargo_from_lock(body).unwrap();
+        assert_eq!(graph.unresolved, vec!["app@0.1.0:dup".to_string()]);
     }
 
     #[test]

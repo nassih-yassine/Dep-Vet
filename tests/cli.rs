@@ -2322,6 +2322,42 @@ fn tree_prints_a_human_graph_without_network() {
 }
 
 #[test]
+fn tree_reads_a_cargo_lock_without_network() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = directory.path().join("Cargo.lock");
+    std::fs::write(
+        &lock,
+        r#"version = 4
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["left"]
+
+[[package]]
+name = "left"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = ["shared"]
+
+[[package]]
+name = "shared"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#,
+    )
+    .unwrap();
+
+    dep_vet()
+        .args(["tree", lock.to_str().unwrap()])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("app@0.1.0"))
+        .stdout(predicate::str::contains("left@1.0.0"))
+        .stdout(predicate::str::contains("shared@3.0.0"));
+}
+
+#[test]
 fn tree_refuses_a_lockfile_it_cannot_graph_yet() {
     let directory = tempfile::tempdir().unwrap();
     let lock = directory.path().join("Cargo.lock");
@@ -3517,6 +3553,21 @@ fn help_leads_with_usage_and_keeps_the_wordmark_out() {
         "usage should lead, found at line {usage_line}"
     );
     assert!(text.contains("Examples:"), "{text}");
+}
+
+#[test]
+fn man_prints_roff_when_piped_and_honours_roff() {
+    for args in [vec!["man"], vec!["man", "--roff"]] {
+        let output = dep_vet()
+            .args(&args)
+            .assert()
+            .code(0)
+            .get_output()
+            .stdout
+            .clone();
+        let text = String::from_utf8_lossy(&output);
+        assert!(text.contains(".TH dep-vet"), "{args:?}: {text}");
+    }
 }
 
 #[test]

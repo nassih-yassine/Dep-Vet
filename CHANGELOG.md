@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`man` is readable on a terminal.** It prints the manual text; piping it
+  still produces roff for `man -l -`, and `--roff` forces the source.
+
+- **`tree` reads `Cargo.lock`.** The graph comes from Cargo's own dependency
+  lists: workspace members are roots, a name with one version resolves
+  directly, and an ambiguous name is reported unresolved rather than guessed.
+  JSON and human output are unchanged in shape.
+
 - **Non-registry dependencies are noted, not audited as registry packages.**
   `git+`, `file:`, `link:`, `workspace:`, `github:`, and local paths in npm,
   yarn, and bun locks are reported as not audited, so no fake purl reaches the
