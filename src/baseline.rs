@@ -153,7 +153,10 @@ impl Baseline {
         })?;
         // A finding that got worse since the baseline was written is new
         // information, not a known one.
-        if entry.severity.is_some_and(|known| finding.severity > known) {
+        // Files written before `severity` existed cannot prove the finding is
+        // unchanged; treating them as INFO lets an escalation resurface.
+        let known = entry.severity.unwrap_or(Severity::Info);
+        if finding.severity > known {
             return None;
         }
         Some(entry)
@@ -308,6 +311,17 @@ mod tests {
         allowed.allowed = true;
         let baseline = Baseline::from_reports(&[report("1.0.154", allowed)], 0);
         assert!(baseline.entries.is_empty());
+    }
+
+    #[test]
+    fn a_legacy_entry_without_severity_does_not_accept_an_escalation() {
+        let mut subject = report("1.0.154", finding("advisory", "https://osv.dev/1"));
+        let mut baseline = Baseline::from_reports(&[subject.clone()], 0);
+        for entry in &mut baseline.entries {
+            entry.severity = None;
+        }
+        assert_eq!(baseline.apply(&mut subject), 0);
+        assert_eq!(subject.findings[0].severity, Severity::High);
     }
 
     #[test]

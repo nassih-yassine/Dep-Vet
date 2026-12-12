@@ -73,7 +73,20 @@ impl std::fmt::Display for RegistryError {
                 write!(formatter, "registry url must be https: {url}")
             }
             Self::HasCredentials { url } => {
-                write!(formatter, "registry url must not embed credentials: {url}")
+                // Never echo the secret: keep the scheme and host only.
+                let shown = url
+                    .split_once("://")
+                    .map(|(scheme, rest)| {
+                        format!(
+                            "{scheme}://{}",
+                            rest.rsplit_once('@').map_or(rest, |(_, host)| host)
+                        )
+                    })
+                    .unwrap_or_else(|| url.clone());
+                write!(
+                    formatter,
+                    "registry url must not embed credentials: {shown}"
+                )
             }
             Self::HasQueryOrFragment { url } => write!(
                 formatter,
@@ -398,6 +411,16 @@ pub fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_credential_error_does_not_echo_the_secret() {
+        let error = RegistryError::HasCredentials {
+            url: "https://user:s3cret@corp.example/simple".to_string(),
+        };
+        let message = error.to_string();
+        assert!(!message.contains("s3cret"), "{message}");
+        assert!(message.contains("corp.example"), "{message}");
+    }
 
     fn entry(ecosystem: Ecosystem, pattern: &str, url: &str) -> RegistryEntry {
         RegistryEntry {

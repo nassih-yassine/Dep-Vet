@@ -29,6 +29,7 @@ pub fn leading_number(version: &str) -> Option<u64> {
 /// `semver` crate cannot parse, such as `1.2` or `v1.9.1`.
 #[derive(Debug)]
 struct VersionKey {
+    epoch: u64,
     segments: Vec<u64>,
     prerelease: Option<String>,
 }
@@ -45,9 +46,10 @@ pub fn compare_versions(left: &str, right: &str) -> Ordering {
 fn version_key(version: &str) -> VersionKey {
     let trimmed = version.trim();
     let without_v = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
-    let after_epoch = without_v
-        .rsplit_once('!')
-        .map_or(without_v, |(_, rest)| rest);
+    let (epoch, after_epoch) = match without_v.rsplit_once('!') {
+        Some((epoch, rest)) => (epoch.parse().unwrap_or(0), rest),
+        None => (0, without_v),
+    };
 
     let mut segments = Vec::new();
     let mut rest = after_epoch;
@@ -73,6 +75,7 @@ fn version_key(version: &str) -> VersionKey {
     };
 
     VersionKey {
+        epoch,
         segments,
         prerelease,
     }
@@ -84,6 +87,10 @@ fn numeric_prefix_len(input: &str) -> Option<usize> {
 }
 
 fn compare_keys(left: &VersionKey, right: &VersionKey) -> Ordering {
+    match left.epoch.cmp(&right.epoch) {
+        Ordering::Equal => {}
+        other => return other,
+    }
     let width = left.segments.len().max(right.segments.len());
     for index in 0..width {
         let left = left.segments.get(index).copied().unwrap_or(0);
@@ -98,8 +105,65 @@ fn compare_keys(left: &VersionKey, right: &VersionKey) -> Ordering {
         // A release outranks its own prerelease: 2.0.0 > 2.0.0-rc.1.
         (None, Some(_)) => Ordering::Greater,
         (Some(_), None) => Ordering::Less,
-        (Some(left), Some(right)) => left.cmp(right),
+        (Some(left), Some(right)) => compare_prerelease(left, right),
     }
+}
+
+/// Compare prerelease markers token by token: numeric runs numerically
+/// (`rc10 > rc3`), text lexically, and a number outranks text.
+fn compare_prerelease(left: &str, right: &str) -> Ordering {
+    #[derive(PartialEq, Eq)]
+    enum Part {
+        Number(u64),
+        Text(String),
+    }
+    fn split(text: &str) -> Vec<Part> {
+        let mut parts = Vec::new();
+        let mut current = String::new();
+        let mut numeric: Option<bool> = None;
+        for character in text.chars() {
+            let is_digit = character.is_ascii_digit();
+            match numeric {
+                Some(kind) if kind == is_digit => current.push(character),
+                Some(_) => {
+                    parts.push(part(&current, numeric.unwrap_or(false)));
+                    current.clear();
+                    current.push(character);
+                }
+                None => current.push(character),
+            }
+            numeric = Some(is_digit);
+        }
+        if !current.is_empty() {
+            parts.push(part(&current, numeric.unwrap_or(false)));
+        }
+        parts
+    }
+    fn part(text: &str, numeric: bool) -> Part {
+        if numeric {
+            Part::Number(text.parse().unwrap_or(u64::MAX))
+        } else {
+            Part::Text(text.to_ascii_lowercase())
+        }
+    }
+
+    let left = split(left);
+    let right = split(right);
+    for (left, right) in left.iter().zip(right.iter()) {
+        match (left, right) {
+            (Part::Number(left), Part::Number(right)) => match left.cmp(right) {
+                Ordering::Equal => {}
+                other => return other,
+            },
+            (Part::Text(left), Part::Text(right)) => match left.cmp(right) {
+                Ordering::Equal => {}
+                other => return other,
+            },
+            (Part::Number(_), Part::Text(_)) => return Ordering::Greater,
+            (Part::Text(_), Part::Number(_)) => return Ordering::Less,
+        }
+    }
+    left.len().cmp(&right.len())
 }
 
 #[cfg(test)]
@@ -116,5 +180,20 @@ mod tests {
         assert_eq!(leading_number("  v2.0 "), Some(2));
         assert_eq!(leading_number("abc"), None);
         assert_eq!(leading_number(""), None);
+    }
+
+    #[test]
+    fn orders_versions_the_way_fix_plans_need() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_versions("1.9.0", "1.10.0"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0-rc.1", "1.0.0"), Ordering::Less);
+        assert_eq!(
+            compare_versions("1.0.0-rc.10", "1.0.0-rc.2"),
+            Ordering::Greater
+        );
+        assert_eq!(compare_versions("v1.2.3", "1.2.3"), Ordering::Equal);
+        assert_eq!(compare_versions("1!2.0", "2.0"), Ordering::Greater);
+        assert_eq!(compare_versions("2.0.0rc10", "2.0.0rc3"), Ordering::Greater);
+        assert_eq!(compare_versions("1.2", "1.2.0"), Ordering::Equal);
     }
 }

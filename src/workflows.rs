@@ -430,7 +430,9 @@ fn checkout_disables_credentials(lines: &[&str], number: usize, indent: usize) -
             continue;
         }
         let current = line.len() - line.trim_start().len();
-        if current <= indent {
+        // A sibling key inside the same step (`with:` next to `uses:`) has the
+        // same indent, so stop only when the line moves out of the step.
+        if current < indent {
             return false;
         }
         if line
@@ -952,6 +954,28 @@ jobs:
             .filter(|finding| finding.id == "workflow-checkout-persist-credentials")
             .collect();
         assert_eq!(hits.len(), 1, "{findings:?}");
+    }
+
+    #[test]
+    fn a_step_that_names_itself_first_can_still_disable_credentials() {
+        let body = r#"
+on: pull_request_target
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the base repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+"#;
+        let findings = scan_yaml(body);
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| finding.id == "workflow-checkout-persist-credentials"),
+            "{findings:?}"
+        );
     }
 
     #[test]

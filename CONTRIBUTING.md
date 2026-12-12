@@ -63,7 +63,7 @@ declined.
   behind.
 - **A missing signal is `not checked`, never clean.** Coverage differs per
   registry, and the report has to say so.
-- **A failed advisory check is an INFO finding**, not silence and not exit `3`.
+- **A failed advisory check is a WARN finding** and exits `1` at the default threshold, never a clean `0`.
 
 ## Style
 

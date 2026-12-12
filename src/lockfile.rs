@@ -1028,25 +1028,32 @@ fn parse_pip(body: &str) -> LockContents {
     let mut notes = Vec::new();
     // pip-compile writes one requirement across continuations, with the hashes
     // on the following lines: `flask==3.1.0 \` then `--hash=sha256:...`.
+    // Join first, then parse, so a dangling continuation cannot vanish or
+    // swallow the next requirement.
+    let mut logical: Vec<String> = Vec::new();
     let mut continued = String::new();
-
     for raw in body.lines() {
         let line = raw.split(" #").next().unwrap_or("").trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
         if let Some(head) = line.strip_suffix('\\') {
             continued.push_str(head.trim_end());
             continued.push(' ');
-            continue;
-        }
-        let owned;
-        let line = if continued.is_empty() {
-            line
+        } else if continued.is_empty() {
+            if !line.is_empty() && !line.starts_with('#') {
+                logical.push(line.to_string());
+            }
         } else {
-            owned = format!("{}{}", std::mem::take(&mut continued), line);
-            owned.trim()
-        };
+            continued.push_str(line);
+            logical.push(std::mem::take(&mut continued));
+        }
+    }
+    if !continued.is_empty() {
+        skipped.push((
+            continued,
+            "unterminated line continuation, not auditable".to_string(),
+        ));
+    }
+
+    for line in &logical {
         // Inline options after a continuation (`flask==3.1.0 --hash=...`)
         // belong to the requirement, not to its version.
         let line = line.split(" --").next().unwrap_or(line).trim();
@@ -1132,7 +1139,12 @@ fn parse_poetry(body: &str) -> Result<LockContents, LockError> {
                     && source
                         .get("url")
                         .and_then(|url| url.as_str())
-                        .is_some_and(|url| url.contains("pypi.org"))
+                        .and_then(|url| url::Url::parse(url).ok())
+                        .and_then(|url| url.host_str().map(str::to_string))
+                        .is_some_and(|host| {
+                            host.eq_ignore_ascii_case("pypi.org")
+                                || host.eq_ignore_ascii_case("pypi.python.org")
+                        })
             }
         };
         if is_registry {
@@ -1177,9 +1189,15 @@ fn parse_uv(body: &str) -> Result<LockContents, LockError> {
 }
 
 fn is_crates_io_source(source: &str) -> bool {
-    source.starts_with("registry+https://github.com/rust-lang/crates.io-index")
-        || source.starts_with("sparse+https://index.crates.io")
-        || source.starts_with("registry+https://index.crates.io")
+    const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+    const SPARSE: &str = "sparse+https://index.crates.io";
+    const REGISTRY: &str = "registry+https://index.crates.io";
+    [CRATES_IO, SPARSE, REGISTRY].iter().any(|base| {
+        source == *base
+            || source
+                .strip_prefix(base)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 fn parse_cargo(body: &str) -> Result<LockContents, LockError> {

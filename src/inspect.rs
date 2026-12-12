@@ -64,6 +64,7 @@ struct ArchiveRef {
 /// file can be re-verified before use. Unverified registries are never cached.
 pub fn inspect_archive(
     http: &HttpClient,
+    router: &crate::registries::Router,
     ecosystem: Ecosystem,
     spec: &PackageSpec,
     limits: Limits,
@@ -73,7 +74,7 @@ pub fn inspect_archive(
         .version
         .as_deref()
         .ok_or_else(|| InspectError::Unavailable(ecosystem, "pass an exact version".to_string()))?;
-    let source = resolve(http, ecosystem, &spec.name, version)?;
+    let source = resolve(http, router, ecosystem, &spec.name, version)?;
     let cached = source
         .checksum
         .as_ref()
@@ -337,12 +338,13 @@ fn hex(bytes: &[u8]) -> String {
 
 fn resolve(
     http: &HttpClient,
+    router: &crate::registries::Router,
     ecosystem: Ecosystem,
     name: &str,
     version: &str,
 ) -> Result<ArchiveRef, InspectError> {
     match ecosystem {
-        Ecosystem::Npm => resolve_npm(http, name, version),
+        Ecosystem::Npm => resolve_npm(http, router.route(Ecosystem::Npm, name), name, version),
         Ecosystem::Pypi => resolve_pypi(http, name, version),
         Ecosystem::CratesIo => resolve_crates(http, name, version),
         Ecosystem::Go => Ok(resolve_go(name, version)),
@@ -374,10 +376,29 @@ fn base(var: &str, default: &str) -> String {
     std::env::var(var).unwrap_or_else(|_| default.to_string())
 }
 
-fn resolve_npm(http: &HttpClient, name: &str, version: &str) -> Result<ArchiveRef, InspectError> {
-    let base = base("DEPVET_REGISTRY_BASE", "https://registry.npmjs.org");
+fn resolve_npm(
+    http: &HttpClient,
+    route: Option<&crate::registries::Route>,
+    name: &str,
+    version: &str,
+) -> Result<ArchiveRef, InspectError> {
+    let (base, token) = match route {
+        Some(route) => (
+            route.base.clone(),
+            crate::registries::token(route).map_err(InspectError::Archive)?,
+        ),
+        None => (
+            base("DEPVET_REGISTRY_BASE", "https://registry.npmjs.org"),
+            None,
+        ),
+    };
     let encoded = name.replace('/', "%2F");
-    let doc = get_json(http, &format!("{base}/{encoded}/{version}"))?;
+    let url = format!("{base}/{encoded}/{version}");
+    let body = http
+        .get_with_token(&url, token.as_deref())
+        .map_err(|error| InspectError::Http(error.to_string()))?;
+    let doc: serde_json::Value =
+        serde_json::from_str(&body).map_err(|error| InspectError::Archive(error.to_string()))?;
     let dist = &doc["dist"];
     let url = dist["tarball"]
         .as_str()

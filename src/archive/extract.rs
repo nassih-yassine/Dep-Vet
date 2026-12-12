@@ -130,6 +130,9 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
                 .entries()
                 .map_err(|error| ArchiveError::Read(error.to_string()))?
             {
+                if out.entries >= limits.max_entries {
+                    break;
+                }
                 let mut entry = entry.map_err(|error| read_error(error, limits))?;
                 let path = entry
                     .path()
@@ -139,6 +142,7 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
                 if path == "data.tar.gz" {
                     let mut inner = Vec::new();
                     entry
+                        .take(limits.max_compressed)
                         .read_to_end(&mut inner)
                         .map_err(|error| ArchiveError::Read(error.to_string()))?;
                     read_tar(

@@ -80,6 +80,16 @@ fn gather(
 
 fn drop_accepted_upgrades(reports: &mut [PackageReport]) {
     for report in reports {
+        // An accepted typosquat must not outrank a live advisory fix: drop the
+        // replacement, keep the advisory upgrade.
+        let typosquat_accepted = report.findings.iter().any(|finding| {
+            finding.id == "typosquat" && (finding.allowed || finding.is_baselined())
+        });
+        if typosquat_accepted {
+            for upgrade in &mut report.upgrades {
+                upgrade.replace_with = None;
+            }
+        }
         if !report.findings.is_empty()
             && report
                 .findings

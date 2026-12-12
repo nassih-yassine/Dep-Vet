@@ -369,6 +369,17 @@ fn ephemeral(outcome: &mut ParseOutcome, segment: &str, tokens: &[String], ecosy
             index += 2;
             continue;
         }
+        // Attached forms: `--package=evil`, `-pevil`.
+        if let Some(raw) = token.strip_prefix("--package=") {
+            collected.push(ecosystem, raw);
+            index += 1;
+            continue;
+        }
+        if token.len() > 2 && token.starts_with("-p") && !token.starts_with("--") {
+            collected.push(ecosystem, &token[2..]);
+            index += 1;
+            continue;
+        }
         if token.starts_with('-') {
             index += 1;
             continue;
@@ -1130,6 +1141,18 @@ mod tests {
             Npm,
             Ephemeral,
             &[("express", None)],
+        );
+        case(
+            "npx --package=evil-pkg clean-pkg",
+            Npm,
+            Ephemeral,
+            &[("evil-pkg", None)],
+        );
+        case(
+            "npx -pevil-pkg clean-pkg",
+            Npm,
+            Ephemeral,
+            &[("evil-pkg", None)],
         );
         case(
             "yarn dlx -p express create",

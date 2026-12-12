@@ -98,10 +98,6 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub fn needs_license(&self) -> bool {
-        !self.allowed_licenses.is_empty() || !self.denied_licenses.is_empty()
-    }
-
     pub fn violation_severity(&self) -> Severity {
         self.severity.unwrap_or(Severity::Warn)
     }
@@ -736,11 +732,9 @@ allowed_licenses = ["MIT", "Apache-2.0"]
         assert_eq!(policy.min_age_days, Some(30));
         assert_eq!(policy.max_advisory_severity, Some(Severity::Warn));
         assert_eq!(policy.violation_severity(), Severity::High);
-        assert!(policy.needs_license());
 
         let empty = Allowlist::parse(Path::new(".depvet.toml"), "").unwrap();
         assert_eq!(empty.policy().violation_severity(), Severity::Warn);
-        assert!(!empty.policy().needs_license());
     }
 
     #[test]

@@ -137,6 +137,13 @@ pub fn remove(path: &str, existing: &str, command: &str) -> Result<String, Setti
 
 pub fn atomic_write(path: &Path, contents: &str) -> Result<(), SettingsError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    // A planted symlink for the config directory would redirect the write.
+    if std::fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(SettingsError::Write {
+            path: path.display().to_string(),
+            error: "refusing to write through a symlinked directory".to_string(),
+        });
+    }
     std::fs::create_dir_all(parent).map_err(|error| SettingsError::Write {
         path: path.display().to_string(),
         error: error.to_string(),
@@ -147,10 +154,11 @@ pub fn atomic_write(path: &Path, contents: &str) -> Result<(), SettingsError> {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "settings".to_string())
     ));
-    std::fs::write(&temporary, contents).map_err(|error| SettingsError::Write {
-        path: temporary.display().to_string(),
-        error: error.to_string(),
-    })?;
+    let existed_mode = std::fs::metadata(path).ok().map(|meta| meta.permissions());
+    write_private(&temporary, contents)?;
+    if let Some(permissions) = existed_mode {
+        let _ = std::fs::set_permissions(&temporary, permissions);
+    }
     // Unix rename replaces atomically. Windows rename refuses an existing
     // target, so it removes first; keep that branch explicit.
     #[cfg(not(windows))]
@@ -169,6 +177,42 @@ pub fn atomic_write(path: &Path, contents: &str) -> Result<(), SettingsError> {
             error: error.to_string(),
         }
     })
+}
+
+/// Create the temp file fresh (never follow a planted symlink) with owner-only
+/// permissions, so tokens in the settings file stay private.
+fn write_private(path: &Path, contents: &str) -> Result<(), SettingsError> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        // A temp left by a crash is not a symlink we should follow; unlink it
+        // and create fresh.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(path);
+            options.open(path).map_err(|error| SettingsError::Write {
+                path: path.display().to_string(),
+                error: error.to_string(),
+            })?
+        }
+        Err(error) => {
+            return Err(SettingsError::Write {
+                path: path.display().to_string(),
+                error: error.to_string(),
+            });
+        }
+    };
+    file.write_all(contents.as_bytes())
+        .map_err(|error| SettingsError::Write {
+            path: path.display().to_string(),
+            error: error.to_string(),
+        })
 }
 
 #[cfg(not(windows))]
@@ -205,20 +249,31 @@ pub fn command_line(executable: &Path, strict: bool) -> String {
     }
 }
 
+/// Only lines that changed. Printing every line of the file would copy any
+/// unrelated secret in the settings file into the terminal and CI logs.
 pub fn diff(before: &str, after: &str) -> String {
     if before == after {
         return "no changes\n".to_string();
     }
+    use std::collections::HashSet;
+    let before_lines: Vec<&str> = before.lines().collect();
+    let after_lines: Vec<&str> = after.lines().collect();
+    let before_set: HashSet<&str> = before_lines.iter().copied().collect();
+    let after_set: HashSet<&str> = after_lines.iter().copied().collect();
     let mut out = String::new();
-    for line in before.lines() {
-        out.push_str("- ");
-        out.push_str(line);
-        out.push('\n');
+    for line in &before_lines {
+        if !after_set.contains(line) {
+            out.push_str("- ");
+            out.push_str(line);
+            out.push('\n');
+        }
     }
-    for line in after.lines() {
-        out.push_str("+ ");
-        out.push_str(line);
-        out.push('\n');
+    for line in &after_lines {
+        if !before_set.contains(line) {
+            out.push_str("+ ");
+            out.push_str(line);
+            out.push('\n');
+        }
     }
     out
 }

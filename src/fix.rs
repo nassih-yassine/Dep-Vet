@@ -31,7 +31,7 @@ pub struct Skipped {
     pub reason: String,
 }
 
-const MAJOR_REASON: &str = "only a major version fixes this (pass --major)";
+const MAJOR_REASON: &str = "a major version closes all advisories (pass --major)";
 const NO_FIX_REASON: &str = "no fixed version published";
 const UNKNOWN_FIX_REASON: &str = "fix unknown (advisory details unavailable)";
 
@@ -482,7 +482,7 @@ mod tests {
         assert_eq!(planned.skipped.len(), 1);
         assert_eq!(
             planned.skipped[0].reason,
-            "only a major version fixes this (pass --major)"
+            "a major version closes all advisories (pass --major)"
         );
     }
 
@@ -818,7 +818,7 @@ mod tests {
         assert_eq!(planned.skipped.len(), 1);
         assert_eq!(
             planned.skipped[0].reason,
-            "only a major version fixes this (pass --major)"
+            "a major version closes all advisories (pass --major)"
         );
     }
 }

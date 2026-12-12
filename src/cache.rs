@@ -189,18 +189,20 @@ fn is_absolute(path: &Path, windows: bool) -> bool {
     if path.is_absolute() {
         return true;
     }
+    let text = path.as_os_str().to_string_lossy();
+    // A root-relative path is absolute on the platform it names. Tests also
+    // simulate Windows on Unix, so both spellings are accepted here.
+    if text.starts_with('/') || text.starts_with("\\\\") {
+        return true;
+    }
     if !windows {
         return false;
     }
-    // A drive-qualified path is absolute under Windows rules even when the
-    // test runs on Unix.
-    let text = path.as_os_str().to_string_lossy();
     let bytes = text.as_bytes();
-    (bytes.len() >= 3
+    bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
-        && (bytes[2] == b'/' || bytes[2] == b'\\'))
-        || text.starts_with("\\\\")
+        && (bytes[2] == b'/' || bytes[2] == b'\\')
 }
 
 fn ttl_from_env() -> i64 {

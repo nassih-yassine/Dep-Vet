@@ -281,6 +281,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let limits = allowlist.inspect().limits();
             let old = dep_vet::inspect::inspect_archive(
                 &http,
+                &router,
                 ecosystem,
                 &from_spec,
                 limits,
@@ -288,6 +289,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             )?;
             let new = dep_vet::inspect::inspect_archive(
                 &http,
+                &router,
                 ecosystem,
                 &to_spec,
                 limits,
@@ -400,8 +402,14 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let spec = commands::audit::inspect_spec(ecosystem, package)?;
             let http = Arc::new(HttpClient::from_env(cli.no_cache));
             let limits = allowlist.inspect().limits();
-            let prepared =
-                dep_vet::inspect::inspect_archive(&http, ecosystem, &spec, limits, !cli.no_cache)?;
+            let prepared = dep_vet::inspect::inspect_archive(
+                &http,
+                &router,
+                ecosystem,
+                &spec,
+                limits,
+                !cli.no_cache,
+            )?;
             let mut report = dep_vet::inspect::build_report(
                 ecosystem,
                 &spec,

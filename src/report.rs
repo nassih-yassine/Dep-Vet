@@ -206,7 +206,7 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
         for finding in &report.findings {
             let label = if finding.allowed {
                 "[ALLOWED]".to_string()
-            } else if finding.detail.starts_with(crate::baseline::DETAIL_PREFIX) {
+            } else if finding.is_baselined() {
                 "[BASELINED]".to_string()
             } else {
                 format!("[{}]", finding.severity.label())
@@ -331,11 +331,7 @@ fn render_advice(
         if !upgrade.fixed.is_empty() {
             // The version to act on is the one that closes every advisory, not
             // the first one OSV listed.
-            let target = upgrade
-                .recommended
-                .as_deref()
-                .or_else(|| upgrade.fixed.first().map(String::as_str))
-                .unwrap_or_default();
+            let target = upgrade.target().unwrap_or_default();
             let others: Vec<&str> = upgrade
                 .fixed
                 .iter()
@@ -825,41 +821,35 @@ struct TreeView<'a> {
 /// are absent, so this never reads as an "out of date" list.
 /// `: 2 high, 1 warn` after the package count, or nothing when all are clean.
 fn tree_counts(packages: &[PackageReport]) -> String {
-    let mut high = 0usize;
-    let mut warn = 0usize;
-    let mut info = 0usize;
-    for package in packages {
-        match package.verdict() {
-            Severity::High => high += 1,
-            Severity::Warn => warn += 1,
-            Severity::Info => info += 1,
-        }
-    }
-    let mut parts = Vec::new();
-    if high > 0 {
-        parts.push(format!("{high} high"));
-    }
-    if warn > 0 {
-        parts.push(format!("{warn} warn"));
-    }
-    if info > 0 {
-        parts.push(format!("{info} info"));
-    }
+    let parts = severity_parts(
+        packages
+            .iter()
+            .filter(|package| !package.findings.is_empty())
+            .map(PackageReport::verdict),
+    );
     if parts.is_empty() {
         String::new()
     } else {
-        format!(": {}", parts.join(", "))
+        format!(": {parts}")
     }
 }
 
 /// The version to move to, or the package to use instead.
 fn tree_fix(package: &PackageReport) -> String {
+    if !package.findings.is_empty()
+        && package
+            .findings
+            .iter()
+            .all(|finding| finding.allowed || finding.is_baselined())
+    {
+        return "—".to_string();
+    }
     for upgrade in &package.upgrades {
         if let Some(replacement) = &upgrade.replace_with {
             return format!("→ {replacement}");
         }
-        if let Some(target) = &upgrade.recommended {
-            return target.clone();
+        if let Some(target) = upgrade.target() {
+            return target.to_string();
         }
     }
     "—".to_string()
@@ -893,11 +883,7 @@ fn render_tree_advice(packages: &[PackageReport]) -> Option<String> {
             let subject = format!("{} {}", package.name, package.version);
             let action = if let Some(replacement) = &upgrade.replace_with {
                 format!("→ {replacement}")
-            } else if let Some(fixed) = upgrade
-                .recommended
-                .as_deref()
-                .or_else(|| upgrade.fixed.first().map(String::as_str))
-            {
+            } else if let Some(fixed) = upgrade.target() {
                 let mut line = format!("→ {fixed}");
                 if !upgrade.fixes.is_empty() {
                     let shown: Vec<&str> =
@@ -924,9 +910,7 @@ fn render_tree_advice(packages: &[PackageReport]) -> Option<String> {
                 replace_command(package.ecosystem, &package.name, replacement)
             } else {
                 upgrade
-                    .recommended
-                    .as_deref()
-                    .or_else(|| upgrade.fixed.first().map(String::as_str))
+                    .target()
                     .and_then(|target| upgrade_command(package.ecosystem, &package.name, target))
             };
             if let Some(command) = command {
@@ -959,7 +943,12 @@ fn render_tree(view: TreeView<'_>) -> String {
             .packages
             .iter()
             .filter(|package| {
-                view.list_all || package.verdict() > Severity::Info || !package.findings.is_empty()
+                view.list_all
+                    || package.verdict() > Severity::Info
+                    || package
+                        .findings
+                        .iter()
+                        .any(|finding| finding.allowed || finding.is_baselined())
             })
             .collect();
         let hidden = view.packages.len().saturating_sub(visible.len());
@@ -992,7 +981,7 @@ fn render_tree(view: TreeView<'_>) -> String {
         }
         if hidden > 0 {
             out.push_str(&format!(
-                "\n  {hidden} clean package{} hidden; --verbose lists every package\n",
+                "\n  {hidden} package{} with nothing to report hidden; --verbose lists every package\n",
                 if hidden == 1 { "" } else { "s" }
             ));
         }
@@ -1010,9 +999,10 @@ fn render_tree(view: TreeView<'_>) -> String {
         for package in view.packages.iter().filter(|package| {
             view.verbose
                 || package.verdict() > Severity::Info
-                || package.findings.iter().any(|finding| {
-                    finding.allowed || finding.detail.starts_with(crate::baseline::DETAIL_PREFIX)
-                })
+                || package
+                    .findings
+                    .iter()
+                    .any(|finding| finding.allowed || finding.is_baselined())
         }) {
             out.push('\n');
             out.push_str(&render_human_with(package, view.color, view.fail_on));
@@ -1054,20 +1044,17 @@ fn render_tree(view: TreeView<'_>) -> String {
     out
 }
 
-/// One line under the verdict: what was found, by severity.
-fn summary_counts(report: &PackageReport) -> String {
+/// `"2 high, 1 warn"` for a stream of severities; empty when there are none.
+fn severity_parts(severities: impl Iterator<Item = Severity>) -> String {
     let mut high = 0usize;
     let mut warn = 0usize;
     let mut info = 0usize;
-    for finding in &report.findings {
-        match finding.severity {
+    for severity in severities {
+        match severity {
             Severity::High => high += 1,
             Severity::Warn => warn += 1,
             Severity::Info => info += 1,
         }
-    }
-    if report.findings.is_empty() {
-        return " · no findings".to_string();
     }
     let mut parts = Vec::new();
     if high > 0 {
@@ -1079,11 +1066,19 @@ fn summary_counts(report: &PackageReport) -> String {
     if info > 0 {
         parts.push(format!("{info} info"));
     }
+    parts.join(", ")
+}
+
+/// One line under the verdict: what was found, by severity.
+fn summary_counts(report: &PackageReport) -> String {
+    if report.findings.is_empty() {
+        return " · no findings".to_string();
+    }
     format!(
         " · {} finding{}: {}",
         report.findings.len(),
         if report.findings.len() == 1 { "" } else { "s" },
-        parts.join(", ")
+        severity_parts(report.findings.iter().map(|finding| finding.severity))
     )
 }
 

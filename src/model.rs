@@ -983,6 +983,16 @@ pub struct Upgrade {
     pub recommended: Option<String>,
 }
 
+impl Upgrade {
+    /// The version to act on: the one that closes every advisory, else the
+    /// first published fix. One definition for every renderer.
+    pub fn target(&self) -> Option<&str> {
+        self.recommended
+            .as_deref()
+            .or_else(|| self.fixed.first().map(String::as_str))
+    }
+}
+
 impl PackageReport {
     pub fn verdict(&self) -> Severity {
         self.findings

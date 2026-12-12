@@ -110,11 +110,18 @@ fn parse_xml(body: &str) -> Result<Xml, String> {
         match reader.read_event_into(&mut buffer) {
             Err(error) => return Err(format!("invalid POM XML: {error}")),
             Ok(Event::Eof) => break,
-            Ok(Event::Start(start)) => stack.push(Xml {
-                name: local_name(start.name().as_ref()),
-                text: String::new(),
-                children: Vec::new(),
-            }),
+            Ok(Event::Start(start)) => {
+                // Drop recurses per level; a 600k-deep POM would overflow the
+                // stack even though parsing itself is iterative.
+                if stack.len() > 256 {
+                    return Err("POM nested too deeply".to_string());
+                }
+                stack.push(Xml {
+                    name: local_name(start.name().as_ref()),
+                    text: String::new(),
+                    children: Vec::new(),
+                });
+            }
             Ok(Event::Empty(start)) => {
                 let node = Xml {
                     name: local_name(start.name().as_ref()),
@@ -727,10 +734,15 @@ fn inherit_parent(
 ) -> Model {
     let mut properties = parent.properties;
     properties.extend(model.properties);
-    let mut managed = parent.managed;
-    managed.extend(model.managed);
+    // The child overrides the parent for the same coordinate, so its entries
+    // come first; `managed_version` takes the first match.
+    let mut managed = model.managed;
+    managed.extend(parent.managed);
+    let mut dependencies = model.dependencies;
+    dependencies.extend(parent.dependencies);
     model.properties = properties;
     model.managed = managed;
+    model.dependencies = dependencies;
     if model.group.is_none() {
         model.group = parent.group;
     }
@@ -762,8 +774,14 @@ fn read_local_pom(path: &Path) -> Result<String, String> {
 }
 
 fn managed_version<'a>(model: &'a Model, dependency: &Dependency) -> Option<&'a str> {
-    model
-        .managed
+    managed_version_in(&model.managed, dependency)
+}
+
+fn managed_version_in<'a>(
+    managed_entries: &'a [Dependency],
+    dependency: &Dependency,
+) -> Option<&'a str> {
+    managed_entries
         .iter()
         .find(|managed| {
             managed.group == dependency.group
@@ -772,7 +790,7 @@ fn managed_version<'a>(model: &'a Model, dependency: &Dependency) -> Option<&'a 
                 && managed.classifier == dependency.classifier
         })
         .or_else(|| {
-            model.managed.iter().find(|managed| {
+            managed_entries.iter().find(|managed| {
                 managed.group == dependency.group && managed.artifact == dependency.artifact
             })
         })
@@ -887,6 +905,9 @@ fn build_report(
         parent: Model,
         depth: usize,
         exclusions: Vec<(String, String)>,
+        /// The root project's dependencyManagement, which Maven applies to
+        /// transitive dependencies as well.
+        root_managed: Vec<Dependency>,
     }
     let mut queue = VecDeque::new();
     for (id, _, _, model) in &roots {
@@ -895,6 +916,7 @@ fn build_report(
             parent: model.clone(),
             depth: 0,
             exclusions: Vec::new(),
+            root_managed: model.managed.clone(),
         });
     }
 
@@ -909,11 +931,21 @@ fn build_report(
             if excluded(&item.exclusions, &dependency.group, &dependency.artifact) {
                 continue;
             }
-            let raw_version = dependency
-                .version
-                .as_deref()
-                .map(str::to_string)
-                .or_else(|| managed_version(&item.parent, dependency).map(str::to_string));
+            let raw_version = if item.depth > 0 {
+                // Root dependencyManagement wins over a transitive POM's own
+                // declared version, then that POM's own management, then the
+                // declaration.
+                managed_version_in(&item.root_managed, dependency)
+                    .map(str::to_string)
+                    .or_else(|| dependency.version.clone())
+                    .or_else(|| managed_version(&item.parent, dependency).map(str::to_string))
+            } else {
+                dependency
+                    .version
+                    .as_deref()
+                    .map(str::to_string)
+                    .or_else(|| managed_version(&item.parent, dependency).map(str::to_string))
+            };
             let name = format!("{}:{}", dependency.group, dependency.artifact);
             let Some(raw_version) = raw_version else {
                 report.unresolved.push(Unresolved {
@@ -1080,6 +1112,7 @@ fn build_report(
                     parent: model,
                     depth: item.depth + 1,
                     exclusions,
+                    root_managed: item.root_managed.clone(),
                 });
             }
         }
@@ -1216,6 +1249,13 @@ pub fn plan_pom_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deeply_nested_pom_is_rejected_before_drop_recurses() {
+        let deep = format!("{}{}", "<a>".repeat(300), "</a>".repeat(300));
+        let error = parse_xml(&deep).unwrap_err();
+        assert!(error.contains("nested too deeply"), "{error}");
+    }
 
     const POM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">

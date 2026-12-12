@@ -30,8 +30,9 @@ impl GuardReport {
             } else {
                 3
             }
-        } else if !self.errors.is_empty() {
-            // Any failed audit makes the command incomplete, not clean.
+        } else if !self.errors.is_empty() || !self.parse.notes.is_empty() {
+            // Any failed audit or unparsed install makes the command
+            // incomplete, not clean.
             3
         } else {
             self.verdict().exit_code()
@@ -235,4 +236,55 @@ fn package_json(package: &PackageReport) -> serde_json::Value {
         "advisories": advisories,
         "not_checked": package.not_checked,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Ecosystem, PackageReport, Provenance};
+
+    fn clean(name: &str) -> PackageReport {
+        PackageReport {
+            ecosystem: Ecosystem::Npm,
+            name: name.to_string(),
+            version: "1.0.0".to_string(),
+            first_published_at: None,
+            published_at: None,
+            weekly_downloads: None,
+            maintainers: Vec::new(),
+            publisher: None,
+            install_scripts: Vec::new(),
+            repository: None,
+            deprecated: None,
+            provenance: Provenance::Unavailable,
+            attestation_subject_matches: None,
+            attestation: None,
+            advisories: Vec::new(),
+            hidden_advisories: 0,
+            not_checked: Vec::new(),
+            registry_url: String::new(),
+            review_url: None,
+            upgrades: Vec::new(),
+            dependency_paths: Vec::new(),
+            findings: Vec::new(),
+            scorecard: None,
+            license: None,
+        }
+    }
+
+    #[test]
+    fn an_unparsed_install_is_not_a_clean_run_even_with_a_clean_package() {
+        let report = GuardReport {
+            command: "npm i clean-pkg && brew install eviltool".to_string(),
+            parse: ParseOutcome {
+                intents: Vec::new(),
+                notes: vec![
+                    "install-like command was not parsed: brew install eviltool".to_string(),
+                ],
+            },
+            packages: vec![clean("clean-pkg")],
+            errors: Vec::new(),
+        };
+        assert_eq!(report.exit_code(), 3);
+    }
 }
