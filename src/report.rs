@@ -820,13 +820,8 @@ struct TreeView<'a> {
 /// One actionable block for a whole tree, worst verdict first. Clean packages
 /// are absent, so this never reads as an "out of date" list.
 /// `: 2 high, 1 warn` after the package count, or nothing when all are clean.
-fn tree_counts(packages: &[PackageReport]) -> String {
-    let parts = severity_parts(
-        packages
-            .iter()
-            .filter(|package| !package.findings.is_empty())
-            .map(PackageReport::verdict),
-    );
+fn tree_counts(packages: &[&PackageReport]) -> String {
+    let parts = severity_parts(packages.iter().map(|package| package.verdict()));
     if parts.is_empty() {
         String::new()
     } else {
@@ -927,18 +922,8 @@ fn render_tree(view: TreeView<'_>) -> String {
     if view.packages.is_empty() {
         out.push_str(&format!("  {}\n", view.empty));
     } else {
-        out.push_str(&format!(
-            "  {} {}{}\n\n",
-            view.packages.len(),
-            if view.packages.len() == 1 {
-                view.noun
-            } else {
-                view.plural
-            },
-            tree_counts(view.packages)
-        ));
-
-        // A clean package needs no row. `--verbose` lists every package.
+        // A package with no actionable finding needs no row. `--verbose`
+        // lists every package, including informational-only ones.
         let visible: Vec<&PackageReport> = view
             .packages
             .iter()
@@ -951,6 +936,16 @@ fn render_tree(view: TreeView<'_>) -> String {
                         .any(|finding| finding.allowed || finding.is_baselined())
             })
             .collect();
+        out.push_str(&format!(
+            "  {} {}{}\n\n",
+            view.packages.len(),
+            if view.packages.len() == 1 {
+                view.noun
+            } else {
+                view.plural
+            },
+            tree_counts(&visible)
+        ));
         let hidden = view.packages.len().saturating_sub(visible.len());
         let name_width = visible
             .iter()
@@ -981,7 +976,7 @@ fn render_tree(view: TreeView<'_>) -> String {
         }
         if hidden > 0 {
             out.push_str(&format!(
-                "\n  {hidden} package{} with nothing to report hidden; --verbose lists every package\n",
+                "\n  {hidden} package{} with no actionable findings hidden; --verbose lists every package\n",
                 if hidden == 1 { "" } else { "s" }
             ));
         }
