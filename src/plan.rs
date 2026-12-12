@@ -329,14 +329,6 @@ pub fn plan(client: &RegistryClient, input: &str) -> Result<PlanReport, String> 
     resolve(client, &spec, &range)
 }
 
-pub fn adjacency(report: &PlanReport) -> BTreeMap<&str, Vec<&PlannedEdge>> {
-    let mut children: BTreeMap<&str, Vec<&PlannedEdge>> = BTreeMap::new();
-    for edge in &report.edges {
-        children.entry(edge.from.as_str()).or_default().push(edge);
-    }
-    children
-}
-
 pub fn render_json(report: &PlanReport) -> Result<String, serde_json::Error> {
     #[derive(Serialize)]
     struct Json<'a> {

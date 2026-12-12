@@ -3,6 +3,8 @@
 
 use std::io::{self, IsTerminal as _};
 
+use anyhow::Context as _;
+
 use crate::commands::output::{emit, now_seconds, use_color};
 use dep_vet::auditor::{Auditor, Pre};
 use dep_vet::cli::Cli;
@@ -148,7 +150,9 @@ pub fn run_audit(
     if let Some(record) = write_baseline {
         let snapshot = dep_vet::baseline::Baseline::from_reports(&reports, now);
         let target = dep_vet::baseline::resolve(path, record);
-        std::fs::write(&target, format!("{}\n", snapshot.to_json()))?;
+        crate::commands::output::ensure_distinct(path, &target)?;
+        std::fs::write(&target, format!("{}\n", snapshot.to_json()))
+            .with_context(|| format!("writing {}", target.display()))?;
         baseline_notes.push(format!(
             "baseline written to {} ({} finding(s))",
             target.display(),
@@ -185,8 +189,10 @@ pub fn run_audit(
         OutputFormat::Json => render_audit_json_with(&report, fail_on)?,
         OutputFormat::Sarif => dep_vet::sarif::render_with(&report, fail_on)?,
     };
-    if let Some(path) = destination {
-        std::fs::write(path, format!("{output}\n"))?;
+    if let Some(destination) = destination {
+        crate::commands::output::ensure_distinct(path, destination)?;
+        std::fs::write(destination, format!("{output}\n"))
+            .with_context(|| format!("writing {}", destination.display()))?;
         return Ok(report.exit_code_with(fail_on));
     }
     emit(&output, report.exit_code_with(fail_on))

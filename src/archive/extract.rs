@@ -133,7 +133,7 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
                 if out.entries >= limits.max_entries {
                     break;
                 }
-                let mut entry = entry.map_err(|error| read_error(error, limits))?;
+                let entry = entry.map_err(|error| read_error(error, limits))?;
                 let path = entry
                     .path()
                     .map_err(|error| ArchiveError::Read(error.to_string()))?

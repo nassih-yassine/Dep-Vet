@@ -284,10 +284,11 @@ pub fn command_for(
             "--upgrade-package".to_string(),
             format!("{package}=={version}"),
         ],
+        // Go module versions carry a `v` prefix; the advisory data does not.
         Format::Go => vec![
             "go".to_string(),
             "get".to_string(),
-            format!("{package}@{version}"),
+            format!("{package}@v{version}"),
         ],
         Format::Composer => vec![
             "composer".to_string(),
@@ -396,7 +397,7 @@ fn format_name(format: Format) -> &'static str {
         Format::MavenTree => "maven",
         Format::Pipfile => "pipfile",
         Format::PackagesConfig => "packages.config",
-        Format::PubspecLock => "pubspec.lock",
+        Format::PubspecLock => "pub",
     }
 }
 
@@ -589,7 +590,7 @@ mod tests {
                 Format::Uv,
                 argv(&["uv", "lock", "--upgrade-package", "pkg==1.2.3"]),
             ),
-            (Format::Go, argv(&["go", "get", "pkg@1.2.3"])),
+            (Format::Go, argv(&["go", "get", "pkg@v1.2.3"])),
         ];
         for (format, expected) in cases {
             assert_eq!(

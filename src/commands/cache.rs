@@ -120,7 +120,9 @@ pub fn verify(path: &Path) -> Result<(String, bool)> {
 }
 
 fn open_if_present(path: &Path) -> Result<Option<Cache>> {
-    if !path.is_file() {
+    // A zero-byte file is what a failed write leaves behind; opening it would
+    // create a schema and call it healthy.
+    if !path.is_file() || std::fs::metadata(path).is_ok_and(|meta| meta.len() == 0) {
         return Ok(None);
     }
     Cache::open(path, cache::DEFAULT_TTL_SECONDS)

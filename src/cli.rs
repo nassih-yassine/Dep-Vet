@@ -387,7 +387,7 @@ pub enum Command {
 
     /// Inspect a release archive without installing it
     Inspect {
-        /// Ecosystem: npm, pypi, crates, go, jsr, gem, nuget, maven, composer
+        /// Ecosystem: npm, pypi, crates, go, jsr, gem, nuget, maven, composer, pub
         ecosystem: String,
 
         /// Package with optional exact version: lodash@4.17.20
@@ -427,7 +427,7 @@ pub enum Command {
 
     /// Compare two releases of the same package by archive contents
     Diff {
-        /// Ecosystem: npm, pypi, crates, go, jsr, gem, nuget, maven, composer
+        /// Ecosystem: npm, pypi, crates, go, jsr, gem, nuget, maven, composer, pub
         ecosystem: String,
 
         /// Older release, with an exact version

@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **A report can no longer overwrite its own lockfile.** `audit -o`,
+  `--write-baseline`, and `sbom -o` refuse a destination equal to the input.
+- **Garbage lockfiles are not clean.** `yarn.lock`, `pnpm-lock.yaml`,
+  `Gemfile.lock`, `go.mod`, `gradle.lockfile`, `composer.lock`, and
+  `packages.lock.json` must contain a format marker; an empty file with the
+  wrong content errors instead of reporting "no packages, INFO".
+- **`fix` reports packages it could not check and exits 3**, and prints
+  `go get pkg@vX.Y.Z` (Go rejects the version without the `v`).
+- **An allowed typosquat no longer hides an advisory upgrade.** The replacement
+  is dropped, the version fix stays.
+- **Maven:** parent `<dependencies>` are inherited, a child's
+  `dependencyManagement` wins, and the root's management applies to transitive
+  dependencies. A deeply nested POM errors instead of overflowing the stack.
+- **`inspect` uses the private-registry route** for a routed package instead
+  of querying the public registry for the same name.
+- **`guard` exits 3 when an install-like command was not parsed**, even beside
+  a clean package; `npx --package=pkg` and `-ppkg` are audited.
+- **pip continuations are flushed**, Poetry matches the PyPI host exactly, and
+  Cargo requires a strict crates.io source URL.
+- **baseline entries written before 1.5** treat a missing severity as INFO, so
+  an escalation resurfaces.
+- **Version ordering:** PEP 440 epochs are respected and numeric prereleases
+  compare numerically (`rc10 > rc3`).
+- **Security:** credential errors redact the token, hook installs print only
+  changed lines, settings writes are owner-only and refuse a symlinked
+  directory, and the gem reader honours the entry cap.
+- **`cache verify` no longer calls a zero-byte database healthy**, and errors
+  show their context chain (`{error:#}`) instead of just the outer message.
+
 - **A clean audit no longer prints one row per package.** The table lists
   packages with findings; the counts line still totals everything, and
   `--verbose` restores the full list. `lock` always lists its new packages,

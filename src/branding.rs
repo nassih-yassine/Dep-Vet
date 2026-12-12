@@ -1,4 +1,4 @@
-//! The wordmark, shared by `--help` and the interactive report.
+//! The wordmark, printed by a bare invocation and kept out of reports.
 
 use owo_colors::OwoColorize;
 
@@ -6,9 +6,7 @@ use owo_colors::OwoColorize;
 /// interactive reports read this included text.
 pub const LOGO_BLOCKS: &str = include_str!("../assets/banner.txt");
 
-/// Header printed above `--help`. Same source as the banner.
-pub const HELP_HEADER: &str = LOGO_BLOCKS;
-
+/// The wordmark, coloured when the terminal accepts it.
 pub fn banner(color: bool) -> String {
     if color {
         format!("{}", LOGO_BLOCKS.cyan())
@@ -30,8 +28,7 @@ mod tests {
 
     #[test]
     fn help_uses_the_same_text_as_the_banner() {
-        assert_eq!(HELP_HEADER, LOGO_BLOCKS);
-        assert!(!HELP_HEADER.trim().is_empty(), "assets/banner.txt is empty");
+        assert!(!LOGO_BLOCKS.trim().is_empty(), "assets/banner.txt is empty");
     }
 
     #[test]

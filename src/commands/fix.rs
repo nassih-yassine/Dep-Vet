@@ -119,6 +119,10 @@ pub fn run_fix(
     let Options { apply, major, json } = options;
     let format = lockfile::detect(path)?;
     let (reports, errors) = gather(auditor, allowlist, path, jobs)?;
+    let incomplete = !errors.is_empty();
+    for error in &errors {
+        eprintln!("dep-vet: {}: {}", error.package, error.message);
+    }
     let directory = path.parent().filter(|p| !p.as_os_str().is_empty());
     let yarn = dep_vet::fix::YarnFlavor::detect(directory.unwrap_or(Path::new(".")));
     let planned = plan(format, &reports, major, yarn);
@@ -141,8 +145,13 @@ pub fn run_fix(
     }
 
     if !apply {
-        // Findings exist and fixes are printed, but nothing changed.
-        return Ok(1);
+        // Findings exist and fixes are printed, but nothing changed. A failed
+        // package check is still not a verdict.
+        return Ok(if incomplete {
+            dep_vet::model::TOOL_ERROR_EXIT_CODE
+        } else {
+            1
+        });
     }
 
     let mut runner = ProcessRunner::new(directory.unwrap_or(Path::new(".")));
@@ -156,10 +165,12 @@ pub fn run_fix(
         errors: after_errors,
         notes: Vec::new(),
     };
-    Ok(applied_exit_code(
-        &failures,
-        report.exit_code_with(cli.fail_threshold()),
-    ))
+    let code = applied_exit_code(&failures, report.exit_code_with(cli.fail_threshold()));
+    Ok(if incomplete && failures.is_empty() {
+        dep_vet::model::TOOL_ERROR_EXIT_CODE
+    } else {
+        code
+    })
 }
 
 /// A failed update command is a tool failure, not a verdict about the tree.

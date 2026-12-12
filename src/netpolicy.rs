@@ -204,10 +204,6 @@ pub fn validate_with(
 
 /// Composer archives may live on code hosts, but only when the package's own
 /// metadata declared that exact host. GitHub additionally needs owner/repo.
-pub fn validate_composer_url(raw: &str, origin: &ComposerOrigin) -> Result<Url, PolicyError> {
-    validate_composer_with(raw, origin, &Overrides::from_env())
-}
-
 pub fn validate_composer_with(
     raw: &str,
     origin: &ComposerOrigin,

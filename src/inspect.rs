@@ -11,7 +11,7 @@ use crate::model::{Ecosystem, PackageSpec};
 pub enum InspectError {
     #[error("archive is not available for {0}: {1}")]
     Unavailable(Ecosystem, String),
-    #[error("archive download failed: {0}")]
+    #[error("registry request failed: {0}")]
     Http(String),
     #[error("archive could not be inspected: {0}")]
     Archive(String),

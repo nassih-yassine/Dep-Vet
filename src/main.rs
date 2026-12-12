@@ -35,7 +35,7 @@ fn main() -> ExitCode {
         return ExitCode::from(TOOL_ERROR);
     }
     if let Err(error) = dep_vet::netpolicy::check_overrides_env() {
-        eprintln!("dep-vet: {error}");
+        eprintln!("dep-vet: {error:#}");
         eprintln!("dep-vet could not start the check; this is not a verdict (exit {TOOL_ERROR}).");
         return ExitCode::from(TOOL_ERROR);
     }
@@ -46,7 +46,7 @@ fn main() -> ExitCode {
             ExitCode::from(code)
         }
         Err(error) => {
-            eprintln!("dep-vet: {error}");
+            eprintln!("dep-vet: {error:#}");
             eprintln!(
                 "dep-vet could not finish the check; this is not a verdict (exit {TOOL_ERROR})."
             );
@@ -608,7 +608,10 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 }
             };
             if let Some(destination) = output {
-                std::fs::write(destination, format!("{text}\n"))?;
+                commands::output::ensure_distinct(&path, destination)?;
+                std::fs::write(destination, format!("{text}\n")).map_err(|error| {
+                    anyhow::anyhow!("writing {}: {error}", destination.display())
+                })?;
                 Ok(0)
             } else {
                 emit(&text, 0)
@@ -641,7 +644,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                         cli,
                         jobs,
                     ) {
-                        eprintln!("dep-vet: {error}");
+                        eprintln!("dep-vet: {error:#}");
                     }
                 },
                 || {
@@ -661,7 +664,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                         cli,
                         jobs,
                     ) {
-                        eprintln!("dep-vet: {error}");
+                        eprintln!("dep-vet: {error:#}");
                     }
                 },
             )?;

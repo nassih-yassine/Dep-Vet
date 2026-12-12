@@ -519,10 +519,6 @@ fn downloads_path(names: &[String]) -> String {
     format!("last-week/{joined}")
 }
 
-pub fn package_page_url(name: &str, version: &str) -> String {
-    format!("https://www.npmjs.com/package/{name}/v/{version}")
-}
-
 #[derive(Debug, Deserialize)]
 struct Packument {
     #[serde(default)]

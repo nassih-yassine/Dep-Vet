@@ -456,10 +456,6 @@ impl HttpClient {
         }
     }
 
-    pub fn post_json(&self, url: &str, body: &serde_json::Value) -> Result<String, HttpError> {
-        self.post_json_with_source(url, body).map(|(body, _)| body)
-    }
-
     /// Advisories need the source to disclose stale data.
     pub fn post_json_with_source(
         &self,

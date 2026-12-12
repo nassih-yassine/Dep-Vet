@@ -2,7 +2,6 @@
 //! colour and the current Unix time.
 
 use std::io::{self, IsTerminal as _, Write};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use dep_vet::cli::Cli;
 use dep_vet::model::PackageReport;
@@ -22,6 +21,19 @@ pub fn emit_package(cli: &Cli, json: bool, report: &PackageReport) -> anyhow::Re
         report_text
     };
     emit(&output, report.exit_code_with(fail_on))
+}
+
+/// Refuse to write a report over the lockfile it was built from.
+pub fn ensure_distinct(input: &std::path::Path, output: &std::path::Path) -> anyhow::Result<()> {
+    let input = std::path::absolute(input).unwrap_or_else(|_| input.to_path_buf());
+    let output = std::path::absolute(output).unwrap_or_else(|_| output.to_path_buf());
+    if input == output {
+        anyhow::bail!(
+            "refusing to overwrite the input lockfile {}; choose another output path",
+            output.display()
+        );
+    }
+    Ok(())
 }
 
 pub fn emit(output: &str, code: u8) -> anyhow::Result<u8> {
@@ -53,9 +65,24 @@ pub fn use_color(cli: &Cli) -> bool {
     io::stdout().is_terminal()
 }
 
-pub fn now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0)
+pub use dep_vet::cache::now_seconds;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn refuses_to_overwrite_the_input_with_the_report() {
+        let error = ensure_distinct(
+            Path::new("package-lock.json"),
+            Path::new("./package-lock.json"),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("refusing to overwrite"),
+            "{error}"
+        );
+        assert!(ensure_distinct(Path::new("in.json"), Path::new("out.json")).is_ok());
+    }
 }
