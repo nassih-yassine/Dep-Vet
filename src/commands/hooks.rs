@@ -146,7 +146,7 @@ pub fn install(
         Err(error) => return Err(error.into()),
     };
     let executable = std::env::current_exe()?;
-    let command = dep_vet::hook::settings::command_line(&executable, strict);
+    let command = dep_vet::hook::settings::command_line(&executable, strict)?;
     let after = dep_vet::hook::settings::merge(
         &path.display().to_string(),
         &before,
@@ -179,7 +179,7 @@ pub fn uninstall(target: &str, project: bool, user: bool, write: bool) -> anyhow
     };
     let executable = std::env::current_exe()?;
     for strict in [false, true] {
-        let command = dep_vet::hook::settings::command_line(&executable, strict);
+        let command = dep_vet::hook::settings::command_line(&executable, strict)?;
         let after =
             dep_vet::hook::settings::remove(&path.display().to_string(), &before, &command)?;
         if after != before {

@@ -33,17 +33,6 @@ pub struct LockContents {
     pub notes: Vec<String>,
 }
 
-impl LockContents {
-    fn packages_only(packages: Vec<LockedPackage>) -> Self {
-        Self {
-            packages,
-            jsr: Vec::new(),
-            skipped: Vec::new(),
-            notes: Vec::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Npm,
@@ -252,33 +241,44 @@ pub fn parse_npm(body: &str) -> Result<LockContents, LockError> {
         ));
     }
 
-    let mut packages: Vec<LockedPackage> = lockfile
-        .packages
-        .into_iter()
-        .filter(|(path, _)| path.contains("node_modules/"))
-        .filter(|(_, entry)| !entry.link)
-        .filter_map(|(path, entry)| {
-            let version = entry.version?;
-            // Aliases (`"x": "npm:real-pkg@1"`) key the path by the alias but
-            // record the real package in `name`; auditing the alias would 404.
-            let name = entry
-                .name
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| {
-                    path.rsplit("node_modules/")
-                        .next()
-                        .unwrap_or_default()
-                        .to_string()
-                });
-            if name.is_empty() {
-                return None;
-            }
-            Some(LockedPackage { name, version })
-        })
-        .collect();
+    let mut packages: Vec<LockedPackage> = Vec::new();
+    let mut notes = Vec::new();
+    for (path, entry) in lockfile.packages {
+        if !path.contains("node_modules/") || entry.link {
+            continue;
+        }
+        let Some(version) = entry.version else {
+            continue;
+        };
+        // A git, file, link, or workspace dependency is not on the registry;
+        // auditing its name there would inspect a different package.
+        let resolved = entry.resolved.as_deref().unwrap_or_default();
+        if ["git+", "file:", "link:", "workspace:"]
+            .iter()
+            .any(|prefix| resolved.starts_with(prefix))
+        {
+            notes.push(format!("non-registry dependency not audited: {path}"));
+            continue;
+        }
+        // Aliases (`"x": "npm:real-pkg@1"`) key the path by the alias but
+        // record the real package in `name`; auditing the alias would 404.
+        let name = entry
+            .name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| {
+                path.rsplit("node_modules/")
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            });
+        if name.is_empty() {
+            continue;
+        }
+        packages.push(LockedPackage { name, version });
+    }
     packages.sort();
     packages.dedup();
-    Ok(LockContents::packages_only(packages))
+    Ok(finish_with_notes(packages, Vec::new(), notes))
 }
 
 /// Packages present now that the base revision did not have. A version bump
@@ -480,6 +480,8 @@ struct Entry {
     version: Option<String>,
     #[serde(default)]
     link: bool,
+    #[serde(default)]
+    resolved: Option<String>,
 }
 
 fn parse_bun(body: &str) -> Result<LockContents, LockError> {
@@ -493,6 +495,7 @@ fn parse_bun(body: &str) -> Result<LockContents, LockError> {
 
     let mut collected = Vec::new();
     let mut skipped = Vec::new();
+    let mut notes = Vec::new();
     for value in packages.values() {
         let Some(field) = value
             .as_array()
@@ -505,6 +508,21 @@ fn parse_bun(body: &str) -> Result<LockContents, LockError> {
             ));
             continue;
         };
+        if [
+            "git+",
+            "git:",
+            "github:",
+            "file:",
+            "folder:",
+            "link:",
+            "workspace:",
+        ]
+        .iter()
+        .any(|marker| field.contains(marker))
+        {
+            notes.push(format!("non-registry dependency not audited: {field}"));
+            continue;
+        }
         match field.rsplit_once('@') {
             Some((name, version)) if !name.is_empty() && !version.is_empty() => {
                 collected.push(LockedPackage {
@@ -519,7 +537,7 @@ fn parse_bun(body: &str) -> Result<LockContents, LockError> {
         }
     }
 
-    Ok(finish(collected, skipped))
+    Ok(finish_with_notes(collected, skipped, notes))
 }
 
 /// bun.lock is JSON with comments and trailing commas.
@@ -706,6 +724,7 @@ fn parse_yarn(body: &str) -> LockContents {
     let lines: Vec<&str> = body.lines().collect();
     let mut packages = Vec::new();
     let mut skipped = Vec::new();
+    let mut notes = Vec::new();
     let mut index = 0;
 
     while index < lines.len() {
@@ -745,6 +764,22 @@ fn parse_yarn(body: &str) -> LockContents {
             skipped.push((selector, "yarn entry without a version".to_string()));
             continue;
         };
+        if [
+            "git+",
+            "git:",
+            "@file:",
+            "@link:",
+            "@workspace:",
+            "@github:",
+            "@https:",
+            "@http:",
+        ]
+        .iter()
+        .any(|marker| selector.contains(marker))
+        {
+            notes.push(format!("non-registry dependency not audited: {selector}"));
+            continue;
+        }
         // Yarn Berry workspace packages are links to local sources.
         if version.starts_with("0.0.0-use.local") {
             continue;
@@ -762,7 +797,7 @@ fn parse_yarn(body: &str) -> LockContents {
         }
     }
 
-    finish(packages, skipped)
+    finish_with_notes(packages, skipped, notes)
 }
 
 /// Bundler writes `GEM` specs as `    name (version)` with nested dependencies
@@ -1533,6 +1568,16 @@ fn pub_unquote(value: &str) -> Result<String, LockError> {
 
 fn pub_malformed(message: &str) -> LockError {
     LockError::Malformed(format!("pubspec.lock: {message}"))
+}
+
+fn finish_with_notes(
+    packages: Vec<LockedPackage>,
+    skipped: Vec<(String, String)>,
+    notes: Vec<String>,
+) -> LockContents {
+    let mut contents = finish(packages, skipped);
+    contents.notes = notes;
+    contents
 }
 
 fn finish(mut packages: Vec<LockedPackage>, skipped: Vec<(String, String)>) -> LockContents {
@@ -2499,6 +2544,43 @@ replace example.com/old => example.com/new v1.0.0
     fn diff_is_empty_when_nothing_changed() {
         let packages = vec![package("a", "1.0.0")];
         assert!(added(&packages, &packages).is_empty());
+    }
+
+    #[test]
+    fn non_registry_dependencies_are_noted_not_audited() {
+        let yarn =
+            "\"my-lib@git+ssh://git@github.com/me/my-lib.git#v1.0.0\":\n  version \"1.0.0\"\n";
+        let contents = parse(Format::Yarn, yarn).unwrap();
+        assert!(contents.packages.is_empty(), "{:?}", contents.packages);
+        assert!(
+            contents
+                .notes
+                .iter()
+                .any(|note| note.contains("non-registry")),
+            "{:?}",
+            contents.notes
+        );
+
+        let npm = r#"{"lockfileVersion":3,"packages":{"":{"name":"p"},"node_modules/local":{"version":"0.0.1","resolved":"file:../local"}}}"#;
+        let contents = parse(Format::Npm, npm).unwrap();
+        assert!(contents.packages.is_empty(), "{:?}", contents.packages);
+        assert!(
+            contents
+                .notes
+                .iter()
+                .any(|note| note.contains("non-registry"))
+        );
+
+        let bun =
+            r#"{"lockfileVersion":1,"packages":{"my-lib":["github:me/my-lib#v1.0.0",{},"sha"]}}"#;
+        let contents = parse(Format::Bun, bun).unwrap();
+        assert!(contents.packages.is_empty(), "{:?}", contents.packages);
+        assert!(
+            contents
+                .notes
+                .iter()
+                .any(|note| note.contains("non-registry"))
+        );
     }
 
     #[test]

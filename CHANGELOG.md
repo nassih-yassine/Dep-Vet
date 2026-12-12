@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Non-registry dependencies are noted, not audited as registry packages.**
+  `git+`, `file:`, `link:`, `workspace:`, `github:`, and local paths in npm,
+  yarn, and bun locks are reported as not audited, so no fake purl reaches the
+  SBOM and no public package is audited under their name.
+- **Windows hook paths that cannot be quoted safely are refused** (`%`, `!`,
+  `^`, `"`, trailing `\`) instead of written broken.
+- **`mcp-config` dedupes scans by real path**, so running it under `$HOME` no
+  longer reports the same file twice.
+
 - **`diff` compares files inside the archive root**, not full paths. A routine
   PyPI/crates/Go bump no longer reports every file as both added and removed.
 - **`-o` and `--write-baseline` refuse a symlink that points at the lockfile.**

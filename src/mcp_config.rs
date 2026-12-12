@@ -98,7 +98,10 @@ pub fn scan_with(options: ScanOptions) -> Result<McpConfigReport, McpConfigError
         );
     }
     files.sort();
-    files.dedup();
+    // The same file can arrive as a relative and an absolute path; dedupe by
+    // the real path, keep the first spelling for display.
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|path| seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())));
 
     let mut report = McpConfigReport {
         files: Vec::new(),

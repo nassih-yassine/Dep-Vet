@@ -17,6 +17,8 @@ pub enum SettingsError {
     Shape { path: String },
     #[error("could not write {path}: {error}")]
     Write { path: String, error: String },
+    #[error("the dep-vet path cannot be quoted safely for this shell: {path}")]
+    Unquotable { path: String },
 }
 
 fn parse(existing: &str, path: &str) -> Result<Value, SettingsError> {
@@ -234,37 +236,48 @@ fn write_private(path: &Path, contents: &str) -> Result<(), SettingsError> {
 }
 
 #[cfg(not(windows))]
-fn quote_path(path: &str) -> String {
+fn quote_path(path: &str) -> Result<String, SettingsError> {
     if path
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || "/._-".contains(character))
     {
-        return path.to_string();
+        return Ok(path.to_string());
     }
     // POSIX single quotes are literal; a quote inside is closed, escaped, and
     // reopened.
-    format!("'{}'", path.replace('\'', "'\\''"))
+    Ok(format!("'{}'", path.replace('\'', "'\\''")))
 }
 
 #[cfg(windows)]
-fn quote_path(path: &str) -> String {
+fn quote_path(path: &str) -> Result<String, SettingsError> {
+    // cmd.exe expands %VAR% even inside quotes and has no backslash escape for
+    // a quote, so a path containing these cannot be made safe by quoting.
+    if path
+        .chars()
+        .any(|character| matches!(character, '%' | '!' | '^' | '"'))
+        || path.ends_with('\\')
+    {
+        return Err(SettingsError::Unquotable {
+            path: path.to_string(),
+        });
+    }
     if path
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || "\\./:_-".contains(character))
     {
-        return path.to_string();
+        return Ok(path.to_string());
     }
-    format!("\"{}\"", path.replace('"', "\\\""))
+    Ok(format!("\"{path}\""))
 }
 
 /// The settings `command` is a shell string; quote the binary path.
-pub fn command_line(executable: &Path, strict: bool) -> String {
-    let quoted = quote_path(&executable.display().to_string());
-    if strict {
+pub fn command_line(executable: &Path, strict: bool) -> Result<String, SettingsError> {
+    let quoted = quote_path(&executable.display().to_string())?;
+    Ok(if strict {
         format!("{quoted} {MACRO} --strict")
     } else {
         format!("{quoted} {MACRO}")
-    }
+    })
 }
 
 /// Only lines that changed. Printing every line of the file would copy any
@@ -346,7 +359,7 @@ mod tests {
 
     #[test]
     fn a_path_with_spaces_is_quoted() {
-        let line = command_line(Path::new("/Users/me/My Tools/dep-vet"), false);
+        let line = command_line(Path::new("/Users/me/My Tools/dep-vet"), false).unwrap();
         #[cfg(not(windows))]
         assert!(line.starts_with('\''), "{line}");
         #[cfg(windows)]
@@ -358,7 +371,7 @@ mod tests {
     fn shell_metacharacters_in_the_path_are_quoted() {
         #[cfg(unix)]
         {
-            let line = command_line(Path::new("/tmp/a;b $(x) 'q'/dep-vet"), false);
+            let line = command_line(Path::new("/tmp/a;b $(x) 'q'/dep-vet"), false).unwrap();
             assert!(
                 line.contains("'/tmp/a;b $(x) '\\''q'\\''/dep-vet'"),
                 "{line}"
@@ -366,7 +379,7 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            let line = command_line(Path::new(r"C:\Tools\dep-vet.exe"), false);
+            let line = command_line(Path::new(r"C:\Tools\dep-vet.exe"), false).unwrap();
             assert!(line.ends_with("hook claude"), "{line}");
         }
     }
