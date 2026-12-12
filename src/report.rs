@@ -75,27 +75,26 @@ pub fn render_human(report: &PackageReport, color: bool) -> String {
 /// still shows the worst finding; only the quoted exit code moves.
 pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity) -> String {
     let mut out = String::new();
-    out.push_str(&format!(
-        "{}/{}{}\n\n",
-        report.ecosystem,
+    let title = format!(
+        "{}@{}",
         report.name,
         if report.version.is_empty() {
-            String::new()
+            "unknown".to_string()
         } else {
-            format!("@{}", report.version)
+            report.version.clone()
         }
-    ));
+    );
+    out.push_str(&format!("{} · {}\n", title, report.ecosystem));
 
     let verdict = report.verdict();
-    push_field(
-        &mut out,
-        "verdict",
-        &format!(
-            "{} (exit {})",
-            paint(verdict.label(), verdict_color(verdict), color),
-            report.exit_code_with(fail_on)
-        ),
-    );
+    out.push_str(&format!(
+        "{} (exit {}){}\n",
+        paint(verdict.label(), verdict_color(verdict), color),
+        report.exit_code_with(fail_on),
+        summary_counts(report)
+    ));
+    out.push_str(&rule());
+    out.push('\n');
     if let Some(date) = report.first_published_date() {
         push_field(&mut out, "first seen", &date);
     }
@@ -248,7 +247,12 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
             .iter()
             .any(|finding| !finding.allowed && !finding.is_baselined());
     if !report.upgrades.is_empty() && actionable {
-        out.push_str(&render_advice(&report.upgrades, &report.version));
+        out.push_str(&render_advice(
+            &report.upgrades,
+            &report.version,
+            report.ecosystem,
+            &report.name,
+        ));
     }
 
     out.push_str(&format!(
@@ -263,13 +267,64 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
 
 /// The `fixes` block of a single-package report. A replacement hides version
 /// advice: a newer copy of a lookalike is not the fix.
-fn render_advice(upgrades: &[Upgrade], version: &str) -> String {
-    let mut out = String::from("  fixes\n");
+/// The command a user can paste to move one package to `target`.
+fn upgrade_command(ecosystem: crate::model::Ecosystem, name: &str, target: &str) -> Option<String> {
+    use crate::model::Ecosystem;
+    Some(match ecosystem {
+        Ecosystem::Npm => format!("npm install {name}@{target}"),
+        Ecosystem::Pypi => format!("pip install {name}=={target}"),
+        Ecosystem::CratesIo => format!("cargo update -p {name} --precise {target}"),
+        Ecosystem::Go => format!("go get {name}@{target}"),
+        Ecosystem::Jsr => format!("npx jsr add {name}@{target}"),
+        Ecosystem::RubyGems => format!("bundle update {name}"),
+        Ecosystem::NuGet => format!("dotnet add package {name} --version {target}"),
+        Ecosystem::Maven => return None,
+        Ecosystem::Composer => format!("composer require {name}:{target}"),
+        Ecosystem::Pub => format!("dart pub add {name}:{target}"),
+    })
+}
+
+fn replace_command(
+    ecosystem: crate::model::Ecosystem,
+    name: &str,
+    replacement: &str,
+) -> Option<String> {
+    use crate::model::Ecosystem;
+    Some(match ecosystem {
+        Ecosystem::Npm => format!("npm uninstall {name} && npm install {replacement}"),
+        Ecosystem::Pypi => format!("pip uninstall -y {name} && pip install {replacement}"),
+        Ecosystem::CratesIo => {
+            format!("cargo remove {name} && cargo add {replacement}")
+        }
+        Ecosystem::Go => format!("go get {replacement} && go mod tidy"),
+        Ecosystem::Jsr => format!("npx jsr remove {name} && npx jsr add {replacement}"),
+        Ecosystem::RubyGems => format!("bundle remove {name} && bundle add {replacement}"),
+        Ecosystem::NuGet => {
+            format!("dotnet remove package {name} && dotnet add package {replacement}")
+        }
+        Ecosystem::Maven => return None,
+        Ecosystem::Composer => {
+            format!("composer remove {name} && composer require {replacement}")
+        }
+        Ecosystem::Pub => format!("dart pub remove {name} && dart pub add {replacement}"),
+    })
+}
+
+fn render_advice(
+    upgrades: &[Upgrade],
+    version: &str,
+    ecosystem: crate::model::Ecosystem,
+    name: &str,
+) -> String {
+    let mut out = String::from("  what to do\n");
     let current = leading_number(version);
 
     for upgrade in upgrades {
         if let Some(replacement) = &upgrade.replace_with {
             out.push_str(&format!("    use {replacement} instead\n"));
+            if let Some(command) = replace_command(ecosystem, name, replacement) {
+                out.push_str(&format!("      {command}\n"));
+            }
             continue;
         }
 
@@ -312,6 +367,9 @@ fn render_advice(upgrades: &[Upgrade], version: &str) -> String {
                 line.push_str("   (major jump, may break)");
             }
             out.push_str(&format!("    {line}\n"));
+            if let Some(command) = upgrade_command(ecosystem, name, target) {
+                out.push_str(&format!("      {command}\n"));
+            }
         } else if !upgrade.fix_unknown {
             out.push_str("    no fixed version published\n");
         }
@@ -665,6 +723,7 @@ pub fn render_lock_human(report: &LockReport, color: bool) -> String {
 /// `render_lock_human` under an explicit `--fail-on` threshold.
 pub fn render_lock_human_with(report: &LockReport, color: bool, fail_on: Severity) -> String {
     render_tree(TreeView {
+        verbose: false,
         header: format!("{} vs {}", report.lockfile, report.base),
         empty: "no new packages".to_string(),
         noun: "new package",
@@ -712,7 +771,18 @@ pub fn render_audit_human(report: &AuditReport, color: bool) -> String {
 
 /// `render_audit_human` under an explicit `--fail-on` threshold.
 pub fn render_audit_human_with(report: &AuditReport, color: bool, fail_on: Severity) -> String {
+    render_audit_human_full(report, color, fail_on, false)
+}
+
+/// `render_audit_human_with` with every package's detail block shown.
+pub fn render_audit_human_full(
+    report: &AuditReport,
+    color: bool,
+    fail_on: Severity,
+    verbose: bool,
+) -> String {
     render_tree(TreeView {
+        verbose,
         header: format!("{} (every installed package)", report.lockfile),
         empty: if report.errors.is_empty() {
             "lockfile has no packages".to_string()
@@ -732,6 +802,7 @@ pub fn render_audit_human_with(report: &AuditReport, color: bool, fail_on: Sever
 }
 
 struct TreeView<'a> {
+    verbose: bool,
     header: String,
     empty: String,
     noun: &'static str,
@@ -747,6 +818,48 @@ struct TreeView<'a> {
 
 /// One actionable block for a whole tree, worst verdict first. Clean packages
 /// are absent, so this never reads as an "out of date" list.
+/// `: 2 high, 1 warn` after the package count, or nothing when all are clean.
+fn tree_counts(packages: &[PackageReport]) -> String {
+    let mut high = 0usize;
+    let mut warn = 0usize;
+    let mut info = 0usize;
+    for package in packages {
+        match package.verdict() {
+            Severity::High => high += 1,
+            Severity::Warn => warn += 1,
+            Severity::Info => info += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if high > 0 {
+        parts.push(format!("{high} high"));
+    }
+    if warn > 0 {
+        parts.push(format!("{warn} warn"));
+    }
+    if info > 0 {
+        parts.push(format!("{info} info"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", parts.join(", "))
+    }
+}
+
+/// The version to move to, or the package to use instead.
+fn tree_fix(package: &PackageReport) -> String {
+    for upgrade in &package.upgrades {
+        if let Some(replacement) = &upgrade.replace_with {
+            return format!("→ {replacement}");
+        }
+        if let Some(target) = &upgrade.recommended {
+            return target.clone();
+        }
+    }
+    "—".to_string()
+}
+
 fn render_tree_advice(packages: &[PackageReport]) -> Option<String> {
     let mut advised: Vec<&PackageReport> = packages
         .iter()
@@ -802,6 +915,18 @@ fn render_tree_advice(packages: &[PackageReport]) -> Option<String> {
                 "no fixed version published".to_string()
             };
             out.push_str(&format!("    {subject:<40} {action}\n"));
+            let command = if let Some(replacement) = &upgrade.replace_with {
+                replace_command(package.ecosystem, &package.name, replacement)
+            } else {
+                upgrade
+                    .recommended
+                    .as_deref()
+                    .or_else(|| upgrade.fixed.first().map(String::as_str))
+                    .and_then(|target| upgrade_command(package.ecosystem, &package.name, target))
+            };
+            if let Some(command) = command {
+                out.push_str(&format!("      {command}\n"));
+            }
         }
     }
     Some(out)
@@ -814,20 +939,40 @@ fn render_tree(view: TreeView<'_>) -> String {
         out.push_str(&format!("  {}\n", view.empty));
     } else {
         out.push_str(&format!(
-            "  {} {}\n\n",
+            "  {} {}{}\n\n",
             view.packages.len(),
             if view.packages.len() == 1 {
                 view.noun
             } else {
                 view.plural
-            }
+            },
+            tree_counts(view.packages)
+        ));
+
+        let name_width = view
+            .packages
+            .iter()
+            .map(|package| package.name.len() + package.version.len() + 1)
+            .max()
+            .unwrap_or(10)
+            .clamp(10, 40);
+        out.push_str(&format!(
+            "  {:<name_width$}  {:<7}  {:<8}  {}\n",
+            "PACKAGE", "VERDICT", "FINDINGS", "FIX"
         ));
         for package in view.packages {
             let severity = package.verdict();
+            let found = package.findings.len();
             out.push_str(&format!(
-                "  {:<44} {}\n",
+                "  {:<name_width$}  {:<7}  {:<8}  {}\n",
                 format!("{}@{}", package.name, package.version),
-                paint(severity.label(), verdict_color(severity), view.color)
+                paint(severity.label(), verdict_color(severity), view.color),
+                if found == 0 {
+                    "—".to_string()
+                } else {
+                    found.to_string()
+                },
+                tree_fix(package),
             ));
         }
         // A clean line must not imply the disabled signals were checked.
@@ -842,7 +987,8 @@ fn render_tree(view: TreeView<'_>) -> String {
             out.push_str(&format!("\n  not checked: {}\n", missing.join(", ")));
         }
         for package in view.packages.iter().filter(|package| {
-            package.verdict() > Severity::Info
+            view.verbose
+                || package.verdict() > Severity::Info
                 || package.findings.iter().any(|finding| {
                     finding.allowed || finding.detail.starts_with(crate::baseline::DETAIL_PREFIX)
                 })
@@ -885,6 +1031,44 @@ fn render_tree(view: TreeView<'_>) -> String {
         view.exit_code
     ));
     out
+}
+
+/// One line under the verdict: what was found, by severity.
+fn summary_counts(report: &PackageReport) -> String {
+    let mut high = 0usize;
+    let mut warn = 0usize;
+    let mut info = 0usize;
+    for finding in &report.findings {
+        match finding.severity {
+            Severity::High => high += 1,
+            Severity::Warn => warn += 1,
+            Severity::Info => info += 1,
+        }
+    }
+    if report.findings.is_empty() {
+        return " · no findings".to_string();
+    }
+    let mut parts = Vec::new();
+    if high > 0 {
+        parts.push(format!("{high} high"));
+    }
+    if warn > 0 {
+        parts.push(format!("{warn} warn"));
+    }
+    if info > 0 {
+        parts.push(format!("{info} info"));
+    }
+    format!(
+        " · {} finding{}: {}",
+        report.findings.len(),
+        if report.findings.len() == 1 { "" } else { "s" },
+        parts.join(", ")
+    )
+}
+
+fn rule() -> String {
+    const WIDTH: usize = 68;
+    format!("{}\n", "─".repeat(WIDTH))
 }
 
 fn push_field(out: &mut String, label: &str, value: &str) {
@@ -1177,7 +1361,7 @@ mod tests {
     #[test]
     fn human_report_includes_verdict_findings_and_links() {
         let text = render_human(&report(vec![finding(Severity::High)]), false);
-        assert!(text.contains("npm/evil-pkg@1.0.0"));
+        assert!(text.contains("evil-pkg@1.0.0 · npm"));
         assert!(text.contains("HIGH (exit 2)"));
         assert!(text.contains("[HIGH]  runs code during npm install"));
         assert!(text.contains("postinstall: node setup.js"));
@@ -1278,7 +1462,7 @@ mod tests {
         );
         report.findings = vec![allowed];
         let out = render_human(&report, false);
-        assert!(!out.contains("  fixes"), "{out}");
+        assert!(!out.contains("  what to do"), "{out}");
         assert!(!out.contains("use ndarray instead"), "{out}");
     }
 
@@ -1286,7 +1470,7 @@ mod tests {
     fn a_clean_report_has_no_advice_block() {
         let report = report_with_upgrades(Vec::new(), "1.0.0");
         let out = render_human(&report, false);
-        assert!(!out.contains("  fixes"), "{out}");
+        assert!(!out.contains("  what to do"), "{out}");
     }
 
     #[test]
@@ -1570,7 +1754,8 @@ mod tests {
         lock.new_packages = vec![clean, warn, high];
 
         let text = render_lock_human(&lock, false);
-        let block = text.find("what to do").expect("missing block");
+        // The tree block is last; per-package blocks now use the same title.
+        let block = text.rfind("what to do").expect("missing block");
         let high_at = text[block..].find("log4j-core").expect("high line");
         let warn_at = text[block..].find("crossenv").expect("warn line");
         assert!(high_at < warn_at, "{text}");

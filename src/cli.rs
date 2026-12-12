@@ -19,6 +19,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_color: bool,
 
+    /// Show every package's detail block and full evidence
+    #[arg(long, global = true)]
+    pub verbose: bool,
+
     /// Bypass the on-disk HTTP cache
     #[arg(long, global = true)]
     pub no_cache: bool,

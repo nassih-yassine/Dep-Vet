@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The human report answers first.** A single package now opens with
+  `name@version · ecosystem`, the verdict and a finding count on the next line,
+  then a rule and the metadata. `audit` prints a table (package, verdict,
+  finding count, fix) instead of one line per package, and `--verbose` shows
+  every package's detail block. Advice ends with a pasteable command for the
+  ecosystem. The wordmark is gone from reports; it stays out of `--help` too.
+
 - **`fix` targets the version that closes every advisory.** It used to take the
   lowest fixed version in the union, so `lodash 4.17.15 -> 4.17.19` claimed five
   advisories while leaving four open. The target is now the highest of each

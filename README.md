@@ -62,31 +62,55 @@ A typosquat, and a clean package, from the same command:
 
 ```console
 $ npx @nassihyas/dep-vet npm crossenv
-npm/crossenv@0.0.2-security
+crossenv@0.0.2-security · npm
+HIGH (exit 2) · 2 findings: 2 high
+────────────────────────────────────────────────────────────────────
 
-  verdict      HIGH (exit 2)
   first seen   2017-07-19
   published    2017-08-02
   maintainers  npm
+  not checked  license
 
-  1 finding
+  2 findings
 
   [HIGH]  name is close to a popular package
         'crossenv' is 1 edit(s) away from the popular package 'cross-env'
         -> https://www.npmjs.com/package/crossenv/v/0.0.2-security
+
+  [HIGH]  GHSA-c2m4-w5hm-vqjw affects this version
+        crossenv is malware
+
+  what to do
+    use cross-env instead
+      npm uninstall crossenv && npm install cross-env
 ```
 
 ```console
 $ npx @nassihyas/dep-vet npm express@5.3.0
-npm/express@5.3.0
+express@5.3.0 · npm
+INFO (exit 0) · no findings
+────────────────────────────────────────────────────────────────────
 
-  verdict      INFO (exit 0)
   first seen   2010-12-29
-  maintainers  dougwilson, ulisesgascon
-  repository   https://github.com/expressjs/express
+  maintainers  wesleytodd, jonchurch, ctcpip, ulisesgascon, sheplu
+  repository   https://github.com/expressjs/express.git
   license      MIT
 
   no findings: nothing in the registry metadata stands out
+```
+
+An audit prints a table, then the detail for anything above INFO; `--verbose`
+shows every package:
+
+```console
+$ dep-vet audit package-lock.json
+package-lock.json (every installed package)
+
+  2 packages audited: 2 high
+
+  PACKAGE                  VERDICT  FINDINGS  FIX
+  crossenv@0.0.2-security  HIGH     2         → cross-env
+  lodash@4.17.15           HIGH     5         4.18.0
 ```
 
 ### Exit codes are part of the interface

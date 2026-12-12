@@ -11,7 +11,7 @@ use dep_vet::lockfile;
 use dep_vet::model::{
     AuditReport, Ecosystem, LockFetchError, LockReport, PackageReport, PackageSpec,
 };
-use dep_vet::report::{render_audit_human_with, render_audit_json_with};
+use dep_vet::report::{render_audit_human_full, render_audit_json_with};
 
 pub fn audit_intent(
     auditor: &Auditor,
@@ -179,7 +179,9 @@ pub fn run_audit(
     };
     let fail_on = cli.fail_threshold();
     let output = match format {
-        OutputFormat::Human => render_audit_human_with(&report, use_color(cli), fail_on),
+        OutputFormat::Human => {
+            render_audit_human_full(&report, use_color(cli), fail_on, cli.verbose)
+        }
         OutputFormat::Json => render_audit_json_with(&report, fail_on)?,
         OutputFormat::Sarif => dep_vet::sarif::render_with(&report, fail_on)?,
     };

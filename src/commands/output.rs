@@ -19,17 +19,7 @@ pub fn emit_package(cli: &Cli, json: bool, report: &PackageReport) -> anyhow::Re
                 "UNOFFICIAL REGISTRY: a development override is active; results are not production registry data\n\n{report_text}"
             );
         }
-        // The wordmark is for humans at a terminal; pipes and CI get the
-        // report alone.
-        if io::stdout().is_terminal() {
-            format!(
-                "{}\n\n{}",
-                dep_vet::branding::banner(use_color(cli)),
-                report_text
-            )
-        } else {
-            report_text
-        }
+        report_text
     };
     emit(&output, report.exit_code_with(fail_on))
 }
