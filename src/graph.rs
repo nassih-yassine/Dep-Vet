@@ -789,9 +789,18 @@ pub fn render_tree(graph: &DependencyGraph, lockfile: &str) -> String {
     );
     let mut lines = 0;
     let mut stack: Vec<String> = Vec::new();
-    for root in &graph.roots {
+    for (index, root) in graph.roots.iter().enumerate() {
         walk(
-            root, "", 0, &by_path, &children, &mut stack, &mut out, &mut lines, MAX_LINES,
+            root,
+            "",
+            index + 1 == graph.roots.len(),
+            0,
+            &by_path,
+            &children,
+            &mut stack,
+            &mut out,
+            &mut lines,
+            MAX_LINES,
             MAX_DEPTH,
         );
     }
@@ -819,7 +828,8 @@ pub fn render_tree(graph: &DependencyGraph, lockfile: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn walk(
     path: &str,
-    indent: &str,
+    prefix: &str,
+    last: bool,
     depth: usize,
     nodes: &HashMap<&str, &DependencyNode>,
     children: &HashMap<&str, Vec<&DependencyEdge>>,
@@ -835,8 +845,12 @@ fn walk(
     let Some(node) = nodes.get(path) else {
         return;
     };
+    let connector = if last { "└── " } else { "├── " };
     if stack.iter().any(|seen| seen == path) {
-        out.push_str(&format!("{indent}{}@{} (cycle)\n", node.name, node.version));
+        out.push_str(&format!(
+            "{prefix}{connector}{}@{} (cycle)\n",
+            node.name, node.version
+        ));
         *lines += 1;
         return;
     }
@@ -847,15 +861,20 @@ fn walk(
     if node.optional {
         marker.push_str(" [optional]");
     }
-    out.push_str(&format!("{indent}{}@{}{marker}\n", node.name, node.version));
+    out.push_str(&format!(
+        "{prefix}{connector}{}@{}{marker}\n",
+        node.name, node.version
+    ));
     *lines += 1;
     stack.push(path.to_string());
-    let next_indent = format!("{indent}  ");
+    let child_prefix = format!("{prefix}{}", if last { "    " } else { "│   " });
     if let Some(edges) = children.get(path) {
-        for edge in edges {
+        let count = edges.len();
+        for (index, edge) in edges.iter().enumerate() {
             walk(
                 &edge.to,
-                &next_indent,
+                &child_prefix,
+                index + 1 == count,
                 depth + 1,
                 nodes,
                 children,
