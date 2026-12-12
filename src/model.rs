@@ -997,6 +997,7 @@ impl PackageReport {
     pub fn verdict(&self) -> Severity {
         self.findings
             .iter()
+            .filter(|finding| !finding.allowed && !finding.is_baselined())
             .map(|finding| finding.severity)
             .max()
             .unwrap_or(Severity::Info)

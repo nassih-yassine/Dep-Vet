@@ -49,3 +49,6 @@ tempfile = "3.27.0"
 [profile.dist]
 inherits = "release"
 lto = "thin"
+
+[profile.release]
+overflow-checks = true

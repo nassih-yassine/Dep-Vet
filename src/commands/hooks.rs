@@ -99,10 +99,15 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     if timed_out {
         return (3, None);
     }
-    (
-        status.and_then(|status| status.code()).unwrap_or(3) as u8,
-        Some(body),
-    )
+    let code = status.and_then(|status| status.code()).unwrap_or(3);
+    // NTSTATUS values on Windows can exceed u8; anything outside our four
+    // verdicts means "could not decide", never a truncation to an allow code.
+    let code = if (0..=3).contains(&code) {
+        code as u8
+    } else {
+        3
+    };
+    (code, Some(body))
 }
 
 fn hook_settings_path(project: bool, user: bool) -> anyhow::Result<std::path::PathBuf> {
@@ -110,7 +115,11 @@ fn hook_settings_path(project: bool, user: bool) -> anyhow::Result<std::path::Pa
         anyhow::bail!("choose either --project or --user");
     }
     if user {
-        let home = std::env::var_os("HOME")
+        // On Windows, Git Bash sets HOME to an MSYS path like /c/Users/me,
+        // which is drive-relative there; USERPROFILE is the real one.
+        let home = std::env::var_os("USERPROFILE")
+            .filter(|_| cfg!(windows))
+            .or_else(|| std::env::var_os("HOME"))
             .or_else(|| std::env::var_os("USERPROFILE"))
             .ok_or_else(|| anyhow::anyhow!("could not find the home directory"))?;
         return Ok(std::path::PathBuf::from(home)

@@ -63,6 +63,10 @@ impl Cache {
             (),
         )?;
         connection.execute(
+            "CREATE INDEX IF NOT EXISTS http_cache_fetched_at ON http_cache(fetched_at)",
+            (),
+        )?;
+        connection.execute(
             "DELETE FROM http_cache WHERE fetched_at < ?1",
             (now_seconds() - RETENTION_SECONDS,),
         )?;
@@ -118,7 +122,7 @@ impl Cache {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )
             .optional()
-            .map(|entry| entry.map(|(body, fetched_at)| (body, (now - fetched_at).max(0))))
+            .map(|entry| entry.map(|(body, fetched_at)| (body, now.saturating_sub(fetched_at))))
     }
 
     pub fn ttl_seconds(&self) -> i64 {

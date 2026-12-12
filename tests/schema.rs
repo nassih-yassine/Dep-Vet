@@ -53,6 +53,18 @@ fn audit_schema_matches_the_sample() {
          and tests/fixtures/audit-report.json together"
     );
 
+    let verdict = sample["verdict"].as_str().expect("verdict string");
+    let allowed = schema
+        .pointer("/properties/verdict/enum")
+        .and_then(Value::as_array)
+        .expect("verdict enum")
+        .iter()
+        .filter_map(Value::as_str);
+    assert!(
+        allowed.into_iter().any(|value| value == verdict),
+        "sample verdict {verdict:?} is not in the schema enum"
+    );
+
     let required = schema_required(&schema, "");
     assert!(
         required.is_subset(&sample_keys),

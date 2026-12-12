@@ -121,6 +121,8 @@ pub fn detect(path: &Path) -> Result<Format, LockError> {
 }
 
 pub fn parse(format: Format, body: &str) -> Result<LockContents, LockError> {
+    // Windows editors and .NET write a UTF-8 BOM; JSON parsers reject it.
+    let body = body.strip_prefix('\u{feff}').unwrap_or(body);
     let tolerant = matches!(
         format,
         Format::Pnpm
@@ -2353,6 +2355,13 @@ wild==1.*
                 .iter()
                 .any(|note| note.contains("-r other.txt"))
         );
+    }
+
+    #[test]
+    fn a_utf8_bom_does_not_break_a_json_lockfile() {
+        let body = "\u{feff}{\"name\":\"p\",\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"p\"},\"node_modules/a\":{\"version\":\"1.0.0\"}}}";
+        let contents = parse(Format::Npm, body).unwrap();
+        assert_eq!(contents.packages, vec![package("a", "1.0.0")]);
     }
 
     #[test]

@@ -165,10 +165,28 @@ pub fn atomic_write(path: &Path, contents: &str) -> Result<(), SettingsError> {
     let renamed = std::fs::rename(&temporary, path);
     #[cfg(windows)]
     let renamed = {
+        // Windows rename refuses an existing target, and remove-then-rename
+        // can lose the file if the second step fails. Move the original aside
+        // first and restore it on failure.
         if path.exists() {
-            let _ = std::fs::remove_file(path);
+            let backup = path.with_extension("dep-vet-bak");
+            let _ = std::fs::remove_file(&backup);
+            match std::fs::rename(path, &backup) {
+                Ok(()) => match std::fs::rename(&temporary, path) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&backup);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let _ = std::fs::rename(&backup, path);
+                        Err(error)
+                    }
+                },
+                Err(_) => std::fs::rename(&temporary, path),
+            }
+        } else {
+            std::fs::rename(&temporary, path)
         }
-        std::fs::rename(&temporary, path)
     };
     renamed.map_err(|error| {
         let _ = std::fs::remove_file(&temporary);

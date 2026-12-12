@@ -293,6 +293,11 @@ mod tests {
         let baseline = Baseline::from_reports(&[subject.clone()], 0);
         assert_eq!(baseline.apply(&mut subject), 1);
         assert_eq!(subject.exit_code_with(Severity::Info), 0, "{subject:#?}");
+        assert_eq!(
+            subject.verdict(),
+            Severity::Info,
+            "verdict and exit_code must agree"
+        );
     }
 
     #[test]
