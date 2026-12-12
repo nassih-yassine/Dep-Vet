@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+- **`fix` targets the version that closes every advisory.** It used to take the
+  lowest fixed version in the union, so `lodash 4.17.15 -> 4.17.19` claimed five
+  advisories while leaving four open. The target is now the highest of each
+  advisory's own lowest fix, and `audit` shows the same version.
+
+- **`fix` replaces a lookalike instead of upgrading it.** For `crossenv` it now
+  prints `replace with cross-env` instead of `no fixed version published` and
+  never emits an update command for the imposter.
+
+- **Two installed versions of one package get two entries.** The old dedup kept
+  only the first, leaving the second copy unfixed.
+
+- **A failed `fix --apply` command exits 3.** It could exit 0 when the re-audit
+  came back clean for a low-severity finding, reporting success after doing
+  nothing.
+
+- **pip-compile files audit cleanly.** Line continuations no longer poison the
+  version, and `--hash=`, `-r`, `-c`, and index options are notes rather than
+  "cannot check" errors.
+
+- **Private Cargo and Poetry registries are skipped, not queried as public.**
+  A corporate mirror audited against crates.io can return a clean verdict for a
+  different artifact; it is now reported as not auditable.
+
+- **A `pubspec.lock` with Unicode indentation is an error, not a panic.**
+
+- **`lock --base` ignores skips already present on the base.** A pre-existing git
+  dependency no longer makes every run exit 3.
+
+- **Baselined findings pass `--fail-on info`, and an escalation resurfaces.** A
+  finding that got worse since the baseline was written is new information.
+  Allowed findings are no longer baked into the baseline.
+
+- **A clean tree says what it did not check**, instead of only the per-package
+  detail block doing so.
+
+- **`completions` no longer panics on a closed pipe.** bash/fish/PowerShell
+  output exceeds a pipe buffer, and `| head` exited 101.
+
+- **The cache directory must be absolute.** `DEPVET_CACHE_DIR=""` could make
+  `cache clear` delete `./http-cache.db`; sidecar paths no longer go through a
+  lossy `display()`.
+
+- **First contact is three commands, not a 28-line banner.** `--help` leads with
+  usage; a bare invocation prints a short start list and points at `--help`.
+
+- **An unreachable advisory service exits 1, not 0.** It is shown as a WARN, so
+  an incomplete report cannot pass the default CI gate.
+
 ## 1.4.0 — 2026-12-12
 
 - **Releases carry a CycloneDX SBOM.** `sbom.yml` runs after a successful

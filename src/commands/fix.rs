@@ -129,12 +129,23 @@ pub fn run_fix(
         errors: after_errors,
         notes: Vec::new(),
     };
-    if !failures.is_empty() {
-        for (package, code) in &failures {
-            eprintln!("dep-vet: {package}: the update command exited {code}");
-        }
+    Ok(applied_exit_code(
+        &failures,
+        report.exit_code_with(cli.fail_threshold()),
+    ))
+}
+
+/// A failed update command is a tool failure, not a verdict about the tree.
+/// The re-audit can look clean for a low-severity finding, which would have
+/// reported success after doing nothing.
+fn applied_exit_code(failures: &[(String, i32)], report_code: u8) -> u8 {
+    if failures.is_empty() {
+        return report_code;
     }
-    Ok(report.exit_code_with(cli.fail_threshold()))
+    for (package, code) in failures {
+        eprintln!("dep-vet: {package}: the update command exited {code}");
+    }
+    dep_vet::model::TOOL_ERROR_EXIT_CODE
 }
 
 /// Run each command in plan order, stopping at the first non-zero exit so the
@@ -278,6 +289,14 @@ mod tests {
         let failures = apply_plan(&plan_with(&["a", "b"]), &mut runner);
         assert_eq!(failures, vec![("a".to_string(), 7)]);
         assert_eq!(runner.calls.len(), 1, "must not continue after a failure");
+    }
+
+    #[test]
+    fn a_failed_update_is_a_tool_error_not_a_clean_verdict() {
+        let failures = vec![("a".to_string(), 7)];
+        assert_eq!(applied_exit_code(&failures, 0), 3);
+        assert_eq!(applied_exit_code(&[], 0), 0);
+        assert_eq!(applied_exit_code(&[], 2), 2);
     }
 
     #[test]

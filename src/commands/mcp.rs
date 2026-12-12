@@ -1,7 +1,7 @@
 //! `dep-vet mcp`: the stdio server and its three tools. Tool logic reuses the
 //! CLI pipeline; nothing here draws progress or touches stdout except JSON-RPC.
 
-use std::io;
+use std::io::{self, IsTerminal as _};
 
 use crate::commands::output::now_seconds;
 use dep_vet::auditor::Auditor;
@@ -27,6 +27,11 @@ pub fn run(
         return Ok(0);
     }
     let stdin = io::stdin();
+    if io::stdin().is_terminal() {
+        eprintln!(
+            "dep-vet: reading MCP requests on stdin; pipe a client into this command, or run --print-config for a snippet"
+        );
+    }
     let stdout = io::stdout();
     dep_vet::mcp::serve(stdin.lock(), &mut stdout.lock(), |name, arguments| {
         mcp_call(auditor, allowlist, name, arguments, jobs)

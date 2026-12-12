@@ -291,30 +291,58 @@ pub fn paths_to(
     max_paths: usize,
     max_depth: usize,
 ) -> Vec<Vec<String>> {
-    use std::collections::{HashMap, HashSet, VecDeque};
+    paths_with(&GraphIndex::new(graph), target, max_paths, max_depth)
+}
+
+/// The reverse edges and root set, built once for a batch of targets.
+struct GraphIndex<'a> {
+    nodes: std::collections::HashMap<&'a str, &'a DependencyNode>,
+    parents: std::collections::HashMap<&'a str, Vec<&'a str>>,
+    roots: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> GraphIndex<'a> {
+    fn new(graph: &'a DependencyGraph) -> Self {
+        let nodes: std::collections::HashMap<&str, &DependencyNode> = graph
+            .nodes
+            .iter()
+            .map(|node| (node.path.as_str(), node))
+            .collect();
+        let roots: std::collections::HashSet<&str> =
+            graph.roots.iter().map(String::as_str).collect();
+        let mut parents: std::collections::HashMap<&str, Vec<&str>> =
+            std::collections::HashMap::new();
+        for edge in &graph.edges {
+            parents
+                .entry(edge.to.as_str())
+                .or_default()
+                .push(edge.from.as_str());
+        }
+        for list in parents.values_mut() {
+            list.sort_unstable();
+            list.dedup();
+        }
+        Self {
+            nodes,
+            parents,
+            roots,
+        }
+    }
+}
+
+fn paths_with(
+    index: &GraphIndex<'_>,
+    target: &str,
+    max_paths: usize,
+    max_depth: usize,
+) -> Vec<Vec<String>> {
+    use std::collections::{HashSet, VecDeque};
 
     if max_paths == 0 {
         return Vec::new();
     }
-    let nodes: HashMap<&str, &DependencyNode> = graph
-        .nodes
-        .iter()
-        .map(|node| (node.path.as_str(), node))
-        .collect();
-    if !nodes.contains_key(target) {
+    if !index.nodes.contains_key(target) {
         return Vec::new();
-    }
-    let roots: HashSet<&str> = graph.roots.iter().map(String::as_str).collect();
-    let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
-    for edge in &graph.edges {
-        parents
-            .entry(edge.to.as_str())
-            .or_default()
-            .push(edge.from.as_str());
-    }
-    for list in parents.values_mut() {
-        list.sort_unstable();
-        list.dedup();
     }
 
     // Breadth-first backwards from the target, so the shortest chain wins and
@@ -333,12 +361,12 @@ pub fn paths_to(
         let Some(current) = chain.last() else {
             continue;
         };
-        if roots.contains(current) {
+        if index.roots.contains(current) {
             let mut path = chain.clone();
             path.reverse();
             let rendered: Vec<String> = path
                 .iter()
-                .filter_map(|path| nodes.get(path))
+                .filter_map(|path| index.nodes.get(path))
                 .map(|node| format!("{}@{}", node.name, node.version))
                 .collect();
             if !found.contains(&rendered) {
@@ -359,7 +387,7 @@ pub fn paths_to(
             continue;
         }
         expansions += 1;
-        for parent in parents.get(current).into_iter().flatten() {
+        for parent in index.parents.get(current).into_iter().flatten() {
             if chain.iter().any(|seen| seen == parent) {
                 continue;
             }
@@ -391,6 +419,10 @@ pub fn attach_dependency_paths(
             .or_default()
             .push(node.path.as_str());
     }
+    // One index for the whole batch, and one result per node path: rebuilding
+    // the reverse edges per report was O(N*E) on large lockfiles.
+    let index = GraphIndex::new(graph);
+    let mut cache: HashMap<&str, Vec<Vec<String>>> = HashMap::new();
     for report in reports {
         let key = (report.name.as_str(), report.version.as_str());
         let Some(node_paths) = by_package.get(&key) else {
@@ -398,9 +430,12 @@ pub fn attach_dependency_paths(
         };
         let mut paths: Vec<Vec<String>> = Vec::new();
         for node_path in node_paths {
-            for path in paths_to(graph, node_path, MAX_PATHS, MAX_DEPTH) {
-                if !paths.contains(&path) {
-                    paths.push(path);
+            let found = cache
+                .entry(node_path)
+                .or_insert_with(|| paths_with(&index, node_path, MAX_PATHS, MAX_DEPTH));
+            for path in found.iter() {
+                if !paths.contains(path) {
+                    paths.push(path.clone());
                 }
             }
         }

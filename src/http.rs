@@ -16,19 +16,48 @@ use crate::cache::{Cache, now_seconds};
 /// ureq's default is 10 MB, which is smaller than some real npm packuments.
 pub const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum HttpError {
-    #[error("HTTP {status} from {url}")]
     Status {
         status: u16,
         url: String,
         retry_after: Option<u64>,
     },
-    #[error("network error fetching {url}: {message}")]
-    Network { url: String, message: String },
-    #[error("outbound URL refused for {url}: {message}")]
-    Policy { url: String, message: String },
+    Network {
+        url: String,
+        message: String,
+    },
+    Policy {
+        url: String,
+        message: String,
+    },
 }
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status {
+                status,
+                url,
+                retry_after,
+            } => {
+                write!(formatter, "HTTP {status} from {url}")?;
+                if let Some(seconds) = retry_after {
+                    write!(formatter, " (retry after {seconds}s)")?;
+                }
+                Ok(())
+            }
+            Self::Network { url, message } => {
+                write!(formatter, "network error fetching {url}: {message}")
+            }
+            Self::Policy { url, message } => {
+                write!(formatter, "outbound URL refused for {url}: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HttpError {}
 
 /// Where a response came from. `Stale` is only produced after a transient
 /// failure, never for a 404.
@@ -771,6 +800,18 @@ mod tests {
             url: "https://example.test/x".to_string(),
             message: "offline".to_string(),
         }
+    }
+
+    #[test]
+    fn a_rate_limit_names_the_wait() {
+        let error = HttpError::Status {
+            status: 429,
+            url: "https://registry.npmjs.org/x".to_string(),
+            retry_after: Some(7),
+        };
+        let message = error.to_string();
+        assert!(message.contains("HTTP 429"), "{message}");
+        assert!(message.contains("retry after 7s"), "{message}");
     }
 
     #[test]

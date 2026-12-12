@@ -96,10 +96,12 @@ npm/express@5.3.0
 | `0` | clean, or informational findings only |
 | `1` | warnings: review before adding |
 | `2` | high risk: a HIGH finding such as malware-shaped install behavior or a near-identical name |
-| `3` | the check could not run or could not finish (bad input, network failure, unreadable response, a lockfile package that could not be fetched) |
+| `3` | the check could not run or could not finish (bad input, a registry request that failed, unreadable response, a lockfile package that could not be fetched) |
 
-`3` exists so CI can tell "this package is risky" from "the scanner broke or was
-called wrong". clap's own usage-error exit is `2`, which would read as "high
+If only the advisory service is unreachable, the report carries a `WARN`
+(`advisory check unavailable`) and exits `1`: the result is incomplete, so it
+must not read as clean. `3` exists so CI can tell "this package is risky" from
+"the scanner broke or was called wrong". clap's own usage-error exit is `2`, which would read as "high
 risk", so parse failures are remapped to `3`; `--help` and `--version` still
 exit `0`.
 

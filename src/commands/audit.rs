@@ -259,7 +259,9 @@ pub fn diff_lockfile(
     new_packages.extend(jsr_reports);
     errors.extend(jsr_errors);
     attach_dependency_paths(format, path, &mut new_packages);
-    errors.extend(skipped_errors(&current));
+    // Only a skip the change introduces is this run's problem. A git or path
+    // dependency already on the base would otherwise fail every `lock` run.
+    errors.extend(new_skips(&current, &base_contents));
     for report in &mut new_packages {
         allowlist.apply(report);
     }
@@ -278,6 +280,21 @@ pub fn diff_lockfile(
         errors,
         notes,
     })
+}
+
+fn new_skips(
+    current: &lockfile::LockContents,
+    base: &lockfile::LockContents,
+) -> Vec<LockFetchError> {
+    let known: std::collections::BTreeSet<&str> = base
+        .skipped
+        .iter()
+        .map(|(entry, _)| entry.as_str())
+        .collect();
+    skipped_errors(current)
+        .into_iter()
+        .filter(|error| !known.contains(error.package.as_str()))
+        .collect()
 }
 
 pub fn skipped_errors(contents: &lockfile::LockContents) -> Vec<LockFetchError> {
@@ -476,3 +493,39 @@ pub fn audit_packages(
 /// Maven Central answers 403 when it sees a burst of search requests, so tree
 /// audits go one coordinate at a time. Google Maven is unaffected.
 pub const MAVEN_CONCURRENCY: usize = 1;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contents(skipped: &[(&str, &str)]) -> lockfile::LockContents {
+        lockfile::LockContents {
+            packages: Vec::new(),
+            jsr: Vec::new(),
+            skipped: skipped
+                .iter()
+                .map(|(entry, reason)| (entry.to_string(), reason.to_string()))
+                .collect(),
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_skip_already_on_the_base_is_not_a_new_error() {
+        let base = contents(&[("git-dep@1.0.0", "git dependency")]);
+        let current = contents(&[
+            ("git-dep@1.0.0", "git dependency"),
+            ("new@2.0.0", "private registry"),
+        ]);
+        let errors = new_skips(&current, &base);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].package, "new@2.0.0");
+    }
+
+    #[test]
+    fn a_new_skip_still_fails_the_run() {
+        let base = contents(&[]);
+        let current = contents(&[("git-dep@1.0.0", "git dependency")]);
+        assert_eq!(new_skips(&current, &base).len(), 1);
+    }
+}

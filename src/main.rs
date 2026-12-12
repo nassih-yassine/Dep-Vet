@@ -1,4 +1,4 @@
-use std::io::{self};
+use std::io::{self, IsTerminal as _};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -63,6 +63,27 @@ fn usage_exit(error: clap::Error) -> ExitCode {
         error.kind(),
         clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
     );
+    if matches!(
+        error.kind(),
+        clap::error::ErrorKind::MissingSubcommand
+            | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    ) {
+        // First contact: three commands, not forty. The full list is one
+        // `--help` away.
+        if io::stdout().is_terminal() {
+            println!("{}", dep_vet::branding::banner(true));
+        }
+        eprintln!("Start with one of:");
+        eprintln!("  dep-vet npm express@5.3.0        vet one package");
+        eprintln!("  dep-vet audit package-lock.json  audit a whole tree");
+        eprintln!("  dep-vet guard -- npm install x   vet an install command");
+        eprintln!();
+        eprintln!("All commands: dep-vet --help");
+        eprintln!(
+            "dep-vet: usage error; nothing was checked (this is not a verdict, exit {TOOL_ERROR})."
+        );
+        return ExitCode::from(TOOL_ERROR);
+    }
     let _ = error.print();
     if informational {
         ExitCode::SUCCESS
@@ -511,9 +532,17 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
 
         Command::Completions { shell } => {
             let mut command = Cli::command();
-            // clap_complete ignores write errors, so a closed pipe exits 0.
-            clap_complete::generate(*shell, &mut command, "dep-vet", &mut io::stdout());
-            Ok(0)
+            // Generate into memory first: clap_complete panics when stdout is a
+            // pipe that closed early, and bash/fish/PowerShell output exceeds a
+            // pipe buffer.
+            let mut buffer = Vec::new();
+            clap_complete::generate(*shell, &mut command, "dep-vet", &mut buffer);
+            let text = String::from_utf8_lossy(&buffer);
+            match commands::output::write_stdout(&text) {
+                Ok(()) => Ok(0),
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(0),
+                Err(error) => Err(error.into()),
+            }
         }
         Command::Man => {
             let mut out = io::stdout();

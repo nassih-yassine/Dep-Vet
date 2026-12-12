@@ -23,6 +23,8 @@ pub enum SpecError {
     InvalidName(String),
     #[error("version or tag contains characters dep-vet will not send to the registry: {0}")]
     InvalidVersion(String),
+    #[error("dep-vet needs an exact PyPI version: write {0}==<version>, not a range")]
+    Range(String),
 }
 
 impl PackageSpec {
@@ -206,6 +208,16 @@ impl PackageSpec {
         }
         let (name, version) = match trimmed.split_once("==") {
             Some((name, version)) => (name, Some(version)),
+            None if trimmed.contains(['>', '<', '~', '!', '^']) => {
+                return Err(SpecError::Range(
+                    trimmed
+                        .split(['>', '<', '~', '!', '^', '='])
+                        .next()
+                        .unwrap_or(trimmed)
+                        .trim()
+                        .to_string(),
+                ));
+            }
             None => (trimmed, None),
         };
         let name = match name.split_once('[') {
@@ -671,7 +683,7 @@ fn package_exit_code(package: &PackageReport, fail_on: Severity) -> u8 {
     let verdict = package
         .findings
         .iter()
-        .filter(|finding| !finding.allowed)
+        .filter(|finding| !finding.allowed && !finding.is_baselined())
         .map(|finding| finding.severity)
         .max();
     match verdict {
@@ -773,6 +785,13 @@ pub struct Finding {
     #[serde(skip_serializing_if = "is_false")]
     pub allowed: bool,
     pub evidence: Vec<Evidence>,
+}
+
+impl Finding {
+    /// Accepted by a committed baseline rather than an allowlist entry.
+    pub fn is_baselined(&self) -> bool {
+        self.detail.starts_with(crate::baseline::DETAIL_PREFIX)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -957,6 +976,11 @@ pub struct Upgrade {
     /// The package a lookalike name probably meant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replace_with: Option<String>,
+    /// One version that closes every advisory: the highest of each advisory's
+    /// lowest fixed version above the audited one. `fixed` stays the full list
+    /// for display; acting on `fixed[0]` can leave later advisories open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
 }
 
 impl PackageReport {
@@ -1153,6 +1177,14 @@ mod tests {
         }
         assert!(PackageSpec::parse_pypi("requests==").is_err());
         assert!(PackageSpec::parse_pypi("requests[security").is_err());
+    }
+
+    #[test]
+    fn a_pypi_range_says_what_to_write_instead() {
+        let error = PackageSpec::parse_pypi("requests>=2.31").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("needs an exact PyPI version"), "{message}");
+        assert!(message.contains("requests==<version>"), "{message}");
     }
 
     #[test]

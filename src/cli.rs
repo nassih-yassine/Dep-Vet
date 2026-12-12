@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
     name = "dep-vet",
     version,
     about = "Check a package's risk before it enters your lockfile",
-    before_help = crate::branding::HELP_HEADER,
+    after_help = "Examples:\n  dep-vet npm express@5.3.0\n  dep-vet audit package-lock.json\n  dep-vet guard --check -- npm install lodash@4.17.15\n  dep-vet fix package-lock.json --apply",
     long_about = None
 )]
 pub struct Cli {
@@ -39,7 +39,7 @@ pub struct Cli {
     #[arg(long, global = true, value_enum)]
     pub fail_on: Option<FailOn>,
 
-    /// Packages to audit at once (default: cores, at most 16; env DEPVET_JOBS)
+    /// Packages to audit at once (default: cores, at most 16; cap 32; env DEPVET_JOBS)
     #[arg(long, global = true, value_name = "N")]
     pub jobs: Option<usize>,
 }
@@ -204,7 +204,7 @@ pub enum Command {
 
     /// Audit every package installed by a lockfile
     Audit {
-        /// Path to package-lock.json
+        /// Lockfile to read: package-lock.json, Cargo.lock, uv.lock, pnpm-lock.yaml, …
         lockfile: std::path::PathBuf,
 
         /// Print machine-readable JSON instead of a human report
@@ -439,7 +439,7 @@ pub enum Command {
 
     /// Audit every dependency a lockfile change adds
     Lock {
-        /// Path to package-lock.json
+        /// Lockfile to read: package-lock.json, Cargo.lock, uv.lock, pnpm-lock.yaml, …
         lockfile: std::path::PathBuf,
 
         /// Git revision to compare against

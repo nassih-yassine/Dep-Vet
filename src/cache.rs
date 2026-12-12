@@ -166,18 +166,41 @@ fn cache_directory_from(
     get: impl Fn(&str) -> Option<std::ffi::OsString>,
     windows: bool,
 ) -> Option<PathBuf> {
-    if let Some(directory) = get("DEPVET_CACHE_DIR") {
-        return Some(PathBuf::from(directory));
+    let directory = if let Some(directory) = get("DEPVET_CACHE_DIR") {
+        PathBuf::from(directory)
+    } else if let Some(xdg) = get("XDG_CACHE_HOME") {
+        PathBuf::from(xdg).join("dep-vet")
+    } else if windows && let Some(local) = get("LOCALAPPDATA") {
+        PathBuf::from(local).join("dep-vet")
+    } else {
+        get("HOME")
+            .or_else(|| if windows { get("USERPROFILE") } else { None })
+            .map(|home| PathBuf::from(home).join(".cache").join("dep-vet"))?
+    };
+    // A relative or empty value would put the database (and `cache clear`) in
+    // whatever directory the command happens to run from.
+    if directory.as_os_str().is_empty() || !is_absolute(&directory, windows) {
+        return None;
     }
-    if let Some(xdg) = get("XDG_CACHE_HOME") {
-        return Some(PathBuf::from(xdg).join("dep-vet"));
+    Some(directory)
+}
+
+fn is_absolute(path: &Path, windows: bool) -> bool {
+    if path.is_absolute() {
+        return true;
     }
-    if windows && let Some(local) = get("LOCALAPPDATA") {
-        return Some(PathBuf::from(local).join("dep-vet"));
+    if !windows {
+        return false;
     }
-    get("HOME")
-        .or_else(|| if windows { get("USERPROFILE") } else { None })
-        .map(|home| PathBuf::from(home).join(".cache").join("dep-vet"))
+    // A drive-qualified path is absolute under Windows rules even when the
+    // test runs on Unix.
+    let text = path.as_os_str().to_string_lossy();
+    let bytes = text.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\'))
+        || text.starts_with("\\\\")
 }
 
 fn ttl_from_env() -> i64 {
@@ -245,6 +268,26 @@ mod tests {
             cache_directory_from(xdg_only, true),
             Some(PathBuf::from("/tmp/xdg").join("dep-vet"))
         );
+    }
+
+    #[test]
+    fn an_empty_or_relative_cache_directory_is_refused() {
+        use std::ffi::OsString;
+        let empty = |name: &str| match name {
+            "DEPVET_CACHE_DIR" => Some(OsString::new()),
+            _ => None,
+        };
+        assert_eq!(cache_directory_from(empty, false), None);
+        let relative = |name: &str| match name {
+            "DEPVET_CACHE_DIR" => Some(OsString::from("relative/dir")),
+            _ => None,
+        };
+        assert_eq!(cache_directory_from(relative, false), None);
+        let xdg_relative = |name: &str| match name {
+            "XDG_CACHE_HOME" => Some(OsString::from(".cache")),
+            _ => None,
+        };
+        assert_eq!(cache_directory_from(xdg_relative, false), None);
     }
 
     #[test]

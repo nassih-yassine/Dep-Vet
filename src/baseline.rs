@@ -55,6 +55,10 @@ pub struct Entry {
     pub rule: String,
     /// Digest of the finding's evidence: a moved advisory is new information.
     pub digest: String,
+    /// Severity when the baseline was written. A later escalation (Warn to
+    /// High) must resurface, not stay accepted. Absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
 }
 
 impl Baseline {
@@ -63,11 +67,18 @@ impl Baseline {
         let mut entries = Vec::new();
         for report in reports {
             for finding in &report.findings {
+                // An allowed finding is already explained by .depvet.toml;
+                // baking it into the baseline would keep it silent on a
+                // machine that cannot see that file.
+                if finding.allowed {
+                    continue;
+                }
                 entries.push(Entry {
                     package: report.name.clone(),
                     version: report.version.clone(),
                     rule: finding.id.to_string(),
                     digest: digest(finding),
+                    severity: Some(finding.severity),
                 });
             }
         }
@@ -124,13 +135,28 @@ impl Baseline {
     }
 
     fn matches_key(&self, package: &str, version: &str, finding: &Finding) -> bool {
+        self.entry_for(package, version, finding).is_some()
+    }
+
+    fn entry_for<'a>(
+        &'a self,
+        package: &str,
+        version: &str,
+        finding: &Finding,
+    ) -> Option<&'a Entry> {
         let digest = digest(finding);
-        self.entries.iter().any(|entry| {
+        let entry = self.entries.iter().find(|entry| {
             entry.package == package
                 && entry.version == version
                 && entry.rule == finding.id
                 && entry.digest == digest
-        })
+        })?;
+        // A finding that got worse since the baseline was written is new
+        // information, not a known one.
+        if entry.severity.is_some_and(|known| finding.severity > known) {
+            return None;
+        }
+        Some(entry)
     }
 
     /// Downgrade known findings to INFO and return how many changed.
@@ -255,6 +281,33 @@ mod tests {
         assert_eq!(loaded.apply(&mut subject), 1);
         assert_eq!(subject.findings[0].severity, Severity::Info);
         assert!(subject.findings[0].detail.starts_with(DETAIL_PREFIX));
+    }
+
+    #[test]
+    fn a_baselined_finding_passes_even_at_fail_on_info() {
+        let mut subject = report("1.0.154", finding("advisory", "https://osv.dev/1"));
+        let baseline = Baseline::from_reports(&[subject.clone()], 0);
+        assert_eq!(baseline.apply(&mut subject), 1);
+        assert_eq!(subject.exit_code_with(Severity::Info), 0, "{subject:#?}");
+    }
+
+    #[test]
+    fn a_severity_escalation_is_not_accepted_by_the_baseline() {
+        let mut known = finding("advisory", "https://osv.dev/1");
+        known.severity = Severity::Warn;
+        let baseline = Baseline::from_reports(&[report("1.0.154", known)], 0);
+        let mut escalated = report("1.0.154", finding("advisory", "https://osv.dev/1"));
+        escalated.findings[0].severity = Severity::High;
+        assert_eq!(baseline.apply(&mut escalated), 0);
+        assert_eq!(escalated.findings[0].severity, Severity::High);
+    }
+
+    #[test]
+    fn an_allowed_finding_is_not_written_into_the_baseline() {
+        let mut allowed = finding("advisory", "https://osv.dev/1");
+        allowed.allowed = true;
+        let baseline = Baseline::from_reports(&[report("1.0.154", allowed)], 0);
+        assert!(baseline.entries.is_empty());
     }
 
     #[test]

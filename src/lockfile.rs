@@ -1025,10 +1025,47 @@ fn parse_nuget_lock(body: &str) -> Result<LockContents, LockError> {
 fn parse_pip(body: &str) -> LockContents {
     let mut packages = Vec::new();
     let mut skipped = Vec::new();
+    let mut notes = Vec::new();
+    // pip-compile writes one requirement across continuations, with the hashes
+    // on the following lines: `flask==3.1.0 \` then `--hash=sha256:...`.
+    let mut continued = String::new();
 
     for raw in body.lines() {
         let line = raw.split(" #").next().unwrap_or("").trim();
         if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(head) = line.strip_suffix('\\') {
+            continued.push_str(head.trim_end());
+            continued.push(' ');
+            continue;
+        }
+        let owned;
+        let line = if continued.is_empty() {
+            line
+        } else {
+            owned = format!("{}{}", std::mem::take(&mut continued), line);
+            owned.trim()
+        };
+        // Inline options after a continuation (`flask==3.1.0 --hash=...`)
+        // belong to the requirement, not to its version.
+        let line = line.split(" --").next().unwrap_or(line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Options that do not name a package, or whose package is declared
+        // elsewhere. Recording them as skipped would make a normal hashed or
+        // `-r base.txt` file exit 3 on every run.
+        if line.starts_with("--hash=")
+            || line.starts_with("-r ")
+            || line.starts_with("-c ")
+            || line.starts_with("--index-url")
+            || line.starts_with("--extra-index-url")
+            || line.starts_with("--trusted-host")
+            || line.starts_with("--no-index")
+            || line.starts_with("--find-links")
+        {
+            notes.push(line.to_string());
             continue;
         }
         if line.starts_with('-') {
@@ -1072,7 +1109,9 @@ fn parse_pip(body: &str) -> LockContents {
         }
     }
 
-    finish(packages, skipped)
+    let mut contents = finish(packages, skipped);
+    contents.notes = notes;
+    contents
 }
 
 fn parse_poetry(body: &str) -> Result<LockContents, LockError> {
@@ -1084,10 +1123,17 @@ fn parse_poetry(body: &str) -> Result<LockContents, LockError> {
     for package in lockfile.package {
         let is_registry = match &package.source {
             None => true,
-            Some(source) => source
-                .get("type")
-                .and_then(|kind| kind.as_str())
-                .is_some_and(|kind| kind == "legacy"),
+            // `legacy` is a named index. Only PyPI's own URL is PyPI.
+            Some(source) => {
+                source
+                    .get("type")
+                    .and_then(|kind| kind.as_str())
+                    .is_some_and(|kind| kind == "legacy")
+                    && source
+                        .get("url")
+                        .and_then(|url| url.as_str())
+                        .is_some_and(|url| url.contains("pypi.org"))
+            }
         };
         if is_registry {
             packages.push(LockedPackage {
@@ -1130,6 +1176,12 @@ fn parse_uv(body: &str) -> Result<LockContents, LockError> {
     Ok(finish(packages, skipped))
 }
 
+fn is_crates_io_source(source: &str) -> bool {
+    source.starts_with("registry+https://github.com/rust-lang/crates.io-index")
+        || source.starts_with("sparse+https://index.crates.io")
+        || source.starts_with("registry+https://index.crates.io")
+}
+
 fn parse_cargo(body: &str) -> Result<LockContents, LockError> {
     let lockfile: CargoLock =
         toml::from_str(body).map_err(|error| LockError::Malformed(error.to_string()))?;
@@ -1144,10 +1196,18 @@ fn parse_cargo(body: &str) -> Result<LockContents, LockError> {
                 format!("{}@{}", package.name, package.version),
                 "git dependency, not on crates.io".to_string(),
             )),
-            Some(_) => packages.push(LockedPackage {
+            // Only the crates.io index is crates.io. A corporate mirror is a
+            // different registry: auditing its name against crates.io would
+            // report the wrong artifact, which is the confusion this tool is
+            // meant to catch.
+            Some(source) if is_crates_io_source(source) => packages.push(LockedPackage {
                 name: package.name,
                 version: package.version,
             }),
+            Some(_) => skipped.push((
+                format!("{}@{}", package.name, package.version),
+                "private registry, not crates.io".to_string(),
+            )),
         }
     }
 
@@ -1222,10 +1282,14 @@ fn parse_pubspec_lock(body: &str) -> Result<LockContents, LockError> {
             continue;
         }
         let leading: String = line.chars().take_while(|ch| ch.is_whitespace()).collect();
-        if leading.contains('\t') {
-            return Err(pub_malformed("tab indentation is not valid in this file"));
+        if leading.chars().any(|ch| ch != ' ') {
+            // Tabs and Unicode spaces are not indentation this parser accepts.
+            // Slicing by character count would panic on a multibyte space.
+            return Err(pub_malformed(
+                "indentation must use ASCII spaces, not tabs or Unicode spaces",
+            ));
         }
-        let indent = leading.chars().count();
+        let indent = leading.len();
         let content = line[indent..].trim();
         if indent == 0 && matches!(content, "---" | "...") {
             continue;
@@ -2222,8 +2286,29 @@ wild==1.*
             .map(|(_, reason)| reason.as_str())
             .collect();
         assert!(reasons.contains(&"not pinned with =="));
-        assert!(reasons.contains(&"pip option or editable install, not auditable"));
         assert!(reasons.contains(&"direct URL requirement"));
+        // `-r` names another file, not a broken requirement: it is a note so a
+        // normal requirements.txt stays a clean run.
+        assert!(!reasons.contains(&"pip option or editable install, not auditable"));
+        assert!(
+            contents
+                .notes
+                .iter()
+                .any(|note| note.contains("-r other.txt"))
+        );
+    }
+
+    #[test]
+    fn pip_line_continuations_keep_the_pinned_version() {
+        let body = "\
+flask==3.1.0 \\
+    --hash=sha256:abc123
+-r base.txt
+";
+        let contents = parse(Format::Pip, body).unwrap();
+        assert_eq!(contents.packages, vec![package("flask", "3.1.0")]);
+        assert!(contents.skipped.is_empty(), "{:?}", contents.skipped);
+        assert!(contents.notes.iter().any(|note| note.contains("base.txt")));
     }
 
     #[test]
@@ -2329,6 +2414,78 @@ replace example.com/old => example.com/new v1.0.0
     fn diff_is_empty_when_nothing_changed() {
         let packages = vec![package("a", "1.0.0")];
         assert!(added(&packages, &packages).is_empty());
+    }
+
+    #[test]
+    fn a_private_cargo_registry_is_skipped_not_audited_as_crates_io() {
+        let body = r#"
+version = 3
+
+[[package]]
+name = "serde"
+version = "1.0.229"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "internal-lib"
+version = "1.0.0"
+source = "registry+https://corp.example/index"
+
+[[package]]
+name = "sparse-ok"
+version = "2.0.0"
+source = "sparse+https://index.crates.io/"
+"#;
+        let contents = parse(Format::Cargo, body).unwrap();
+        let names: Vec<&str> = contents.packages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["serde", "sparse-ok"]);
+        assert_eq!(contents.skipped.len(), 1);
+        assert_eq!(contents.skipped[0].0, "internal-lib@1.0.0");
+        assert!(contents.skipped[0].1.contains("private registry"));
+    }
+
+    #[test]
+    fn a_poetry_legacy_source_is_only_pypi_when_it_points_at_pypi() {
+        let body = r#"
+[[package]]
+name = "flatbuffers"
+version = "24.3.25"
+description = ""
+optional = false
+python-versions = "*"
+
+[package.source]
+type = "legacy"
+url = "https://pypi.org/simple"
+reference = "PyPI"
+
+[[package]]
+name = "internal"
+version = "1.0.0"
+description = ""
+optional = false
+python-versions = "*"
+
+[package.source]
+type = "legacy"
+url = "https://pypi.corp.example/simple"
+reference = "corp"
+"#;
+        let contents = parse(Format::Poetry, body).unwrap();
+        let names: Vec<&str> = contents.packages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["flatbuffers"]);
+        assert_eq!(contents.skipped.len(), 1);
+        assert!(contents.skipped[0].1.contains("not a PyPI package"));
+    }
+
+    #[test]
+    fn pubspec_lock_with_multibyte_indent_is_an_error_not_a_panic() {
+        let body = "packages:\n  \u{00a0}http:\n    source: hosted\n    version: \"1.2.2\"\n";
+        let error = parse(Format::PubspecLock, body).unwrap_err();
+        assert!(
+            format!("{error}").contains("ASCII spaces"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

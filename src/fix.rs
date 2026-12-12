@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 
 use crate::lockfile::Format;
 use crate::model::PackageReport;
-use crate::version::leading_number;
+use crate::version::{compare_versions, leading_number};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -56,6 +56,8 @@ pub fn plan(
         let mut fixed: Vec<&str> = Vec::new();
         let mut fixes: Vec<String> = Vec::new();
         let mut fix_unknown = false;
+        let mut recommended: Option<&str> = None;
+        let mut replace_with: Option<&str> = None;
         for upgrade in &report.upgrades {
             fix_unknown |= upgrade.fix_unknown;
             for version in &upgrade.fixed {
@@ -68,20 +70,58 @@ pub fn plan(
                     fixes.push(id.clone());
                 }
             }
+            if let Some(target) = upgrade.recommended.as_deref()
+                && recommended.is_none_or(|current| compare_versions(target, current).is_gt())
+            {
+                recommended = Some(target);
+            }
+            replace_with = replace_with.or(upgrade.replace_with.as_deref());
         }
 
-        let mut qualifying: Vec<&str> = fixed
-            .iter()
-            .copied()
-            .filter(|version| compare_versions(version, &report.version) == Ordering::Greater)
-            .filter(|version| allow_major || !crosses_major(&report.version, version))
-            .collect();
-        qualifying.sort_by(|left, right| compare_versions(left, right));
-
-        let Some(target) = qualifying.first().copied() else {
+        // A lookalike is replaced, never upgraded. Running the update command
+        // would keep the imposter installed after the report said to drop it.
+        if let Some(replacement) = replace_with {
             skipped.push(Skipped {
                 package: report.name.clone(),
-                reason: skip_reason(&fixed, &report.version, fix_unknown, allow_major),
+                reason: format!("replace with {replacement}"),
+            });
+            continue;
+        }
+
+        // `recommended` closes every advisory at once. Older reports without
+        // it fall back to the lowest qualifying version.
+        let target = match recommended {
+            Some(target)
+                if compare_versions(target, &report.version) == Ordering::Greater
+                    && (allow_major || !crosses_major(&report.version, target)) =>
+            {
+                Some(target)
+            }
+            Some(_) => None,
+            None => {
+                let mut qualifying: Vec<&str> = fixed
+                    .iter()
+                    .copied()
+                    .filter(|version| {
+                        compare_versions(version, &report.version) == Ordering::Greater
+                    })
+                    .filter(|version| allow_major || !crosses_major(&report.version, version))
+                    .collect();
+                qualifying.sort_by(|left, right| compare_versions(left, right));
+                qualifying.first().copied()
+            }
+        };
+
+        let Some(target) = target else {
+            skipped.push(Skipped {
+                package: report.name.clone(),
+                reason: skip_reason(
+                    &fixed,
+                    recommended,
+                    &report.version,
+                    fix_unknown,
+                    allow_major,
+                ),
             });
             continue;
         };
@@ -111,9 +151,11 @@ pub fn plan(
     entries.sort_by(|left, right| {
         left.package
             .cmp(&right.package)
+            .then_with(|| compare_versions(&left.current, &right.current))
             .then_with(|| compare_versions(&left.target, &right.target))
     });
-    entries.dedup_by(|left, right| left.package == right.package);
+    // Two installed versions of one package are two problems; keep both.
+    entries.dedup_by(|left, right| left.package == right.package && left.current == right.current);
 
     skipped.sort_by(|left, right| {
         left.package
@@ -298,7 +340,19 @@ fn leading_minor(version: &str) -> Option<u64> {
     version.split(['.', '-', '+']).nth(1)?.parse().ok()
 }
 
-fn skip_reason(fixed: &[&str], current: &str, fix_unknown: bool, allow_major: bool) -> String {
+fn skip_reason(
+    fixed: &[&str],
+    recommended: Option<&str>,
+    current: &str,
+    fix_unknown: bool,
+    allow_major: bool,
+) -> String {
+    if let Some(target) = recommended {
+        if !allow_major && crosses_major(current, target) {
+            return MAJOR_REASON.to_string();
+        }
+        return NO_FIX_REASON.to_string();
+    }
     if fixed.is_empty() {
         return if fix_unknown {
             UNKNOWN_FIX_REASON.to_string()
@@ -346,84 +400,6 @@ fn format_name(format: Format) -> &'static str {
     }
 }
 
-/// A version reduced to its leading numeric segments and whatever trailing
-/// marker follows (`-rc.1`, `rc1`, `.RELEASE`). Fed only to versions the
-/// `semver` crate cannot parse, such as `1.2` or `v1.9.1`.
-#[derive(Debug)]
-struct VersionKey {
-    segments: Vec<u64>,
-    prerelease: Option<String>,
-}
-
-fn compare_versions(left: &str, right: &str) -> Ordering {
-    let left = left.trim();
-    let right = right.trim();
-    match (semver::Version::parse(left), semver::Version::parse(right)) {
-        (Ok(left), Ok(right)) => left.cmp(&right),
-        _ => compare_keys(&version_key(left), &version_key(right)),
-    }
-}
-
-fn version_key(version: &str) -> VersionKey {
-    let trimmed = version.trim();
-    let without_v = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
-    let after_epoch = without_v
-        .rsplit_once('!')
-        .map_or(without_v, |(_, rest)| rest);
-
-    let mut segments = Vec::new();
-    let mut rest = after_epoch;
-    while let Some(length) = numeric_prefix_len(rest) {
-        segments.push(rest[..length].parse().unwrap_or(0));
-        rest = &rest[length..];
-        let Some(tail) = rest.strip_prefix('.') else {
-            break;
-        };
-        if !tail.starts_with(|character: char| character.is_ascii_digit()) {
-            break;
-        }
-        rest = tail;
-    }
-
-    let prerelease = if rest.is_empty() {
-        None
-    } else {
-        Some(
-            rest.trim_start_matches(['.', '-', '+'])
-                .to_ascii_lowercase(),
-        )
-    };
-
-    VersionKey {
-        segments,
-        prerelease,
-    }
-}
-
-fn numeric_prefix_len(input: &str) -> Option<usize> {
-    let length = input.chars().take_while(char::is_ascii_digit).count();
-    (length > 0).then_some(length)
-}
-
-fn compare_keys(left: &VersionKey, right: &VersionKey) -> Ordering {
-    let width = left.segments.len().max(right.segments.len());
-    for index in 0..width {
-        let left = left.segments.get(index).copied().unwrap_or(0);
-        let right = right.segments.get(index).copied().unwrap_or(0);
-        match left.cmp(&right) {
-            Ordering::Equal => {}
-            other => return other,
-        }
-    }
-    match (&left.prerelease, &right.prerelease) {
-        (None, None) => Ordering::Equal,
-        // A release outranks its own prerelease: 2.0.0 > 2.0.0-rc.1.
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(left), Some(right)) => left.cmp(right),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,6 +441,7 @@ mod tests {
             newest: None,
             fixes: fixes.iter().map(|id| id.to_string()).collect(),
             replace_with: None,
+            recommended: None,
         }
     }
 
@@ -748,7 +725,9 @@ mod tests {
     }
 
     #[test]
-    fn one_entry_per_package() {
+    fn one_entry_per_installed_version() {
+        // A lockfile can hold two copies of one package; collapsing them would
+        // leave the second copy unfixed.
         let planned = plan(
             Format::Npm,
             &[
@@ -758,9 +737,39 @@ mod tests {
             false,
             YarnFlavor::Classic,
         );
-        assert_eq!(planned.entries.len(), 1);
+        assert_eq!(planned.entries.len(), 2);
         assert_eq!(planned.entries[0].current, "1.0.0");
         assert_eq!(planned.entries[0].target, "1.0.1");
+        assert_eq!(planned.entries[1].current, "1.0.5");
+        assert_eq!(planned.entries[1].target, "1.0.6");
+    }
+
+    #[test]
+    fn the_recommended_version_wins_over_the_lowest_fix() {
+        let mut item = upgrade(&["4.17.19", "4.17.21", "4.18.0"], &["GHSA-a", "GHSA-b"]);
+        item.recommended = Some("4.18.0".to_string());
+        let planned = plan(
+            Format::Npm,
+            &[report("lodash", "4.17.15", vec![item])],
+            false,
+            YarnFlavor::Classic,
+        );
+        assert_eq!(planned.entries.len(), 1);
+        assert_eq!(planned.entries[0].target, "4.18.0");
+    }
+
+    #[test]
+    fn a_typosquat_is_replaced_never_upgraded() {
+        let mut item = upgrade(&["2.0.0"], &["GHSA-a"]);
+        item.replace_with = Some("cross-env".to_string());
+        let planned = plan(
+            Format::Npm,
+            &[report("crossenv", "0.0.2-security", vec![item])],
+            true,
+            YarnFlavor::Classic,
+        );
+        assert!(planned.entries.is_empty(), "{:?}", planned.entries);
+        assert_eq!(planned.skipped[0].reason, "replace with cross-env");
     }
 
     #[test]

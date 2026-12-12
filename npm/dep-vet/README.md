@@ -1,7 +1,7 @@
 # dep-vet
 
 Vet a dependency for **supply-chain risk before it enters your lockfile**.
-Nine ecosystems, one binary, no account, no code execution.
+Ten ecosystems, one binary, no account, no code execution.
 
 ```sh
 npx @nassihyas/dep-vet npm crossenv

@@ -73,7 +73,7 @@ pub fn info(path: &Path) -> Result<String> {
 pub fn clear(path: &Path) -> Result<String> {
     let mut removed = Vec::new();
     for suffix in ["", "-wal", "-shm"] {
-        let candidate = PathBuf::from(format!("{}{suffix}", path.display()));
+        let candidate = with_suffix(path, suffix);
         match std::fs::remove_file(&candidate) {
             Ok(()) => removed.push(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -128,10 +128,18 @@ fn open_if_present(path: &Path) -> Result<Option<Cache>> {
         .with_context(|| format!("opening {}", path.display()))
 }
 
+/// Append a suffix without going through `display()`, which is lossy and
+/// would address a different file when the cache path is not valid UTF-8.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
 fn database_size(path: &Path) -> u64 {
     ["", "-wal", "-shm"]
         .iter()
-        .filter_map(|suffix| std::fs::metadata(format!("{}{suffix}", path.display())).ok())
+        .filter_map(|suffix| std::fs::metadata(with_suffix(path, suffix)).ok())
         .map(|metadata| metadata.len())
         .sum()
 }
@@ -213,6 +221,19 @@ mod tests {
         assert!(healthy, "{line}");
         assert!(line.contains("integrity ok"), "{line}");
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_path_keeps_its_bytes_when_a_suffix_is_added() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', b'c', 0xff]));
+        let sidecar = with_suffix(&path, "-wal");
+        assert_eq!(sidecar.as_os_str().as_encoded_bytes().last(), Some(&b'l'));
+        assert_eq!(
+            sidecar.as_os_str().as_encoded_bytes()[..2],
+            path.as_os_str().as_encoded_bytes()[..2]
+        );
     }
 
     #[test]

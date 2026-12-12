@@ -242,7 +242,11 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
     // An allowed finding keeps its evidence but not its remedy: telling the
     // user to replace a package they have just reviewed and allowed would
     // contradict the reason they wrote.
-    let actionable = report.findings.is_empty() || report.findings.iter().any(|f| !f.allowed);
+    let actionable = report.findings.is_empty()
+        || report
+            .findings
+            .iter()
+            .any(|finding| !finding.allowed && !finding.is_baselined());
     if !report.upgrades.is_empty() && actionable {
         out.push_str(&render_advice(&report.upgrades, &report.version));
     }
@@ -270,11 +274,31 @@ fn render_advice(upgrades: &[Upgrade], version: &str) -> String {
         }
 
         if !upgrade.fixed.is_empty() {
-            let shown: Vec<&str> = upgrade.fixed.iter().take(3).map(String::as_str).collect();
-            let extra = upgrade.fixed.len().saturating_sub(shown.len());
-            let mut line = format!("fixed in {}", shown.join(", "));
-            if extra > 0 {
-                line.push_str(&format!(" (+{extra} more)"));
+            // The version to act on is the one that closes every advisory, not
+            // the first one OSV listed.
+            let target = upgrade
+                .recommended
+                .as_deref()
+                .or_else(|| upgrade.fixed.first().map(String::as_str))
+                .unwrap_or_default();
+            let others: Vec<&str> = upgrade
+                .fixed
+                .iter()
+                .map(String::as_str)
+                .filter(|version| *version != target)
+                .take(3)
+                .collect();
+            let extra = upgrade
+                .fixed
+                .len()
+                .saturating_sub(others.len())
+                .saturating_sub(1);
+            let mut line = format!("fixed in {target}");
+            if !others.is_empty() {
+                line.push_str(&format!(" (also {})", others.join(", ")));
+                if extra > 0 {
+                    line.push_str(&format!(" (+{extra} more)"));
+                }
             }
             if !upgrade.fixes.is_empty() {
                 let shown: Vec<&str> = upgrade.fixes.iter().take(3).map(String::as_str).collect();
@@ -284,7 +308,7 @@ fn render_advice(upgrades: &[Upgrade], version: &str) -> String {
                     line.push_str(&format!(" (+{extra})"));
                 }
             }
-            if leading_number(&upgrade.fixed[0]) != current {
+            if leading_number(target) != current {
                 line.push_str("   (major jump, may break)");
             }
             out.push_str(&format!("    {line}\n"));
@@ -690,7 +714,11 @@ pub fn render_audit_human(report: &AuditReport, color: bool) -> String {
 pub fn render_audit_human_with(report: &AuditReport, color: bool, fail_on: Severity) -> String {
     render_tree(TreeView {
         header: format!("{} (every installed package)", report.lockfile),
-        empty: "lockfile has no packages".to_string(),
+        empty: if report.errors.is_empty() {
+            "lockfile has no packages".to_string()
+        } else {
+            "no package could be checked".to_string()
+        },
         noun: "package audited",
         plural: "packages audited",
         packages: &report.packages,
@@ -725,7 +753,10 @@ fn render_tree_advice(packages: &[PackageReport]) -> Option<String> {
         .filter(|package| {
             !package.upgrades.is_empty()
                 && (package.findings.is_empty()
-                    || package.findings.iter().any(|finding| !finding.allowed))
+                    || package
+                        .findings
+                        .iter()
+                        .any(|finding| !finding.allowed && !finding.is_baselined()))
         })
         .collect();
     if advised.is_empty() {
@@ -744,7 +775,11 @@ fn render_tree_advice(packages: &[PackageReport]) -> Option<String> {
             let subject = format!("{} {}", package.name, package.version);
             let action = if let Some(replacement) = &upgrade.replace_with {
                 format!("→ {replacement}")
-            } else if let Some(fixed) = upgrade.fixed.first() {
+            } else if let Some(fixed) = upgrade
+                .recommended
+                .as_deref()
+                .or_else(|| upgrade.fixed.first().map(String::as_str))
+            {
                 let mut line = format!("→ {fixed}");
                 if !upgrade.fixes.is_empty() {
                     let shown: Vec<&str> =
@@ -794,6 +829,17 @@ fn render_tree(view: TreeView<'_>) -> String {
                 format!("{}@{}", package.name, package.version),
                 paint(severity.label(), verdict_color(severity), view.color)
             ));
+        }
+        // A clean line must not imply the disabled signals were checked.
+        let mut missing: Vec<&str> = view
+            .packages
+            .iter()
+            .flat_map(|package| package.not_checked.iter().copied())
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        if !missing.is_empty() {
+            out.push_str(&format!("\n  not checked: {}\n", missing.join(", ")));
         }
         for package in view.packages.iter().filter(|package| {
             package.verdict() > Severity::Info
@@ -1170,6 +1216,7 @@ mod tests {
             newest: newest.map(str::to_string),
             fixes: vec!["GHSA-a".to_string()],
             replace_with: None,
+            recommended: None,
         }
     }
 
@@ -1178,7 +1225,8 @@ mod tests {
         let report =
             report_with_upgrades(vec![upgrade(&["2.0.1", "1.2.3"], Some("3.0.0"))], "2.1.0");
         let out = render_human(&report, false);
-        assert!(out.contains("fixed in 2.0.1, 1.2.3"), "{out}");
+        assert!(out.contains("fixed in 2.0.1"), "{out}");
+        assert!(out.contains("also 1.2.3"), "{out}");
         assert!(out.contains("newest 3.0.0"), "{out}");
         assert!(out.contains("major jump, may break"), "{out}");
     }
@@ -1249,7 +1297,7 @@ mod tests {
         );
         let out = render_human(&report, false);
         assert!(
-            out.contains("fixed in 2.0.1, 2.0.2, 2.0.3 (+1 more)"),
+            out.contains("fixed in 2.0.1 (also 2.0.2, 2.0.3, 2.0.4)"),
             "{out}"
         );
     }
@@ -1444,6 +1492,20 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_tree_still_says_what_it_did_not_check() {
+        let mut audit = audit_report();
+        let mut clean = report(vec![]);
+        clean.not_checked = vec!["maintainers", "downloads"];
+        audit.packages = vec![clean];
+
+        let text = render_audit_human(&audit, false);
+        assert!(
+            text.contains("not checked: downloads, maintainers"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn audit_report_prints_notes_without_failing() {
         let mut audit = audit_report();
         audit.notes = vec!["1 JSR package(s) not audited".to_string()];
@@ -1458,6 +1520,18 @@ mod tests {
         let text = render_audit_human(&audit_report(), false);
         assert!(text.contains("lockfile has no packages"));
         assert!(text.contains("INFO (exit 0)"));
+    }
+
+    #[test]
+    fn an_empty_tree_with_errors_does_not_claim_there_were_no_packages() {
+        let mut audit = audit_report();
+        audit.errors = vec![crate::model::LockFetchError {
+            package: "pkg@1.0.0".to_string(),
+            message: "boom".to_string(),
+        }];
+        let text = render_audit_human(&audit, false);
+        assert!(text.contains("no package could be checked"), "{text}");
+        assert!(!text.contains("lockfile has no packages"), "{text}");
     }
 
     #[test]
@@ -1490,6 +1564,7 @@ mod tests {
             newest: None,
             fixes: Vec::new(),
             replace_with: Some("cross-env".to_string()),
+            recommended: None,
         }];
         let clean = report(vec![]);
         lock.new_packages = vec![clean, warn, high];

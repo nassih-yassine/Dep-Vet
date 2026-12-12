@@ -7,7 +7,7 @@ use crate::model::{InstallScript, Upgrade};
 use crate::osv::{Advisory, AdvisoryList, MAX_ADVISORIES};
 use crate::registry::PackageMeta;
 use crate::typosquat;
-use crate::version::leading_number;
+use crate::version::{compare_versions, leading_number};
 
 /// Shortest added dependency that can escalate `dependency-added` to WARN.
 const MIN_ACCUSABLE_NAME: usize = 5;
@@ -79,7 +79,7 @@ pub fn report_with_policy(
             .first_published_at
             .is_some_and(|first| now - first >= ESTABLISHED_AGE_DAYS * date::SECONDS_PER_DAY);
     let established = outmatched || aged;
-    let mut findings = assess(&meta, ecosystem, local, &profile, now);
+    let mut findings = assess_with(&meta, ecosystem, local, &profile, now, established);
     if let Some(finding) = confusion_finding(&meta, ecosystem) {
         findings.push(finding);
     }
@@ -150,7 +150,9 @@ pub fn report_with_policy(
     if profile.scorecard && meta.scorecard.is_none() && !not_checked.contains(&"scorecard") {
         not_checked.push("scorecard");
     }
-    if policy.needs_license() && meta.license.is_none() && !not_checked.contains(&"license") {
+    // A missing license is missing information whether or not the policy
+    // gates on it; silence would read as "no problem found".
+    if meta.license.is_none() && !not_checked.contains(&"license") {
         not_checked.push("license");
     }
 
@@ -283,6 +285,10 @@ fn upgrade_advice(
     let mut fixed: Vec<String> = Vec::new();
     let mut fixes: Vec<String> = Vec::new();
     let mut fix_unknown = false;
+    // The highest of each advisory's own lowest fix above the audited version.
+    // One bump then closes every advisory; the lowest union member may satisfy
+    // only the first one and leave the rest open.
+    let mut recommended: Option<String> = None;
 
     if let Some(list) = advisories {
         for advisory in &list.advisories {
@@ -294,6 +300,19 @@ fn upgrade_advice(
             if advisory.fixed_versions.is_empty() {
                 continue;
             }
+            let mut above: Vec<&String> = advisory
+                .fixed_versions
+                .iter()
+                .filter(|version| compare_versions(version, &meta.version).is_gt())
+                .collect();
+            above.sort_by(|left, right| compare_versions(left, right));
+            if let Some(first) = above.first()
+                && recommended
+                    .as_ref()
+                    .is_none_or(|current| compare_versions(first, current).is_gt())
+            {
+                recommended = Some((*first).clone());
+            }
             for version in &advisory.fixed_versions {
                 if !fixed.contains(version) {
                     fixed.push(version.clone());
@@ -303,9 +322,16 @@ fn upgrade_advice(
         }
     }
 
-    // Prefer the fix on the audited major line; keep OSV's order otherwise.
+    // Same-major fixes first, then ascending, so the display is stable and the
+    // closest versions lead.
     let current = leading_number(&meta.version);
-    fixed.sort_by_key(|version| (leading_number(version) != current) as u8);
+    fixed.sort_by(|left, right| {
+        let left_major = leading_number(left) != current;
+        let right_major = leading_number(right) != current;
+        left_major
+            .cmp(&right_major)
+            .then_with(|| compare_versions(left, right))
+    });
 
     // The newest hint exists only to act on an advisory; on its own it would
     // turn every report into an "out of date" nag.
@@ -326,6 +352,7 @@ fn upgrade_advice(
         newest,
         fixes,
         replace_with,
+        recommended,
     })
 }
 
@@ -779,7 +806,9 @@ pub fn advisories_hidden(hidden: usize) -> Finding {
 pub fn advisory_check_unavailable() -> Finding {
     Finding {
         id: "advisory-check-unavailable",
-        severity: Severity::Info,
+        // Not a clean run: the report says nothing about known vulnerabilities.
+        // WARN makes it visible and fails the default `--fail-on warn` gate.
+        severity: Severity::Warn,
         title: "advisory check unavailable".to_string(),
         detail: "OSV could not be reached, so this report says nothing about known vulnerabilities"
             .to_string(),
@@ -859,6 +888,18 @@ pub fn assess(
     local: &[String],
     profile: &Profile,
     now: i64,
+) -> Vec<Finding> {
+    assess_with(meta, ecosystem, local, profile, now, false)
+}
+
+/// Same as [`assess`] with the typosquat suppression decided by the caller.
+pub fn assess_with(
+    meta: &PackageMeta,
+    ecosystem: Ecosystem,
+    local: &[String],
+    profile: &Profile,
+    now: i64,
+    established: bool,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
@@ -1088,53 +1129,56 @@ pub fn assess(
         });
     }
 
-    let typosquat_high = match suspect {
-        Some(suspect) => {
-            let high = suspect.homoglyph || suspect.distance <= 1;
-            let reference = if suspect.local {
-                format!("'{}', which is already in your lockfile", suspect.candidate)
-            } else {
-                format!("the popular package '{}'", suspect.candidate)
-            };
-            let detail = if suspect.homoglyph {
-                format!("'{}' uses lookalike characters for {reference}", meta.name)
-            } else {
-                format!(
-                    "'{}' is {} edit(s) away from {reference}",
-                    meta.name, suspect.distance
-                )
-            };
-            findings.push(Finding {
-                id: "typosquat",
-                severity: if high { Severity::High } else { Severity::Warn },
-                title: if suspect.local {
-                    "name is close to a package you already use".to_string()
+    // An established package keeps its install scripts and its name; the
+    // typosquat finding is dropped below, so it must not make the scripts HIGH.
+    let typosquat_high = !established
+        && match suspect {
+            Some(suspect) => {
+                let high = suspect.homoglyph || suspect.distance <= 1;
+                let reference = if suspect.local {
+                    format!("'{}', which is already in your lockfile", suspect.candidate)
                 } else {
-                    "name is close to a popular package".to_string()
-                },
-                detail,
-                allowed: false,
-                evidence: vec![
-                    Evidence {
-                        label: "this package".to_string(),
-                        value: meta.name.clone(),
-                        url: Some(ecosystem.package_url(&meta.name, &meta.version)),
+                    format!("the popular package '{}'", suspect.candidate)
+                };
+                let detail = if suspect.homoglyph {
+                    format!("'{}' uses lookalike characters for {reference}", meta.name)
+                } else {
+                    format!(
+                        "'{}' is {} edit(s) away from {reference}",
+                        meta.name, suspect.distance
+                    )
+                };
+                findings.push(Finding {
+                    id: "typosquat",
+                    severity: if high { Severity::High } else { Severity::Warn },
+                    title: if suspect.local {
+                        "name is close to a package you already use".to_string()
+                    } else {
+                        "name is close to a popular package".to_string()
                     },
-                    Evidence {
-                        label: if suspect.local {
-                            "already installed".to_string()
-                        } else {
-                            "popular package".to_string()
+                    detail,
+                    allowed: false,
+                    evidence: vec![
+                        Evidence {
+                            label: "this package".to_string(),
+                            value: meta.name.clone(),
+                            url: Some(ecosystem.package_url(&meta.name, &meta.version)),
                         },
-                        value: suspect.candidate.to_string(),
-                        url: Some(ecosystem.project_url(suspect.candidate)),
-                    },
-                ],
-            });
-            high
-        }
-        None => false,
-    };
+                        Evidence {
+                            label: if suspect.local {
+                                "already installed".to_string()
+                            } else {
+                                "popular package".to_string()
+                            },
+                            value: suspect.candidate.to_string(),
+                            url: Some(ecosystem.project_url(suspect.candidate)),
+                        },
+                    ],
+                });
+                high
+            }
+            None => false,
+        };
 
     let package_age = meta
         .first_published_at

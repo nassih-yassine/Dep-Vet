@@ -69,7 +69,7 @@ impl MockRegistry {
                 };
                 recorded.lock().unwrap().push(RecordedRequest {
                     path: path.clone(),
-                    body,
+                    body: body.clone(),
                     headers,
                 });
                 let (status, body) = {
@@ -118,13 +118,39 @@ impl MockRegistry {
                 };
                 recorded.lock().unwrap().push(RecordedRequest {
                     path: path.clone(),
-                    body,
+                    body: body.clone(),
                     headers,
                 });
-                let reply = routes.get(&path).cloned().unwrap_or(Reply {
-                    status: 404,
-                    body: b"{\"error\":\"Not found\"}".to_vec(),
-                    headers: Vec::new(),
+                let reply = routes.get(&path).cloned().unwrap_or_else(|| {
+                    // Every test registry is also a working OSV with no
+                    // advisories unless the test says otherwise, so a test
+                    // about something else is not an incomplete audit.
+                    if path == "/v1/querybatch" {
+                        let count = serde_json::from_slice::<serde_json::Value>(body.as_bytes())
+                            .ok()
+                            .and_then(|value| {
+                                value
+                                    .get("queries")
+                                    .and_then(|queries| queries.as_array())
+                                    .map(|queries| queries.len())
+                            })
+                            .unwrap_or(0);
+                        let results: Vec<serde_json::Value> = (0..count)
+                            .map(|_| serde_json::json!({"vulns": []}))
+                            .collect();
+                        return Reply {
+                            status: 200,
+                            body: serde_json::json!({"results": results})
+                                .to_string()
+                                .into_bytes(),
+                            headers: Vec::new(),
+                        };
+                    }
+                    Reply {
+                        status: 404,
+                        body: b"{\"error\":\"Not found\"}".to_vec(),
+                        headers: Vec::new(),
+                    }
                 });
                 let reason = match reply.status {
                     200 => "OK",
@@ -167,7 +193,7 @@ impl MockRegistry {
                 };
                 recorded.lock().unwrap().push(RecordedRequest {
                     path: path.clone(),
-                    body,
+                    body: body.clone(),
                     headers,
                 });
                 let (status, body) = routes.get(&path).cloned().unwrap_or_else(|| {
@@ -180,6 +206,27 @@ impl MockRegistry {
                         (200, br#"{"vulnerabilities":[]}"#.to_vec())
                     } else if path.starts_with("/v3alpha/projects/") {
                         (200, br#"{}"#.to_vec())
+                    } else if path == "/v1/querybatch" {
+                        // A working OSV with no advisories, sized to the query
+                        // batch, unless the test overrides the path.
+                        let count = serde_json::from_slice::<serde_json::Value>(body.as_bytes())
+                            .ok()
+                            .and_then(|value| {
+                                value
+                                    .get("queries")
+                                    .and_then(|queries| queries.as_array())
+                                    .map(|queries| queries.len())
+                            })
+                            .unwrap_or(0);
+                        let results: Vec<serde_json::Value> = (0..count)
+                            .map(|_| serde_json::json!({"vulns": []}))
+                            .collect();
+                        (
+                            200,
+                            serde_json::json!({"results": results})
+                                .to_string()
+                                .into_bytes(),
+                        )
                     } else {
                         (404, b"{\"error\":\"Not found\"}".to_vec())
                     }
@@ -351,6 +398,7 @@ struct PackageFixture<'a> {
     publisher: &'a str,
     maintainers: &'a [&'a str],
     license: Option<&'a str>,
+    repository: Option<&'a str>,
 }
 
 impl<'a> PackageFixture<'a> {
@@ -364,10 +412,15 @@ impl<'a> PackageFixture<'a> {
             publisher: "alice",
             maintainers: &["alice"],
             license: Some("MIT"),
+            repository: Some("https://github.com/alice/repo"),
         }
     }
 
     fn to_json(&self) -> String {
+        let repository = match self.repository {
+            Some(url) => format!(r#""repository": {{ "type": "git", "url": "{url}" }},"#),
+            None => String::new(),
+        };
         let maintainers: Vec<String> = self
             .maintainers
             .iter()
@@ -383,7 +436,7 @@ impl<'a> PackageFixture<'a> {
                     "modified": "{published}",
                     "{version}": "{published}"
                 }},
-                "repository": {{ "type": "git", "url": "https://github.com/alice/repo" }},
+                {repository}
                 "versions": {{
                     "{version}": {{
                         "scripts": {scripts},
@@ -438,7 +491,22 @@ fn pypi_registry(name: &str, body: &str) -> MockRegistry {
 }
 
 fn registry_with(packages: &[PackageFixture<'_>], downloads: Option<u64>) -> MockRegistry {
-    registry_and_osv(packages, downloads, 200, NO_ADVISORIES, None)
+    // No explicit OSV route: the mock answers the batch with one empty result
+    // per query, so the package count is always right.
+    let mut routes = HashMap::new();
+    for package in packages {
+        routes.insert(package.route(), (200, package.to_json()));
+        if let Some(count) = downloads {
+            routes.insert(
+                format!(
+                    "/downloads/last-week/{}",
+                    package.route().trim_start_matches('/')
+                ),
+                (200, format!("{{\"downloads\":{count}}}")),
+            );
+        }
+    }
+    MockRegistry::start(routes)
 }
 
 fn registry_and_osv(
@@ -2511,10 +2579,13 @@ fn fail_on_high_still_fails_on_a_high_finding() {
 
 #[test]
 fn fail_on_info_fails_a_lone_info_finding() {
-    let package = PackageFixture::clean("quiet-pkg");
-    let registry = registry_and_osv(&[package], None, 500, "{}", None);
+    let package = PackageFixture {
+        repository: None,
+        ..PackageFixture::clean("quiet-pkg")
+    };
+    let registry = registry_with(&[package], None);
 
-    // The advisory gap is an INFO finding, so the default threshold passes.
+    // A missing repository is INFO, so the default threshold passes.
     registry
         .command()
         .args(["npm", "quiet-pkg"])
@@ -3427,13 +3498,25 @@ fn version_exits_zero() {
 }
 
 #[test]
-fn help_shows_the_wordmark() {
-    binary()
+fn help_leads_with_usage_and_keeps_the_wordmark_out() {
+    let output = binary()
         .arg("--help")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("THE DEPENDENCY TRUST PROTOCOL"))
-        .stdout(predicate::str::contains("ZERO BLIND TRUST"));
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(!text.contains("THE DEPENDENCY TRUST PROTOCOL"), "{text}");
+    let usage_line = text
+        .lines()
+        .position(|line| line.starts_with("Usage:"))
+        .expect("usage line");
+    assert!(
+        usage_line < 5,
+        "usage should lead, found at line {usage_line}"
+    );
+    assert!(text.contains("Examples:"), "{text}");
 }
 
 #[test]
@@ -3799,7 +3882,7 @@ fn audit_block_suggests_fixes_and_keeps_the_exit_code() {
 }
 
 #[test]
-fn advisory_failure_is_reported_without_failing_the_run() {
+fn advisory_failure_is_reported_and_fails_the_default_gate() {
     let package = PackageFixture::clean("offline-osv-pkg");
     let registry = registry_and_osv(&[package], None, 500, "{}", None);
 
@@ -3807,7 +3890,7 @@ fn advisory_failure_is_reported_without_failing_the_run() {
         .command()
         .args(["npm", "offline-osv-pkg"])
         .assert()
-        .code(0)
+        .code(1)
         .stdout(predicate::str::contains("advisory check unavailable"))
         .stdout(predicate::str::contains(
             "says nothing about known vulnerabilities",
@@ -5324,7 +5407,7 @@ fn scoped_packages_get_downloads_one_at_a_time() {
         .current_dir(repo.path())
         .args(["audit", "package-lock.json", "--json"])
         .assert()
-        .code(0)
+        .code(1)
         .get_output()
         .stdout
         .clone();
@@ -5370,7 +5453,7 @@ fn a_failed_osv_batch_marks_every_package_incomplete() {
         .current_dir(repo.path())
         .args(["audit", "package-lock.json", "--json"])
         .assert()
-        .code(0)
+        .code(1)
         .get_output()
         .stdout
         .clone();
@@ -6905,7 +6988,7 @@ fn inspect_jsr_is_honestly_unavailable() {
 #[test]
 fn a_deeply_popular_package_is_not_a_typosquat() {
     let package = PackageFixture::clean("next");
-    let registry = registry_and_osv(&[package], Some(98_000_000), 200, "{}", None);
+    let registry = registry_and_osv(&[package], Some(98_000_000), 200, NO_ADVISORIES, None);
 
     registry
         .command()
@@ -8337,7 +8420,10 @@ fn maven_dependency_tree_is_audited_as_a_tree() {
     }
     routes.insert(
         "/v1/querybatch".to_string(),
-        (200, NO_ADVISORIES.to_string()),
+        (
+            200,
+            r#"{"results":[{"vulns":[]},{"vulns":[]}]}"#.to_string(),
+        ),
     );
     let registry = MockRegistry::start(routes);
 

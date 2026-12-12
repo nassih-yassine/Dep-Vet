@@ -4,7 +4,13 @@
   "title": "dep-vet audit report",
   "description": "Output of `dep-vet audit <lockfile> --format json`. Fields may be added for new ecosystems or signals; existing fields are not removed or renamed within a major version. Consumers should ignore unknown keys. `verdict` is the worst severity found and `exit_code` is what the process returned.",
   "type": "object",
-  "required": ["lockfile", "packages", "errors", "verdict", "exit_code"],
+  "required": [
+    "lockfile",
+    "packages",
+    "errors",
+    "verdict",
+    "exit_code"
+  ],
   "properties": {
     "lockfile": {
       "type": "string",
@@ -12,21 +18,32 @@
     },
     "packages": {
       "type": "array",
-      "items": { "$ref": "#/$defs/package" }
+      "items": {
+        "$ref": "#/$defs/package"
+      }
     },
     "errors": {
       "type": "array",
       "description": "Lockfile or registry failures that prevented a verdict.",
-      "items": { "type": "object" }
+      "items": {
+        "type": "object"
+      }
     },
     "notes": {
       "type": "array",
-      "items": { "type": "string" },
+      "items": {
+        "type": "string"
+      },
       "description": "Deliberate omissions that do not affect the verdict. Omitted when empty."
     },
     "verdict": {
       "type": "string",
-      "enum": ["ok", "info", "warn", "critical"]
+      "enum": [
+        "ok",
+        "info",
+        "warn",
+        "critical"
+      ]
     },
     "exit_code": {
       "type": "integer",
@@ -62,27 +79,77 @@
         "findings"
       ],
       "properties": {
-        "ecosystem": { "type": "string" },
-        "name": { "type": "string" },
-        "version": { "type": "string" },
-        "first_published_at": { "type": ["integer", "null"], "description": "Unix seconds." },
-        "published_at": { "type": ["integer", "null"], "description": "Unix seconds for the installed version." },
-        "weekly_downloads": { "type": ["integer", "null"] },
-        "maintainers": { "type": "array", "items": { "type": "string" } },
-        "publisher": { "type": ["string", "null"] },
+        "ecosystem": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "first_published_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Unix seconds."
+        },
+        "published_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Unix seconds for the installed version."
+        },
+        "weekly_downloads": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maintainers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "publisher": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "install_scripts": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["name", "command"],
+            "required": [
+              "name",
+              "command"
+            ],
             "properties": {
-              "name": { "type": "string" },
-              "command": { "type": "string" }
+              "name": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              }
             }
           }
         },
-        "repository": { "type": ["string", "null"] },
-        "deprecated": { "type": ["string", "null"] },
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deprecated": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "provenance": {
           "type": "string",
           "description": "Presence of an attestation, never a cryptographic verdict in this field."
@@ -94,25 +161,106 @@
         "scorecard": {
           "type": "object",
           "properties": {
-            "overall": { "type": ["number", "null"] },
-            "date": { "type": ["string", "null"] },
+            "overall": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "date": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "checks": {
               "type": "array",
               "items": {
                 "type": "object",
                 "properties": {
-                  "name": { "type": "string" },
-                  "score": { "type": "number" }
+                  "name": {
+                    "type": "string"
+                  },
+                  "score": {
+                    "type": "number"
+                  }
                 }
               }
             }
           }
         },
-        "license": { "type": ["string", "null"] },
-        "advisories": { "type": "array", "items": { "type": "object" } },
-        "hidden_advisories": { "type": "integer" },
-        "registry_url": { "type": ["string", "null"] },
-        "findings": { "type": "array", "items": { "type": "object" } }
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "advisories": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "hidden_advisories": {
+          "type": "integer"
+        },
+        "registry_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "upgrades": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/upgrade"
+          }
+        }
+      }
+    },
+    "upgrade": {
+      "type": "object",
+      "description": "Actionable advice for this package. `recommended` is the version that closes every advisory at once.",
+      "properties": {
+        "fixed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fix_unknown": {
+          "type": "boolean"
+        },
+        "newest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "replace_with": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recommended": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     }
   }

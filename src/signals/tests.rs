@@ -729,6 +729,48 @@ fn a_typosquat_with_an_advisory_keeps_both_facts() {
 }
 
 #[test]
+fn the_recommended_version_closes_every_advisory() {
+    let list = AdvisoryList {
+        advisories: vec![
+            fixed_advisory("GHSA-a", &["1.0.1"]),
+            fixed_advisory("GHSA-b", &["1.0.3"]),
+            fixed_advisory("GHSA-c", &["1.0.2"]),
+        ],
+        hidden: 0,
+        stale_seconds: None,
+        threat_error: None,
+    };
+
+    let report = advice_report(meta(), Some(&list));
+    let upgrade = &report.upgrades[0];
+    assert_eq!(upgrade.recommended.as_deref(), Some("1.0.3"));
+    // The full list stays for display, sorted ascending on the same major.
+    assert_eq!(
+        upgrade.fixed,
+        vec![
+            "1.0.1".to_string(),
+            "1.0.2".to_string(),
+            "1.0.3".to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_backported_fix_uses_that_advisory_own_minimum() {
+    // One advisory lists fixes on 1.x and 2.x. Its own lowest fix above the
+    // audited version is 1.0.1, so no major jump is needed.
+    let list = AdvisoryList {
+        advisories: vec![fixed_advisory("GHSA-a", &["1.0.1", "2.0.0"])],
+        hidden: 0,
+        stale_seconds: None,
+        threat_error: None,
+    };
+
+    let report = advice_report(meta(), Some(&list));
+    assert_eq!(report.upgrades[0].recommended.as_deref(), Some("1.0.1"));
+}
+
+#[test]
 fn an_old_plain_package_is_clean() {
     let findings = assess(&meta(), Ecosystem::Npm, &[], &Profile::NPM, NOW);
     assert!(findings.is_empty(), "unexpected findings: {findings:?}");
@@ -814,7 +856,10 @@ fn a_profile_can_switch_a_signal_off_and_say_so() {
     assert!(!findings.iter().any(|finding| finding.id == "typosquat"));
 
     let report = report(meta, Ecosystem::Npm, None, None, &[], partial, NOW);
-    assert_eq!(report.not_checked, vec!["typosquat", "scorecard"]);
+    assert_eq!(
+        report.not_checked,
+        vec!["typosquat", "scorecard", "license"]
+    );
 }
 
 #[test]
@@ -828,7 +873,8 @@ fn go_reports_its_missing_signals_and_suppresses_repository_noise() {
             "repository",
             "downloads",
             "dependency history",
-            "scorecard"
+            "scorecard",
+            "license"
         ]
     );
     assert!(
@@ -879,7 +925,7 @@ fn pypi_reports_its_missing_signals() {
     let report = report(meta(), Ecosystem::Pypi, None, None, &[], Profile::PYPI, NOW);
     assert_eq!(
         report.not_checked,
-        vec!["maintainers", "downloads", "scorecard"]
+        vec!["maintainers", "downloads", "scorecard", "license"]
     );
     assert_eq!(report.ecosystem, Ecosystem::Pypi);
 }
@@ -1225,8 +1271,24 @@ fn missing_repository_is_only_info() {
     meta.repository = None;
     let findings = assess(&meta, Ecosystem::Npm, &[], &Profile::NPM, NOW);
     assert_eq!(ids(&findings), vec!["no-repository"]);
+    // Give it an answered advisory lookup, so only the repository is missing.
+    let answered = AdvisoryList {
+        advisories: Vec::new(),
+        hidden: 0,
+        stale_seconds: None,
+        threat_error: None,
+    };
     assert_eq!(
-        report(meta, Ecosystem::Npm, None, None, &[], Profile::NPM, NOW).exit_code(),
+        report(
+            meta,
+            Ecosystem::Npm,
+            None,
+            Some(&answered),
+            &[],
+            Profile::NPM,
+            NOW
+        )
+        .exit_code(),
         0
     );
 }
@@ -1374,12 +1436,16 @@ fn a_low_advisory_is_informational() {
 }
 
 #[test]
-fn an_unreachable_osv_is_flagged_but_does_not_fail_the_run() {
+fn an_unreachable_osv_is_never_a_clean_run() {
     let report = report(meta(), Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
-    assert_eq!(report.exit_code(), 0);
+    assert_eq!(
+        report.exit_code(),
+        1,
+        "a report without advisories is not clean"
+    );
     assert_eq!(report.findings.len(), 1);
     assert_eq!(report.findings[0].id, "advisory-check-unavailable");
-    assert_eq!(report.findings[0].severity, Severity::Info);
+    assert_eq!(report.findings[0].severity, Severity::Warn);
 }
 
 #[test]
@@ -1709,7 +1775,7 @@ fn policy_license_lists_split_allow_and_deny() {
 }
 
 #[test]
-fn an_unknown_license_is_not_checked_when_policy_needs_it() {
+fn an_unknown_license_is_always_not_checked() {
     let policy = crate::allowlist::Policy {
         allowed_licenses: vec!["MIT".to_string()],
         ..crate::allowlist::Policy::default()
@@ -1742,7 +1808,10 @@ fn an_unknown_license_is_not_checked_when_policy_needs_it() {
         NOW,
         &crate::allowlist::Policy::default(),
     );
-    assert!(!report.not_checked.contains(&"license"));
+    assert!(
+        report.not_checked.contains(&"license"),
+        "a missing license is always reported as not checked"
+    );
 }
 
 fn report_meta_young() -> PackageMeta {
