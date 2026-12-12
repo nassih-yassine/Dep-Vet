@@ -4531,7 +4531,7 @@ fn pypi_wheel_release_is_clean_and_says_what_it_cannot_check() {
         .args(["pypi", "flask"])
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("pypi/flask@3.1.0"))
+        .stdout(predicate::str::contains("flask@3.1.0 · pypi"))
         .stdout(predicate::str::contains("not checked"))
         .stdout(predicate::str::contains("maintainers, downloads"));
 }

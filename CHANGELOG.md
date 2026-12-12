@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 — 2026-12-12
 
 - **The human report answers first.** A single package now opens with
   `name@version · ecosystem`, the verdict and a finding count on the next line,
