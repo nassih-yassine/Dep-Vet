@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`fix` ignores findings you allowed.** It planned a replacement for a
+  typosquat that `.depvet.toml` (or a baseline) had already accepted, so
+  `fix Cargo.lock` on dep-vet's own tree offered to swap `unarray` for
+  `ndarray`. Accepted findings now produce no plan entry.
+
 ## 1.5.0 — 2026-12-12
 
 - **The human report answers first.** A single package now opens with

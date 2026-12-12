@@ -71,7 +71,24 @@ fn gather(
     for report in &mut reports {
         allowlist.apply(report);
     }
+    // An allowed or baselined finding needs no fix. Without this, `fix` was
+    // planning `npm install` (or a replacement) for a finding the report had
+    // already accepted with a reason.
+    drop_accepted_upgrades(&mut reports);
     Ok((reports, errors))
+}
+
+fn drop_accepted_upgrades(reports: &mut [PackageReport]) {
+    for report in reports {
+        if !report.findings.is_empty()
+            && report
+                .findings
+                .iter()
+                .all(|finding| finding.allowed || finding.is_baselined())
+        {
+            report.upgrades.clear();
+        }
+    }
 }
 
 /// What the user asked `fix` to do.
@@ -289,6 +306,52 @@ mod tests {
         let failures = apply_plan(&plan_with(&["a", "b"]), &mut runner);
         assert_eq!(failures, vec![("a".to_string(), 7)]);
         assert_eq!(runner.calls.len(), 1, "must not continue after a failure");
+    }
+
+    #[test]
+    fn an_allowed_finding_does_not_produce_a_plan_entry() {
+        let mut report = dep_vet::model::PackageReport {
+            ecosystem: dep_vet::model::Ecosystem::Npm,
+            name: "crossenv".to_string(),
+            version: "0.0.2-security".to_string(),
+            first_published_at: None,
+            published_at: None,
+            weekly_downloads: None,
+            maintainers: Vec::new(),
+            publisher: None,
+            install_scripts: Vec::new(),
+            repository: None,
+            deprecated: None,
+            provenance: dep_vet::model::Provenance::Unavailable,
+            attestation_subject_matches: None,
+            attestation: None,
+            advisories: Vec::new(),
+            hidden_advisories: 0,
+            not_checked: Vec::new(),
+            registry_url: String::new(),
+            review_url: None,
+            upgrades: vec![dep_vet::model::Upgrade {
+                fixed: Vec::new(),
+                fix_unknown: false,
+                newest: None,
+                fixes: Vec::new(),
+                replace_with: Some("cross-env".to_string()),
+                recommended: None,
+            }],
+            dependency_paths: Vec::new(),
+            findings: vec![dep_vet::model::Finding {
+                id: "typosquat",
+                severity: dep_vet::model::Severity::Info,
+                title: "name is close to a popular package".to_string(),
+                detail: "allowed by .depvet.toml".to_string(),
+                allowed: true,
+                evidence: Vec::new(),
+            }],
+            scorecard: None,
+            license: None,
+        };
+        drop_accepted_upgrades(std::slice::from_mut(&mut report));
+        assert!(report.upgrades.is_empty());
     }
 
     #[test]
