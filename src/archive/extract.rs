@@ -72,7 +72,7 @@ pub struct ExtractedFile {
     pub text: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Extracted {
     pub files: Vec<ExtractedFile>,
     pub entries: usize,

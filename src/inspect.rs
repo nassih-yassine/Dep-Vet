@@ -33,7 +33,7 @@ pub enum Integrity {
     Mismatch { expected: String, actual: String },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Prepared {
     pub url: String,
     pub kind: ArchiveKind,
@@ -1191,6 +1191,41 @@ fn integrity_label(integrity: &Integrity) -> String {
     }
 }
 
+fn normalize_archive_paths(prepared: &mut Prepared) {
+    let Some(prefix) = archive_root(&prepared.extracted.files) else {
+        return;
+    };
+    let strip = |path: &mut String| {
+        if let Some(rest) = path.strip_prefix(&prefix) {
+            *path = rest.trim_start_matches('/').to_string();
+        }
+    };
+    for file in &mut prepared.extracted.files {
+        strip(&mut file.path);
+    }
+    for path in &mut prepared.extracted.binaries {
+        strip(path);
+    }
+    for path in &mut prepared.extracted.oversize_files {
+        strip(path);
+    }
+}
+
+fn archive_root(files: &[crate::archive::ExtractedFile]) -> Option<String> {
+    let first = files.first()?.path.split_once('/')?.0;
+    if first.is_empty() {
+        return None;
+    }
+    files
+        .iter()
+        .all(|file| {
+            file.path
+                .strip_prefix(first)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .then(|| first.to_string())
+}
+
 fn compare_files(
     old: &[crate::archive::ExtractedFile],
     new: &[crate::archive::ExtractedFile],
@@ -1684,6 +1719,14 @@ pub fn build_diff(
     old_advisories: Option<&crate::osv::AdvisoryList>,
     new_advisories: Option<&crate::osv::AdvisoryList>,
 ) -> DiffReport {
+    // Archives wrap everything in one root (`package/`, `name-version/`).
+    // Comparing full paths makes every file look new, so strip it once.
+    let mut old = old.clone();
+    let mut new = new.clone();
+    normalize_archive_paths(&mut old);
+    normalize_archive_paths(&mut new);
+    let old = &old;
+    let new = &new;
     let (added, removed, modified, unchanged) =
         compare_files(&old.extracted.files, &new.extracted.files);
 

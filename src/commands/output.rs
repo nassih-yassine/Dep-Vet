@@ -25,8 +25,19 @@ pub fn emit_package(cli: &Cli, json: bool, report: &PackageReport) -> anyhow::Re
 
 /// Refuse to write a report over the lockfile it was built from.
 pub fn ensure_distinct(input: &std::path::Path, output: &std::path::Path) -> anyhow::Result<()> {
-    let input = std::path::absolute(input).unwrap_or_else(|_| input.to_path_buf());
-    let output = std::path::absolute(output).unwrap_or_else(|_| output.to_path_buf());
+    // `absolute` does not resolve symlinks; canonicalize does when the path
+    // exists. For a new output, resolve its parent so `dir/../lock` is caught.
+    let resolve = |path: &std::path::Path| {
+        path.canonicalize().unwrap_or_else(|_| {
+            let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+            match parent.canonicalize() {
+                Ok(parent) => parent.join(path.file_name().unwrap_or_default()),
+                Err(_) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+            }
+        })
+    };
+    let input = resolve(input);
+    let output = resolve(output);
     if input == output {
         anyhow::bail!(
             "refusing to overwrite the input lockfile {}; choose another output path",

@@ -337,6 +337,25 @@ fn scan_text(path: &str, body: &str) -> Result<(usize, Vec<Finding>), McpConfigE
             raw.entry(name.clone()).or_insert_with(|| value.clone());
         }
     }
+    // `claude mcp add -s local` writes project-scoped servers under
+    // `projects.<path>.mcpServers` in ~/.claude.json. Ignoring them reported
+    // the most common Claude location as clean.
+    if let Some(projects) = document
+        .get("projects")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (project, entry) in projects {
+            for key in ["mcpServers", "servers"] {
+                let Some(map) = entry.get(key).and_then(serde_json::Value::as_object) else {
+                    continue;
+                };
+                for (name, value) in map {
+                    raw.entry(format!("{name} (project {project})"))
+                        .or_insert_with(|| value.clone());
+                }
+            }
+        }
+    }
 
     let mut findings = Vec::new();
     let mut text_findings = 0;
@@ -1082,6 +1101,20 @@ mod tests {
             windows
                 .iter()
                 .any(|path| path == &appdata.join("Code/User/mcp.json"))
+        );
+    }
+
+    #[test]
+    fn project_scoped_servers_in_claude_json_are_scanned() {
+        let body = r#"{"projects":{"/tmp/app":{"mcpServers":{
+            "leaky":{"command":"node","env":{"OPENAI_API_KEY":"sk-1234567890abcdef"}}}}}}"#;
+        let (servers, findings) = scan_json(body);
+        assert_eq!(servers, 1, "{findings:?}");
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.id == "mcp-plaintext-secret"),
+            "{findings:?}"
         );
     }
 

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`diff` compares files inside the archive root**, not full paths. A routine
+  PyPI/crates/Go bump no longer reports every file as both added and removed.
+- **`-o` and `--write-baseline` refuse a symlink that points at the lockfile.**
+  The check now canonicalizes both sides, so a link cannot destroy the input.
+- **`watch` ignores read events**, so the audit's own read of the lockfile no
+  longer re-triggers it forever.
+- **`mcp-config` scans project-scoped servers** under `projects.*.mcpServers`
+  in `~/.claude.json`, where `claude mcp add -s local` writes them.
+- **`license` is always present in JSON**, `null` when the registry has none,
+  matching the shipped schema.
+- **Sigstore crates moved to 0.18.0 together.**
+
 - **Maven root management interpolates its own properties**, and an inherited
   dependency re-declared by the child no longer shows a phantom conflict.
 - **`inspect` refuses a routed PyPI name** instead of sending it to pypi.org:

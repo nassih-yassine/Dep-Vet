@@ -835,8 +835,7 @@ pub struct PackageReport {
     /// not checked, never a clean score.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scorecard: Option<crate::scorecard::Scorecard>,
-    /// SPDX-normalised license from the registry, when it published one.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// SPDX-normalised license from the registry; `null` when it published none.
     pub license: Option<String>,
     pub advisories: Vec<Advisory>,
     /// Advisories skipped after the per-run cap.

@@ -11,7 +11,7 @@ use sigstore_types::Bundle;
 use std::sync::OnceLock;
 
 /// What cryptographic verification could establish.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ProvenanceReport {
     /// `verified` or `unverified`. There is no "probably".
     pub status: &'static str,

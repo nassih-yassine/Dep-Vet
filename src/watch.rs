@@ -68,6 +68,11 @@ pub fn watch(
 
 /// True when the event touches the watched file, not a sibling in its folder.
 pub fn is_target(event: &notify::Event, target: &Path) -> bool {
+    // Our own audit opens and reads the lockfile; an Access event would make
+    // watch re-audit its own read forever.
+    if matches!(event.kind, notify::EventKind::Access(_)) {
+        return false;
+    }
     event.paths.iter().any(|path| same_file(path, target))
 }
 
