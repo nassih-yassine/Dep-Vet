@@ -125,6 +125,17 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
             }
         }
     }
+    // A lockfile whose root entry lists no dependencies still has a graph;
+    // start from every package nothing depends on.
+    if roots.is_empty() {
+        let reached: std::collections::HashSet<&str> =
+            edges.iter().map(|edge| edge.to.as_str()).collect();
+        roots = nodes
+            .keys()
+            .filter(|path| !reached.contains(path.as_str()))
+            .cloned()
+            .collect();
+    }
     roots.sort();
     roots.dedup();
     for path in &roots {
@@ -286,6 +297,470 @@ pub fn cargo_from_lock(body: &str) -> Result<DependencyGraph, String> {
         roots,
         unresolved,
     })
+}
+
+/// Build a graph for a lockfile format that records dependency edges.
+/// Formats without edges (go.mod, gradle) return an explicit error.
+pub fn tree_from_lock(
+    format: &crate::lockfile::Format,
+    body: &str,
+) -> Result<DependencyGraph, String> {
+    use crate::lockfile::Format;
+    match format {
+        Format::Npm => npm_from_package_lock(body),
+        Format::Cargo => cargo_from_lock(body),
+        Format::Yarn => yarn_from_lock(body),
+        Format::Composer => composer_from_lock(body),
+        Format::Poetry => poetry_from_lock(body),
+        Format::Uv => uv_from_lock(body),
+        Format::NugetLock => nuget_from_lock(body),
+        Format::Gemfile => gemfile_from_lock(body),
+        other => Err(format!(
+            "{other:?} records no dependency edges; tree cannot graph it"
+        )),
+    }
+}
+
+fn graph_from(nodes: Vec<DependencyNode>, edges: Vec<DependencyEdge>) -> DependencyGraph {
+    let reached: std::collections::HashSet<&str> =
+        edges.iter().map(|edge| edge.to.as_str()).collect();
+    let mut roots: Vec<String> = nodes
+        .iter()
+        .filter(|node| !reached.contains(node.path.as_str()))
+        .map(|node| node.path.clone())
+        .collect();
+    roots.sort();
+    let root_set: std::collections::HashSet<&str> = roots.iter().map(String::as_str).collect();
+    let mut nodes = nodes;
+    for node in &mut nodes {
+        node.direct = root_set.contains(node.path.as_str());
+    }
+    DependencyGraph {
+        nodes,
+        edges,
+        roots,
+        unresolved: Vec::new(),
+    }
+}
+
+fn node(name: &str, version: &str) -> DependencyNode {
+    DependencyNode {
+        name: name.to_string(),
+        version: version.to_string(),
+        path: format!("{name}@{version}"),
+        direct: false,
+        dev: false,
+        optional: false,
+    }
+}
+
+fn composer_from_lock(body: &str) -> Result<DependencyGraph, String> {
+    #[derive(serde::Deserialize)]
+    struct Document {
+        #[serde(default)]
+        packages: Vec<Package>,
+        #[serde(default, rename = "packages-dev")]
+        packages_dev: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+        #[serde(default)]
+        require: std::collections::BTreeMap<String, String>,
+    }
+
+    let document: Document =
+        serde_json::from_str(body).map_err(|error| format!("invalid composer.lock: {error}"))?;
+    let packages: Vec<&Package> = document
+        .packages
+        .iter()
+        .chain(&document.packages_dev)
+        .collect();
+    if packages.is_empty() {
+        return Err("composer.lock has no packages".to_string());
+    }
+    let mut by_name: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for package in &packages {
+        by_name.insert(package.name.to_ascii_lowercase(), package.version.clone());
+    }
+    let mut nodes = Vec::new();
+    for package in &packages {
+        nodes.push(node(&package.name, &package.version));
+    }
+    let mut edges = Vec::new();
+    for package in &packages {
+        let from = format!("{}@{}", package.name, package.version);
+        for required in package.require.keys() {
+            let Some(version) = by_name.get(&required.to_ascii_lowercase()) else {
+                continue;
+            };
+            edges.push(DependencyEdge {
+                from: from.clone(),
+                to: format!("{required}@{version}"),
+                name: required.clone(),
+                kind: EdgeKind::Normal,
+            });
+        }
+    }
+    Ok(graph_from(nodes, edges))
+}
+
+fn poetry_from_lock(body: &str) -> Result<DependencyGraph, String> {
+    #[derive(serde::Deserialize)]
+    struct Document {
+        #[serde(default)]
+        package: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+        #[serde(default)]
+        dependencies: std::collections::BTreeMap<String, toml::Value>,
+    }
+
+    let document: Document =
+        toml::from_str(body).map_err(|error| format!("invalid poetry.lock: {error}"))?;
+    if document.package.is_empty() {
+        return Err("poetry.lock has no packages".to_string());
+    }
+    let by_name: std::collections::HashMap<String, String> = document
+        .package
+        .iter()
+        .map(|package| (package.name.to_ascii_lowercase(), package.version.clone()))
+        .collect();
+    let nodes = document
+        .package
+        .iter()
+        .map(|package| node(&package.name, &package.version))
+        .collect();
+    let mut edges = Vec::new();
+    for package in &document.package {
+        let from = format!("{}@{}", package.name, package.version);
+        for required in package.dependencies.keys() {
+            let Some(version) = by_name.get(&required.to_ascii_lowercase()) else {
+                continue;
+            };
+            edges.push(DependencyEdge {
+                from: from.clone(),
+                to: format!("{required}@{version}"),
+                name: required.clone(),
+                kind: EdgeKind::Normal,
+            });
+        }
+    }
+    Ok(graph_from(nodes, edges))
+}
+
+fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
+    #[derive(serde::Deserialize)]
+    struct Document {
+        #[serde(default)]
+        package: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+        #[serde(default)]
+        dependencies: Vec<Dependency>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Dependency {
+        name: String,
+    }
+
+    let document: Document =
+        toml::from_str(body).map_err(|error| format!("invalid uv.lock: {error}"))?;
+    if document.package.is_empty() {
+        return Err("uv.lock has no packages".to_string());
+    }
+    let by_name: std::collections::HashMap<String, String> = document
+        .package
+        .iter()
+        .map(|package| (package.name.to_ascii_lowercase(), package.version.clone()))
+        .collect();
+    let nodes = document
+        .package
+        .iter()
+        .map(|package| node(&package.name, &package.version))
+        .collect();
+    let mut edges = Vec::new();
+    for package in &document.package {
+        let from = format!("{}@{}", package.name, package.version);
+        for dependency in &package.dependencies {
+            let Some(version) = by_name.get(&dependency.name.to_ascii_lowercase()) else {
+                continue;
+            };
+            edges.push(DependencyEdge {
+                from: from.clone(),
+                to: format!("{}@{version}", dependency.name),
+                name: dependency.name.clone(),
+                kind: EdgeKind::Normal,
+            });
+        }
+    }
+    Ok(graph_from(nodes, edges))
+}
+
+fn nuget_from_lock(body: &str) -> Result<DependencyGraph, String> {
+    let document: serde_json::Value = serde_json::from_str(body)
+        .map_err(|error| format!("invalid packages.lock.json: {error}"))?;
+    let Some(frameworks) = document
+        .get("dependencies")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Err("packages.lock.json has no `dependencies` map".to_string());
+    };
+    let mut versions: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for framework in frameworks.values() {
+        let Some(packages) = framework.as_object() else {
+            continue;
+        };
+        for (name, entry) in packages {
+            let version = entry
+                .get("resolved")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| entry.get("requested").and_then(serde_json::Value::as_str))
+                .unwrap_or("unknown");
+            versions
+                .entry(name.clone())
+                .or_insert_with(|| version.to_string());
+        }
+    }
+    if versions.is_empty() {
+        return Err("packages.lock.json has no resolved packages".to_string());
+    }
+    let nodes: Vec<DependencyNode> = versions
+        .iter()
+        .map(|(name, version)| node(name, version))
+        .collect();
+    let mut edges = Vec::new();
+    for framework in frameworks.values() {
+        let Some(packages) = framework.as_object() else {
+            continue;
+        };
+        for (name, entry) in packages {
+            let Some(version) = versions.get(name) else {
+                continue;
+            };
+            let from = format!("{name}@{version}");
+            let Some(dependencies) = entry
+                .get("dependencies")
+                .and_then(serde_json::Value::as_object)
+            else {
+                continue;
+            };
+            for dependency in dependencies.keys() {
+                let Some(dep_version) = versions.get(dependency) else {
+                    continue;
+                };
+                edges.push(DependencyEdge {
+                    from: from.clone(),
+                    to: format!("{dependency}@{dep_version}"),
+                    name: dependency.clone(),
+                    kind: EdgeKind::Normal,
+                });
+            }
+        }
+    }
+    Ok(graph_from(nodes, edges))
+}
+
+fn yarn_from_lock(body: &str) -> Result<DependencyGraph, String> {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        if line.trim().is_empty()
+            || line.trim_start().starts_with('#')
+            || line.starts_with([' ', '\t'])
+        {
+            index += 1;
+            continue;
+        }
+        let Some(header) = line.trim_end().strip_suffix(':') else {
+            index += 1;
+            continue;
+        };
+        let selector = header
+            .split(',')
+            .next()
+            .unwrap_or(header)
+            .trim()
+            .trim_matches('"');
+        let mut version = None;
+        let mut dependencies: Vec<String> = Vec::new();
+        let mut cursor = index + 1;
+        let mut in_dependencies = false;
+        while cursor < lines.len() && lines[cursor].starts_with([' ', '\t']) {
+            let field = lines[cursor].trim();
+            let indent = lines[cursor].len() - lines[cursor].trim_start().len();
+            if field.starts_with("version ") || field.starts_with("version:") {
+                version = Some(
+                    field
+                        .split_once(' ')
+                        .or_else(|| field.split_once(':'))
+                        .map(|(_, rest)| rest.trim().trim_matches('"').to_string())
+                        .unwrap_or_default(),
+                );
+            } else if field.starts_with("dependencies:") {
+                in_dependencies = true;
+            } else if in_dependencies && indent >= 4 {
+                if let Some((name, _)) = field.split_once(' ') {
+                    dependencies.push(name.trim_matches('"').to_string());
+                }
+            } else if indent <= 2 {
+                in_dependencies = false;
+            }
+            cursor += 1;
+        }
+        index = cursor;
+        let Some(version) = version else { continue };
+        if version.starts_with("0.0.0-use.local") || selector == "__metadata" {
+            continue;
+        }
+        if [
+            "git+",
+            "git:",
+            "@file:",
+            "@link:",
+            "@workspace:",
+            "@github:",
+            "@http",
+        ]
+        .iter()
+        .any(|marker| selector.contains(marker))
+        {
+            continue;
+        }
+        let Some((name, _)) = selector.rsplit_once('@') else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        nodes.push(node(name, &version));
+        for dependency in dependencies {
+            edges.push(DependencyEdge {
+                from: format!("{name}@{version}"),
+                to: format!("{dependency}@unknown"),
+                name: dependency,
+                kind: EdgeKind::Normal,
+            });
+        }
+    }
+    if nodes.is_empty() {
+        return Err("yarn.lock has no readable entries".to_string());
+    }
+    // Edges without a version are re-pointed at the single matching node.
+    let by_name: std::collections::HashMap<String, String> = nodes
+        .iter()
+        .map(|node| (node.name.clone(), node.version.clone()))
+        .collect();
+    let mut resolved = Vec::new();
+    for edge in edges {
+        let Some(version) = by_name.get(&edge.name) else {
+            continue;
+        };
+        resolved.push(DependencyEdge {
+            to: format!("{}@{version}", edge.name),
+            ..edge
+        });
+    }
+    Ok(graph_from(nodes, resolved))
+}
+
+fn gemfile_from_lock(body: &str) -> Result<DependencyGraph, String> {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let mut direct: Vec<String> = Vec::new();
+    let mut section = "";
+    let mut current: Option<(String, String)> = None;
+    for raw in body.lines() {
+        let line = raw.trim_end();
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 {
+            section = line.trim();
+            current = None;
+            continue;
+        }
+        match section {
+            "GEM" | "GIT" | "PATH" => {
+                if indent == 4 {
+                    let trimmed = line.trim();
+                    let (name, version) = trimmed
+                        .split_once('(')
+                        .map(|(name, version)| (name.trim(), version.trim_end_matches(')').trim()))
+                        .unwrap_or((trimmed, "unknown"));
+                    let version = version.split_whitespace().next().unwrap_or(version);
+                    nodes.push(node(name, version));
+                    current = Some((name.to_string(), version.to_string()));
+                } else if indent >= 6
+                    && let Some((name, _)) = line.trim().split_once(' ')
+                    && let Some((from_name, from_version)) = &current
+                {
+                    edges.push(DependencyEdge {
+                        from: format!("{from_name}@{from_version}"),
+                        to: format!("{name}@unknown"),
+                        name: name.to_string(),
+                        kind: EdgeKind::Normal,
+                    });
+                }
+            }
+            "DEPENDENCIES" => {
+                let name = line
+                    .trim()
+                    .split([' ', '(', '!'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                if !name.is_empty() {
+                    direct.push(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    if nodes.is_empty() {
+        return Err("Gemfile.lock has no specs".to_string());
+    }
+    let by_name: std::collections::HashMap<String, String> = nodes
+        .iter()
+        .map(|node| (node.name.clone(), node.version.clone()))
+        .collect();
+    let mut resolved = Vec::new();
+    for edge in edges {
+        let Some(version) = by_name.get(&edge.name) else {
+            continue;
+        };
+        resolved.push(DependencyEdge {
+            to: format!("{}@{version}", edge.name),
+            ..edge
+        });
+    }
+    let mut graph = graph_from(nodes, resolved);
+    if !direct.is_empty() {
+        let paths: Vec<String> = direct
+            .iter()
+            .filter_map(|name| by_name.get(name).map(|version| format!("{name}@{version}")))
+            .collect();
+        if !paths.is_empty() {
+            graph.roots = paths;
+            let roots: std::collections::HashSet<&str> =
+                graph.roots.iter().map(String::as_str).collect();
+            for node in &mut graph.nodes {
+                node.direct = roots.contains(node.path.as_str());
+            }
+        }
+    }
+    Ok(graph)
 }
 
 /// Render a readable tree. Cycles (possible through peer edges) are cut with a
@@ -680,6 +1155,70 @@ mod tests {
                 "c@1".to_string()
             ]]
         );
+    }
+
+    #[test]
+    fn every_format_with_edges_builds_a_tree() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "composer",
+                r#"{"packages":[{"name":"a/b","version":"1.0.0","require":{"c/d":"^1"}},{"name":"c/d","version":"2.0.0"}]}"#,
+                "a/b@1.0.0",
+                "c/d@2.0.0",
+            ),
+            (
+                "poetry",
+                "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n[package.dependencies]\nb = \"^1\"\n[[package]]\nname = \"b\"\nversion = \"1.0.0\"\n",
+                "a@1.0.0",
+                "b@1.0.0",
+            ),
+            (
+                "uv",
+                "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\ndependencies = [{ name = \"b\" }]\n[[package]]\nname = \"b\"\nversion = \"1.0.0\"\n",
+                "a@1.0.0",
+                "b@1.0.0",
+            ),
+            (
+                "nuget",
+                r#"{"version":1,"dependencies":{"net8.0":{"A":{"type":"Direct","resolved":"1.0.0","dependencies":{"B":"2.0.0"}},"B":{"type":"Transitive","resolved":"2.0.0"}}}}"#,
+                "A@1.0.0",
+                "B@2.0.0",
+            ),
+            (
+                "yarn",
+                "# yarn lockfile v1\na@^1.0.0:\n  version \"1.0.0\"\n  dependencies:\n    b \"^1.0.0\"\nb@^1.0.0:\n  version \"2.0.0\"\n",
+                "a@1.0.0",
+                "b@2.0.0",
+            ),
+            (
+                "gem",
+                "GEM\n  remote: https://rubygems.org/\n  specs:\n    a (1.0.0)\n      b (>= 1)\n    b (2.0.0)\n\nDEPENDENCIES\n  a\n",
+                "a@1.0.0",
+                "b@2.0.0",
+            ),
+        ];
+        for (name, body, root, child) in cases {
+            let format = match *name {
+                "composer" => crate::lockfile::Format::Composer,
+                "poetry" => crate::lockfile::Format::Poetry,
+                "uv" => crate::lockfile::Format::Uv,
+                "nuget" => crate::lockfile::Format::NugetLock,
+                "yarn" => crate::lockfile::Format::Yarn,
+                _ => crate::lockfile::Format::Gemfile,
+            };
+            let graph =
+                tree_from_lock(&format, body).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(graph.nodes.len(), 2, "{name}");
+            assert_eq!(graph.roots, vec![root.to_string()], "{name}");
+            assert_eq!(graph.edges.len(), 1, "{name}: {:?}", graph.edges);
+            assert_eq!(graph.edges[0].to, child.to_string(), "{name}");
+        }
+    }
+
+    #[test]
+    fn formats_without_edges_say_so() {
+        assert!(tree_from_lock(&crate::lockfile::Format::Go, "module x\n").is_err());
+        assert!(tree_from_lock(&crate::lockfile::Format::Gradle, "a:b:1=1\n").is_err());
     }
 
     #[test]

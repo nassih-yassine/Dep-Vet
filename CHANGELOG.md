@@ -5,10 +5,11 @@
 - **`man` is readable on a terminal.** It prints the manual text; piping it
   still produces roff for `man -l -`, and `--roff` forces the source.
 
-- **`tree` reads `Cargo.lock`.** The graph comes from Cargo's own dependency
-  lists: workspace members are roots, a name with one version resolves
-  directly, and an ambiguous name is reported unresolved rather than guessed.
-  JSON and human output are unchanged in shape.
+- **`tree` reads every lockfile that records edges.** Cargo.lock (workspace
+  roots, exact or unambiguous versions), yarn classic, composer.lock,
+  poetry.lock, uv.lock, packages.lock.json, and Gemfile.lock. go.mod and
+  gradle.lockfile record no edges and are refused explicitly. JSON and human
+  output keep their shape.
 
 - **Non-registry dependencies are noted, not audited as registry packages.**
   `git+`, `file:`, `link:`, `workspace:`, `github:`, and local paths in npm,

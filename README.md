@@ -232,7 +232,11 @@ family; JDK activation is reported `not checked` rather than guessed. Version
 ranges and `LATEST`/`RELEASE` are reported as unresolved. Both resolvers are
 bounded and exit `3` on a required unresolved edge or truncation.
 
-`tree` is offline. It reads `package-lock.json` v2/v3 and `Cargo.lock` v3/v4; the resolver never fetches anything.
+`tree` is offline. It reads `package-lock.json` v2/v3, `Cargo.lock` v3/v4,
+`yarn.lock` classic, `composer.lock`, `poetry.lock`, `uv.lock`,
+`packages.lock.json`, and `Gemfile.lock`; the resolver never fetches anything.
+`go.mod` and `gradle.lockfile` record no edges, so they are refused rather than
+guessed.
 
 ### After the verdict: fixing what it finds
 

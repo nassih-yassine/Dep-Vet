@@ -273,7 +273,7 @@ pub enum Command {
 
     /// Write a CycloneDX or SPDX inventory from a lockfile
     Sbom {
-        /// Lockfile to read: package-lock.json or Cargo.lock (default: nearest)
+        /// Lockfile to read: npm, Cargo, yarn, Composer, Poetry, uv, NuGet, or Gemfile (default: nearest)
         lockfile: Option<std::path::PathBuf>,
 
         /// SBOM format
@@ -293,7 +293,7 @@ pub enum Command {
 
     /// Show the dependency graph a lockfile already resolved
     Tree {
-        /// Lockfile to read: package-lock.json or Cargo.lock (default: nearest)
+        /// Lockfile to read: npm, Cargo, yarn, Composer, Poetry, uv, NuGet, or Gemfile (default: nearest)
         lockfile: Option<std::path::PathBuf>,
 
         /// Print machine-readable JSON instead of a human tree

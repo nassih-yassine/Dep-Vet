@@ -707,14 +707,8 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             };
             let body = std::fs::read_to_string(&path)?;
             let format = lockfile::detect(&path)?;
-            let graph = match format {
-                lockfile::Format::Npm => dep_vet::graph::npm_from_package_lock(&body),
-                lockfile::Format::Cargo => dep_vet::graph::cargo_from_lock(&body),
-                other => anyhow::bail!(
-                    "tree reads package-lock.json and Cargo.lock; {other:?} is not supported yet"
-                ),
-            }
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let graph = dep_vet::graph::tree_from_lock(&format, &body)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
             let text = if *json {
                 serde_json::to_string_pretty(&graph)?
             } else {
