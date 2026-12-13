@@ -34,7 +34,7 @@ npm/crossenv@0.0.2-security
 - MCP server config scan: launchers, unpinned packages, plaintext secrets, unsafe URLs
 
 Ecosystems: npm, PyPI, crates.io, Go, JSR, RubyGems, NuGet, Maven/AndroidX,
-Composer.
+Composer, and Pub (Dart/Flutter).
 
 ## Common commands
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The README leads with what it checks.** A five-row table answers "is this
+  worth running" before the long explanation, the supported-lockfile table names
+  every accepted file, and the claims that had drifted are corrected: no C
+  toolchain is not true, `fix --apply` does run your package manager, SARIF uses
+  `exitCode`, and `--format` is not audit-only.
+
 - **The unsupported-lockfile error names every format it accepts** instead of
   four of them, and the list is built from the same table `detect` reads, so a
   new parser cannot ship unlisted.
