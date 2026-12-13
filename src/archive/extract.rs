@@ -209,7 +209,7 @@ fn read_tar<R: Read>(reader: R, limits: Limits, out: &mut Extracted) -> Result<(
             record_skipped(out, path);
             continue;
         }
-        read_text(&mut entry, path, limits, out)?;
+        read_text(&mut entry, path, declared, limits, out)?;
     }
     Ok(())
 }
@@ -248,7 +248,8 @@ fn read_zip(bytes: &[u8], limits: Limits, out: &mut Extracted) -> Result<(), Arc
             record_skipped(out, path);
             continue;
         }
-        read_text(&mut file, path, limits, out)?;
+        let declared = file.size();
+        read_text(&mut file, path, declared, limits, out)?;
     }
     Ok(())
 }
@@ -256,6 +257,7 @@ fn read_zip(bytes: &[u8], limits: Limits, out: &mut Extracted) -> Result<(), Arc
 fn read_text(
     reader: &mut impl Read,
     path: String,
+    declared: u64,
     limits: Limits,
     out: &mut Extracted,
 ) -> Result<(), ArchiveError> {
@@ -280,6 +282,13 @@ fn read_text(
         .map_err(|error| read_error(error, limits))?;
     charge(out, buffer.len() as u64, limits)?;
     if buffer.len() as u64 > limits.max_file {
+        record_skipped(out, path);
+        return Ok(());
+    }
+    // The total budget, not the entry, ended the read. Store what was read for
+    // the rules, but say the rest of this entry was never scanned.
+    if buffer.len() as u64 == budget && budget < declared {
+        out.total_over_cap = true;
         record_skipped(out, path);
         return Ok(());
     }
@@ -653,5 +662,25 @@ mod tests {
         let out = extract(ArchiveKind::Gem, &bytes, Limits::default()).unwrap();
         assert_eq!(out.files.len(), 1);
         assert_eq!(out.files[0].path, "lib/rack.rb");
+    }
+
+    /// The total budget can cut a file in half. The truncated remainder used to
+    /// be stored as a fully scanned file, so code past the cut was never read
+    /// and nothing said so.
+    #[test]
+    fn a_file_cut_by_the_total_budget_is_disclosed() {
+        let bytes = zip_bytes(&[("a.js", b"12345"), ("b.js", b"67890eval(atob('payload'))")]);
+        let limits = Limits {
+            max_total: 10,
+            ..Limits::default()
+        };
+        let out = extract(ArchiveKind::Zip, &bytes, limits).unwrap();
+        assert!(out.total_over_cap, "the total budget cut a file");
+        assert!(out.truncated, "a partial scan must be disclosed");
+        assert!(
+            out.oversize_files.contains(&"b.js".to_string()),
+            "the cut file must be named: {:?}",
+            out.oversize_files
+        );
     }
 }
