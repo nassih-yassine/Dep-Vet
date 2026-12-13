@@ -736,6 +736,13 @@ touch before editing it.
   `/` separators (`git_path`) so a nested lockfile works on Windows, the ref is
   rejected when empty or starting with `-`, and `git show` gets
   `--end-of-options`. A nested-lockfile test runs on every OS.
+- **Ambient `GIT_DIR` breaks git discovery in child processes.** Git hooks
+  export `GIT_DIR` (and friends), which overrides `current_dir` discovery:
+  the nested-lockfile test's temp repo and `at_ref` itself then operate on
+  the hook's repository. Both clear `GIT_ENV_TO_CLEAR` (`GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and related repo-pointer variables) so
+  the directory decides. Reproduced by running the nested test with
+  `GIT_DIR` set to another repository's git dir.
 - **Platform differences are part of CI.** The `test` job matrixes ubuntu,
   macos, and windows; fmt, clippy, and cargo-audit run only on Linux. Tests that
   spawn `sh`, set Unix permissions, or rely on inotify are `#[cfg(unix)]` or
