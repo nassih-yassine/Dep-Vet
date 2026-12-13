@@ -350,7 +350,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 Ecosystem::Npm => {
                     let http = Arc::new(HttpClient::from_env(cli.no_cache));
                     let registry = RegistryClient::from_env(http);
-                    dep_vet::plan::plan(&registry, package)
+                    dep_vet::plan::plan_with_jobs(&registry, package, jobs)
                         .map_err(|error| anyhow::anyhow!(error))?
                 }
                 Ecosystem::Maven => {
