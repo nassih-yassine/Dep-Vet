@@ -90,11 +90,16 @@ pub fn parse(body: &str) -> Result<SimpleIndex, String> {
 }
 
 impl SimpleIndex {
-    /// The newest version the index lists. PEP 691 defines `versions` in
-    /// release order, so the last entry is the newest; no version comparison
-    /// is attempted here because PEP 440 ordering is a different problem.
-    pub fn newest(&self) -> Option<&str> {
-        self.versions.last().map(String::as_str)
+    /// The newest version the index lists that still has a file a resolver
+    /// would install. PEP 691 defines `versions` in release order, so scan
+    /// from the end; no version comparison is attempted here because PEP 440
+    /// ordering is a different problem. A fully yanked newest release must not
+    /// be offered as the latest version.
+    pub fn newest(&self, project: &str) -> Option<&str> {
+        self.versions.iter().rev().find_map(|version| {
+            let files = self.files_for(project, version);
+            (!files.is_empty() && !Self::all_yanked(&files)).then_some(version.as_str())
+        })
     }
 
     /// Files that belong to `version`. The index is per project, so a filename
@@ -187,13 +192,25 @@ mod tests {
     #[test]
     fn parses_versions_files_and_yank_state() {
         let index = parse(SAMPLE).unwrap();
-        assert_eq!(index.newest(), Some("2.0.0"));
+        assert_eq!(index.newest("demo-pkg"), Some("1.0.0"));
         assert_eq!(index.versions.len(), 3);
         let files = index.files_for("demo-pkg", "2.0.0");
         assert_eq!(files.len(), 1);
         assert!(files[0].yanked, "a reason string is a yank");
         assert!(SimpleIndex::all_yanked(&files));
         assert!(files[0].upload_time.is_some());
+    }
+
+    #[test]
+    fn a_yanked_newest_version_is_not_offered_as_latest() {
+        let index = parse(SAMPLE).unwrap();
+        assert_eq!(index.newest("demo-pkg"), Some("1.0.0"));
+        let all_yanked = r#"{
+            "name": "demo-pkg",
+            "versions": ["1.0.0"],
+            "files": [{"filename": "demo_pkg-1.0.0.tar.gz", "url": "u", "yanked": true}]
+        }"#;
+        assert_eq!(parse(all_yanked).unwrap().newest("demo-pkg"), None);
     }
 
     #[test]

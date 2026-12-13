@@ -153,16 +153,16 @@ pub fn install(
         &command,
         dep_vet::hook::settings::TIMEOUT_SECONDS,
     )?;
-    println!(
+    let _ = crate::commands::output::write_stdout(&format!(
         "{}\n{}",
         path.display(),
         dep_vet::hook::settings::diff(&before, &after)
-    );
+    ));
     if write {
         dep_vet::hook::settings::atomic_write(&path, &after)?;
-        println!("wrote {}", path.display());
+        let _ = crate::commands::output::write_stdout(&format!("wrote {}", path.display()));
     } else {
-        println!("dry run; pass --write to save");
+        let _ = crate::commands::output::write_stdout("dry run; pass --write to save");
     }
     Ok(0)
 }
@@ -183,21 +183,22 @@ pub fn uninstall(target: &str, project: bool, user: bool, write: bool) -> anyhow
         let after =
             dep_vet::hook::settings::remove(&path.display().to_string(), &before, &command)?;
         if after != before {
-            println!(
+            let _ = crate::commands::output::write_stdout(&format!(
                 "{}\n{}",
                 path.display(),
                 dep_vet::hook::settings::diff(&before, &after)
-            );
+            ));
             if write {
                 dep_vet::hook::settings::atomic_write(&path, &after)?;
-                println!("wrote {}", path.display());
+                let _ = crate::commands::output::write_stdout(&format!("wrote {}", path.display()));
             } else {
-                println!("dry run; pass --write to save");
+                let _ = crate::commands::output::write_stdout("dry run; pass --write to save");
             }
             return Ok(0);
         }
     }
-    println!("no dep-vet hook in {}", path.display());
+    let _ =
+        crate::commands::output::write_stdout(&format!("no dep-vet hook in {}", path.display()));
     Ok(0)
 }
 
@@ -217,7 +218,8 @@ pub fn run(strict: bool) -> anyhow::Result<u8> {
     }
     let decision = dep_vet::hook::decide(exit_code, guard_json.as_deref(), strict);
     if let Some(output) = dep_vet::hook::render(&decision) {
-        println!("{output}");
+        // A closed stdout must not turn an allow into a panic.
+        let _ = crate::commands::output::write_stdout(&output);
     }
     Ok(0)
 }

@@ -3,7 +3,7 @@
 
 use std::io::{Cursor, Read};
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 
 use super::{Limits, safe_path};
 
@@ -121,7 +121,7 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
     let mut out = Extracted::default();
     match kind {
         ArchiveKind::TarGz => {
-            let decoder = CountingReader::new(GzDecoder::new(bytes), limits.max_decompressed);
+            let decoder = CountingReader::new(MultiGzDecoder::new(bytes), limits.max_decompressed);
             read_tar(decoder, limits, &mut out)?;
         }
         ArchiveKind::Zip => read_zip(bytes, limits, &mut out)?,
@@ -155,7 +155,7 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
                         .map_err(|error| ArchiveError::Read(error.to_string()))?;
                     read_tar(
                         CountingReader::new(
-                            GzDecoder::new(Cursor::new(inner)),
+                            MultiGzDecoder::new(Cursor::new(inner)),
                             limits.max_decompressed,
                         ),
                         limits,
@@ -380,6 +380,44 @@ mod tests {
         assert_eq!(out.files.len(), 1);
         assert_eq!(out.files[0].path, "src/index.js");
         assert!(out.files[0].text.contains("eval"));
+    }
+
+    /// A gzip file may hold several members. A single-member decoder stops at
+    /// the first one, so the payload in the second member was never scanned.
+    #[test]
+    fn multi_member_gzip_is_read_to_the_end() {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, bytes) in [
+            ("first.js", &b"const first = 1;\n"[..]),
+            ("second.js", &b"eval(atob('payload'));\n"[..]),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_path(path).unwrap();
+            header.set_cksum();
+            builder.append(&header, bytes).unwrap();
+        }
+        let tar = builder.into_inner().unwrap();
+        let split = tar.len() / 2;
+        let mut bytes = Vec::new();
+        for chunk in [&tar[..split], &tar[split..]] {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(chunk).unwrap();
+            bytes.extend(encoder.finish().unwrap());
+        }
+        let out = extract(ArchiveKind::TarGz, &bytes, Limits::default()).unwrap();
+        let paths: Vec<&str> = out.files.iter().map(|file| file.path.as_str()).collect();
+        assert!(paths.contains(&"first.js"), "{paths:?}");
+        assert!(
+            paths.contains(&"second.js"),
+            "the second gzip member must be read: {paths:?}"
+        );
+        assert!(
+            out.files.iter().any(|file| file.text.contains("eval(atob")),
+            "the payload in the second member must be scanned"
+        );
     }
 
     #[test]

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **Scans stop missing what a hostile package can hide.** Multi-member gzip
+  archives are fully read, registry-supplied attestation and NuGet page URLs go
+  through the outbound policy, proxy environment variables can no longer bypass
+  the DNS filter, and a PyPI confusion probe asks public PyPI instead of a
+  configured mirror. Lock entries without a version are reported as `3` instead
+  of being dropped, a `uv.lock` private index is skipped like a private Cargo
+  registry, and a fully yanked release is no longer offered as latest.
+
+- **Credentials are redacted on every error path.** `PolicyError` and
+  `RegistryError` keep the host but drop userinfo, and a `DEPVET_*_BASE` value
+  with embedded credentials is rejected.
+
+- **One audit deadline, bounded parsing.** Audit network work shares a
+  120-second budget, OSV detail fetches and download chunks run on the worker
+  pool, and packument fetch/parse/inspect is limited to three at a time.
+
+- **Rules and config scans cover more evasions.** `Function(`, `.constructor`,
+  `vm`, `node:` specifiers, Python `os.system`/`os.popen`, decode-then-eval,
+  single-quoted `on:`, block-list `runs-on:`, `/bin/bash` pipes, whole-block
+  download-then-execute, shell-wrapper MCP launchers, and stricter Docker/npm
+  pin checks are all reported. `hook claude` answers before override checks, and
+  a closed stdout pipe no longer panics.
+
 - **SARIF reaches GitHub code scanning with the right severity.** Rules now carry
   `security-severity`, so a HIGH finding annotates as High instead of Medium, and
   the reusable workflow uploads the report when the caller sets

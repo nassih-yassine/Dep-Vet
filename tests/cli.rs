@@ -276,6 +276,7 @@ impl MockRegistry {
             ("DEPVET_GO_BASE", base.to_string()),
             ("DEPVET_GOPROXY_BASE", base.to_string()),
             ("DEPVET_PUBLIC_REGISTRY_BASE", base.to_string()),
+            ("DEPVET_PUBLIC_PYPI_BASE", base.to_string()),
             ("DEPVET_EPSS_BASE", base.to_string()),
             ("DEPVET_KEV_BASE", format!("{base}/kev.json")),
             ("DEPVET_SCORECARD_BASE", base.to_string()),
@@ -1024,6 +1025,28 @@ fn hook_ignores_agent_registry_overrides() {
     assert_eq!(
         value["hookSpecificOutput"]["permissionDecision"], "deny",
         "agent-settable bases must not change the verdict"
+    );
+}
+
+#[test]
+fn an_ungated_override_or_fail_on_does_not_disable_the_hook() {
+    let registry = registry_with(&[PackageFixture::clean("expresss")], None);
+    let output = registry
+        .command()
+        // Without the gate this would be a startup error for every other
+        // command; the hook must still read stdin and answer.
+        .env_remove("DEPVET_ALLOW_INSECURE_BASES")
+        .args(["hook", "claude", "--fail-on", "warn"])
+        .write_stdin(hook_input("npm i expresss"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        value["hookSpecificOutput"]["permissionDecision"], "deny",
+        "the hook answered nothing: {value}"
     );
 }
 
@@ -2389,6 +2412,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 }
 
 #[test]
+fn tree_exits_three_when_an_entry_has_no_version() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = directory.path().join("package-lock.json");
+    std::fs::write(
+        &lock,
+        r#"{
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"dependencies": {"a": "^1"}},
+                "node_modules/a": {"version": "1.0.0"},
+                "node_modules/broken": {"resolved": "git+https://example.test/repo.git"}
+            }
+        }"#,
+    )
+    .unwrap();
+    dep_vet()
+        .args(["tree", lock.to_str().unwrap()])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("missing version"));
+}
+
+#[test]
 fn tree_refuses_a_lockfile_it_cannot_graph_yet() {
     let directory = tempfile::tempdir().unwrap();
     let lock = directory.path().join("Cargo.lock");
@@ -2851,6 +2897,66 @@ fn one_job_still_audits_and_keeps_lockfile_order() {
     assert_eq!(names, ["first-pkg", "second-pkg"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_pipe_does_not_panic() {
+    use std::process::{Command as Process, Stdio};
+    let mut child = Process::new(env!("CARGO_BIN_EXE_dep-vet"))
+        .args(["man", "--roff"])
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Close the read end immediately: the child's first write gets EPIPE.
+    drop(child.stdout.take());
+    let status = child.wait().unwrap();
+    assert_ne!(
+        status.code(),
+        Some(101),
+        "a broken pipe panicked instead of preserving the exit code"
+    );
+}
+
+#[test]
+fn fix_exits_three_on_a_lock_entry_it_could_not_read() {
+    let repo = Repo::new();
+    repo.write(
+        "package-lock.json",
+        r#"{
+            "name": "app",
+            "lockfileVersion": 3,
+            "packages": {
+                "": { "name": "app" },
+                "node_modules/a-pkg": { "version": "1.0.0" },
+                "node_modules/gitdep": { "resolved": "git+https://example.test/repo.git" }
+            }
+        }"#,
+    );
+    let registry = registry_with(&[PackageFixture::clean("a-pkg")], None);
+    registry
+        .command()
+        .current_dir(repo.path())
+        .args(["fix", "package-lock.json"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("no version"));
+}
+
+#[test]
+fn proxy_environment_variables_cannot_bypass_the_dns_filter() {
+    let registry = registry_with(&[PackageFixture::clean("plain-pkg")], None);
+    registry
+        .command_with(&[
+            ("HTTP_PROXY", "http://127.0.0.1:1"),
+            ("HTTPS_PROXY", "http://127.0.0.1:1"),
+            ("ALL_PROXY", "http://127.0.0.1:1"),
+        ])
+        .args(["npm", "plain-pkg"])
+        .assert()
+        .code(0);
+}
+
 #[test]
 fn a_routed_scope_is_fetched_privately_and_probed_without_a_token() {
     let private = registry_with(&[PackageFixture::clean("@acme/lib")], None);
@@ -3054,6 +3160,7 @@ fn a_routed_pypi_name_is_read_from_the_simple_index_and_probed() {
     let output = private
         .command_with(&[
             ("DEPVET_PYPI_BASE", public.base.as_str()),
+            ("DEPVET_PUBLIC_PYPI_BASE", public.base.as_str()),
             ("DEPVET_OSV_BASE", public.base.as_str()),
             // The simple index needs no insecure gate beyond the test's own.
             ("DEPVET_ALLOW_INSECURE_BASES", "1"),
@@ -5318,6 +5425,40 @@ fn attested_registry(subject_hex: &str) -> MockRegistry {
         routes.insert("/attestation".to_string(), (200, body.clone().into_bytes()));
         routes
     })
+}
+
+#[test]
+fn a_registry_supplied_attestation_url_is_policy_checked() {
+    let mut evil_routes = HashMap::new();
+    evil_routes.insert("/attestation".to_string(), (200, "{}".to_string()));
+    let evil = MockRegistry::start(evil_routes);
+    let attestation = format!("{}/attestation", evil.base);
+    let registry = MockRegistry::start_with(move |base| {
+        let doc = format!(
+            r#"{{"name":"attested","dist-tags":{{"latest":"1.0.0"}},"versions":{{"1.0.0":{{"dist":{{"tarball":"{base}/attested.tgz","attestations":{{"url":"{attestation}","provenance":{{"predicateType":"https://slsa.dev/provenance/v1"}}}}}}}}}}}}"#
+        );
+        HashMap::from([("/attested".to_string(), (200, doc.into_bytes()))])
+    });
+
+    let output = registry
+        .command()
+        .args(["npm", "attested", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["provenance"], "present");
+    assert_eq!(
+        value["attestation_subject_matches"],
+        serde_json::Value::Null
+    );
+    assert!(
+        evil.requests().is_empty(),
+        "the untrusted attestation host was contacted: {:?}",
+        evil.requests()
+    );
 }
 
 #[test]
@@ -8319,6 +8460,45 @@ fn nuget_registry(id: &str) -> MockRegistry {
 }
 
 #[test]
+fn a_nuget_registration_page_url_is_policy_checked() {
+    let mut evil_routes = HashMap::new();
+    evil_routes.insert(
+        "/page".to_string(),
+        (
+            200,
+            r#"{ "items": [ { "catalogEntry": { "version": "13.0.1", "published": "2024-03-01T00:00:00Z" } } ] }"#
+                .to_string(),
+        ),
+    );
+    let evil = MockRegistry::start(evil_routes);
+    let page = format!("{}/page", evil.base);
+    let registry = MockRegistry::start_with(move |_base| {
+        let index = format!(r#"{{ "items": [ {{ "@id": "{page}", "items": null }} ] }}"#);
+        HashMap::from([
+            (
+                "/v3-flatcontainer/newtonsoft.json/index.json".to_string(),
+                (200, NUGET_FLAT.as_bytes().to_vec()),
+            ),
+            (
+                "/v3/registration5-gz-semver2/newtonsoft.json/index.json".to_string(),
+                (200, index.into_bytes()),
+            ),
+        ])
+    });
+
+    registry
+        .command()
+        .args(["nuget", "Newtonsoft.Json", "--json"])
+        .assert()
+        .code(0);
+    assert!(
+        evil.requests().is_empty(),
+        "the untrusted registration page was contacted: {:?}",
+        evil.requests()
+    );
+}
+
+#[test]
 fn nuget_reports_metadata_and_missing_signals() {
     let registry = nuget_registry("newtonsoft.json");
     let output = registry
@@ -8447,6 +8627,19 @@ fn maven_exact_version_is_audited() {
             .to_string(),
         ),
     );
+    // A pinned query cannot see history; first-seen comes from this query.
+    routes.insert(
+        "/solrsearch/select?q=g:%22org.slf4j%22+AND+a:%22slf4j-api%22&core=gav&rows=200&wt=json"
+            .to_string(),
+        (
+            200,
+            r#"{ "response": { "numFound": 2, "docs": [
+                { "v": "1.7.36", "timestamp": 1635900000000 },
+                { "v": "1.0.0", "timestamp": 1200000000000 }
+            ] } }"#
+                .to_string(),
+        ),
+    );
     routes.insert(
         "/v1/querybatch".to_string(),
         (200, NO_ADVISORIES.to_string()),
@@ -8464,6 +8657,14 @@ fn maven_exact_version_is_audited() {
 
     let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(value["version"], "1.7.36");
+    assert!(
+        registry
+            .requests()
+            .iter()
+            .any(|path| path.contains("a:%22slf4j-api%22&core=gav&rows=200")),
+        "the unfiltered history was not requested: {:?}",
+        registry.requests()
+    );
 }
 
 #[test]
@@ -9237,6 +9438,9 @@ fn maven_plan_reads_imported_boms() {
                 <dependencyManagement><dependencies><dependency>
                   <groupId>com.example</groupId><artifactId>bom</artifactId><version>1.0.0</version>
                   <type>pom</type><scope>import</scope>
+                </dependency><dependency>
+                  <groupId>com.example</groupId><artifactId>missing-bom</artifactId><version>1.0.0</version>
+                  <type>pom</type><scope>import</scope>
                 </dependency></dependencies></dependencyManagement>
                 <dependencies><dependency><groupId>com.example</groupId><artifactId>lib</artifactId></dependency></dependencies>"#,
             ),
@@ -9276,6 +9480,14 @@ fn maven_plan_reads_imported_boms() {
     let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(value["nodes"][1]["name"], "com.example:lib");
     assert_eq!(value["nodes"][1]["version"], "9.9.9");
+    assert!(
+        value["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap_or_default().contains("missing-bom")),
+        "a BOM that could not be read must be disclosed: {value}"
+    );
 }
 
 #[test]

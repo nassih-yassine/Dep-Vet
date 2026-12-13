@@ -259,12 +259,14 @@ pub fn parse_npm(body: &str) -> Result<LockContents, LockError> {
     }
 
     let mut packages: Vec<LockedPackage> = Vec::new();
+    let mut skipped = Vec::new();
     let mut notes = Vec::new();
     for (path, entry) in lockfile.packages {
         if !path.contains("node_modules/") || entry.link {
             continue;
         }
         let Some(version) = entry.version else {
+            skipped.push((path.clone(), "lock entry has no version".to_string()));
             continue;
         };
         // A git, file, link, or workspace dependency is not on the registry;
@@ -289,13 +291,14 @@ pub fn parse_npm(body: &str) -> Result<LockContents, LockError> {
                     .to_string()
             });
         if name.is_empty() {
+            skipped.push((path.clone(), "lock entry has no package name".to_string()));
             continue;
         }
         packages.push(LockedPackage { name, version });
     }
     packages.sort();
     packages.dedup();
-    Ok(finish_with_notes(packages, Vec::new(), notes))
+    Ok(finish_with_notes(packages, skipped, notes))
 }
 
 /// Packages present now that the base revision did not have. A version bump
@@ -843,6 +846,7 @@ fn parse_gemfile(body: &str) -> LockContents {
         }
         let entry = line.trim();
         let Some((name, rest)) = entry.split_once(" (") else {
+            skipped.push((entry.to_string(), "unreadable Gemfile summary".to_string()));
             continue;
         };
         let Some(version) = rest.strip_suffix(')') else {
@@ -1078,10 +1082,15 @@ fn parse_composer_lock(body: &str) -> Result<LockContents, LockError> {
     let lockfile: ComposerLock =
         serde_json::from_str(body).map_err(|error| LockError::Malformed(error.to_string()))?;
     let mut packages = Vec::new();
+    let mut skipped = Vec::new();
 
     // composer.lock splits production and dev dependencies into two arrays.
     for entry in lockfile.packages.into_iter().chain(lockfile.packages_dev) {
         if entry.name.is_empty() || entry.version.is_empty() {
+            skipped.push((
+                entry.name,
+                "composer entry has no name or version".to_string(),
+            ));
             continue;
         }
         packages.push(LockedPackage {
@@ -1090,7 +1099,7 @@ fn parse_composer_lock(body: &str) -> Result<LockContents, LockError> {
         });
     }
 
-    Ok(finish(packages, Vec::new()))
+    Ok(finish(packages, skipped))
 }
 
 fn parse_nuget_lock(body: &str) -> Result<LockContents, LockError> {
@@ -1216,6 +1225,18 @@ fn parse_pip(body: &str) -> LockContents {
     contents
 }
 
+/// Whether a lockfile's registry URL is PyPI itself. A private index can serve
+/// public names, but auditing its name against PyPI would inspect a different
+/// package, so anything else is skipped exactly like a private Cargo registry.
+fn is_pypi_registry_url(raw: &str) -> bool {
+    url::Url::parse(raw)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .is_some_and(|host| {
+            host.eq_ignore_ascii_case("pypi.org") || host.eq_ignore_ascii_case("pypi.python.org")
+        })
+}
+
 fn parse_poetry(body: &str) -> Result<LockContents, LockError> {
     let lockfile: TomlPackages =
         toml::from_str(body).map_err(|error| LockError::Malformed(error.to_string()))?;
@@ -1234,12 +1255,7 @@ fn parse_poetry(body: &str) -> Result<LockContents, LockError> {
                     && source
                         .get("url")
                         .and_then(|url| url.as_str())
-                        .and_then(|url| url::Url::parse(url).ok())
-                        .and_then(|url| url.host_str().map(str::to_string))
-                        .is_some_and(|host| {
-                            host.eq_ignore_ascii_case("pypi.org")
-                                || host.eq_ignore_ascii_case("pypi.python.org")
-                        })
+                        .is_some_and(is_pypi_registry_url)
             }
         };
         if is_registry {
@@ -1266,11 +1282,23 @@ fn parse_uv(body: &str) -> Result<LockContents, LockError> {
 
     for package in lockfile.package {
         let source = package.source.unwrap_or_default();
-        if source.get("registry").is_some() || source.is_empty() {
+        if source.is_empty() {
             packages.push(LockedPackage {
                 name: package.name,
                 version: package.version,
             });
+        } else if let Some(registry) = source.get("registry").and_then(|value| value.as_str()) {
+            if is_pypi_registry_url(registry) {
+                packages.push(LockedPackage {
+                    name: package.name,
+                    version: package.version,
+                });
+            } else {
+                skipped.push((
+                    format!("{}@{}", package.name, package.version),
+                    "private registry, not PyPI".to_string(),
+                ));
+            }
         } else if source.get("git").is_some() || source.get("url").is_some() {
             skipped.push((
                 format!("{}@{}", package.name, package.version),
@@ -1884,6 +1912,31 @@ source = { git = "https://github.com/example/viaduct" }
     }
 
     #[test]
+    fn a_uv_private_index_is_skipped_not_audited_as_pypi() {
+        let body = r#"
+version = 1
+
+[[package]]
+name = "internal-pkg"
+version = "1.0.0"
+source = { registry = "https://pypi.corp.example/simple" }
+
+[[package]]
+name = "public-pkg"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+"#;
+        let contents = parse(Format::Uv, body).unwrap();
+        assert_eq!(contents.packages, vec![package("public-pkg", "2.0.0")]);
+        assert_eq!(contents.skipped.len(), 1);
+        assert!(
+            contents.skipped[0].1.contains("private registry"),
+            "{:?}",
+            contents.skipped
+        );
+    }
+
+    #[test]
     fn poetry_and_uv_reject_malformed_toml() {
         assert!(matches!(
             parse(Format::Poetry, "[[package]"),
@@ -2111,6 +2164,46 @@ DEPENDENCIES
             ]
         );
         assert!(contents.skipped.is_empty());
+    }
+
+    #[test]
+    fn lock_entries_without_a_version_are_reported_not_silently_dropped() {
+        let npm = r#"{
+            "lockfileVersion": 3,
+            "packages": {
+                "": { "name": "app" },
+                "node_modules/ok": { "version": "1.0.0" },
+                "node_modules/broken": { "resolved": "https://example.test/broken.tgz" }
+            }
+        }"#;
+        let contents = parse(Format::Npm, npm).unwrap();
+        assert_eq!(contents.packages, vec![package("ok", "1.0.0")]);
+        assert_eq!(contents.skipped.len(), 1);
+        assert!(contents.skipped[0].1.contains("no version"));
+
+        let gemfile = "GEM\n  remote: https://rubygems.org/\n  specs:\n    good (1.0.0)\n    broken-without-version\n";
+        let contents = parse(Format::Gemfile, gemfile).unwrap();
+        assert_eq!(contents.packages, vec![package("good", "1.0.0")]);
+        assert_eq!(contents.skipped.len(), 1);
+        assert!(
+            contents.skipped[0].1.contains("unreadable Gemfile summary"),
+            "{:?}",
+            contents.skipped
+        );
+
+        let composer = r#"{
+            "packages": [
+                { "name": "monolog/monolog", "version": "3.13.0" },
+                { "name": "broken/version" }
+            ]
+        }"#;
+        let contents = parse(Format::Composer, composer).unwrap();
+        assert_eq!(
+            contents.packages,
+            vec![package("monolog/monolog", "3.13.0")]
+        );
+        assert_eq!(contents.skipped.len(), 1);
+        assert!(contents.skipped[0].1.contains("no name or version"));
     }
 
     #[test]

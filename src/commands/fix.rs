@@ -67,6 +67,9 @@ fn gather(
         audit_packages(auditor, Ecosystem::Jsr, &contents.jsr, &[], now, true, jobs);
     reports.extend(jsr);
     errors.extend(jsr_errors);
+    // An entry the parser could not read is not a clean audit. Without this,
+    // `fix` planned and exited 0 over an incomplete tree.
+    errors.extend(crate::commands::audit::skipped_errors(&contents));
     attach_dependency_paths(format, path, &mut reports);
     for report in &mut reports {
         allowlist.apply(report);
@@ -117,6 +120,7 @@ pub fn run_fix(
     jobs: usize,
 ) -> anyhow::Result<u8> {
     let Options { apply, major, json } = options;
+    auditor.start_deadline(crate::commands::audit::AUDIT_BUDGET);
     let format = lockfile::detect(path)?;
     let (reports, errors) = gather(auditor, allowlist, path, jobs)?;
     let incomplete = !errors.is_empty();
@@ -128,9 +132,9 @@ pub fn run_fix(
     let planned = plan(format, &reports, major, yarn);
 
     if json {
-        println!("{}", render_json(&planned));
+        crate::commands::output::emit(&render_json(&planned), 0)?;
     } else {
-        print!("{}", render_human(&planned, path));
+        crate::commands::output::emit(&render_human(&planned, path), 0)?;
     }
 
     if planned.entries.is_empty() {

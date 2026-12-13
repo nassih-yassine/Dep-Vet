@@ -26,6 +26,16 @@ fn main() -> ExitCode {
             std::env::set_var("DEPVET_ALLOW_INSECURE_BASES", "1");
         }
     }
+    // `hook claude` runs on every Bash tool call. It must read stdin and emit a
+    // decision even when a config or override check would fail, otherwise the
+    // agent sees a tool failure with no verdict. install/uninstall stay below.
+    if let Command::Hook {
+        action: dep_vet::cli::HookAction::Claude { strict },
+    } = &cli.command
+    {
+        let _ = commands::hooks::run(*strict);
+        return ExitCode::SUCCESS;
+    }
     if cli.fail_on.is_some() && !cli.honours_fail_on() {
         eprintln!(
             "dep-vet: --fail-on applies to audit, lock, and the single-package checks; \
@@ -71,7 +81,7 @@ fn usage_exit(error: clap::Error) -> ExitCode {
         // First contact: three commands, not forty. The full list is one
         // `--help` away.
         if io::stdout().is_terminal() {
-            println!("{}", dep_vet::branding::banner(true));
+            let _ = commands::output::write_stdout(&dep_vet::branding::banner(true));
         }
         eprintln!("Start with one of:");
         eprintln!("  dep-vet npm express@5.3.0        vet one package");
@@ -316,8 +326,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             } else {
                 dep_vet::report::render_diff_human(&report, use_color(cli))
             };
-            print!("{output}");
-            Ok(report.exit_code())
+            emit(&output, report.exit_code())
         }
 
         Command::Plan {
@@ -422,8 +431,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             } else {
                 dep_vet::report::render_inspection_human(&report, use_color(cli))
             };
-            print!("{output}");
-            Ok(report.exit_code())
+            emit(&output, report.exit_code())
         }
 
         Command::Composer { package, json } => {
@@ -565,11 +573,11 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 };
             }
             // A terminal gets the readable form, not `.TH` and escape codes.
-            println!(
-                "dep-vet manual\n\nThe roff page is printed when this output is piped:\n  dep-vet man | man -l -\nUse --roff to print the source here.\n"
+            let text = format!(
+                "dep-vet manual\n\nThe roff page is printed when this output is piped:\n  dep-vet man | man -l -\nUse --roff to print the source here.\n\n{}",
+                Cli::command().render_long_help()
             );
-            print!("{}", Cli::command().render_long_help());
-            Ok(0)
+            emit(&text, 0)
         }
         Command::Cache { action } => commands::cache::run(*action),
         Command::Init { write, force } => {
@@ -641,7 +649,10 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             dep_vet::watch::watch(
                 &path,
                 || {
-                    println!("watching {} (Ctrl-C to stop)", path.display());
+                    let _ = commands::output::write_stdout(&format!(
+                        "watching {} (Ctrl-C to stop)",
+                        path.display()
+                    ));
                     if let Err(error) = commands::audit::run_audit(
                         &auditor,
                         &allowlist,
@@ -661,7 +672,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                     }
                 },
                 || {
-                    println!("\n── change detected ──");
+                    let _ = commands::output::write_stdout("\n── change detected ──");
                     if let Err(error) = commands::audit::run_audit(
                         &auditor,
                         &allowlist,
@@ -717,7 +728,13 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             } else {
                 dep_vet::graph::render_tree(&graph, &path.display().to_string())
             };
-            emit(&text, 0)
+            // A dropped package is an incomplete graph, not a clean one.
+            let code = if graph.has_missing_versions() {
+                TOOL_ERROR
+            } else {
+                0
+            };
+            emit(&text, code)
         }
 
         Command::Lock {

@@ -147,6 +147,8 @@ fn scan_text(path: &str, body: &str) -> Vec<Finding> {
     let mut in_jobs = false;
     let mut current_job: Option<String> = None;
     let mut run_base: Option<usize> = None;
+    let mut run_block: Vec<(usize, String)> = Vec::new();
+    let mut runs_on_base: Option<usize> = None;
     let mut untrusted: Vec<(Option<String>, usize, String)> = Vec::new();
     let mut checkouts: Vec<(usize, usize)> = Vec::new();
     let mut self_hosted: Vec<(usize, String)> = Vec::new();
@@ -163,13 +165,41 @@ fn scan_text(path: &str, body: &str) -> Vec<Finding> {
 
         if let Some(base) = run_base {
             if indent > base {
+                run_block.push((number, trimmed.to_string()));
                 findings.extend(run_rules(path, number, trimmed));
                 if untrusted_ref(trimmed) {
                     untrusted.push((current_job.clone(), number, trimmed.to_string()));
                 }
                 continue;
             }
+            if let Some((line, text)) = download_then_execute(&run_block) {
+                findings.push(finding(
+                    Rule {
+                        id: "workflow-curl-pipe-shell",
+                        severity: Severity::High,
+                        title: "downloaded script is piped into a shell",
+                        detail: "the workflow writes a download to disk and then executes it, with no checksum or review"
+                            .to_string(),
+                        reference: CURL_PIPE_REFERENCE,
+                    },
+                    path,
+                    line,
+                    &text,
+                ));
+            }
+            run_block.clear();
             run_base = None;
+        }
+
+        if let Some(base) = runs_on_base {
+            if indent > base {
+                if trimmed.starts_with('-') && trimmed.to_ascii_lowercase().contains("self-hosted")
+                {
+                    self_hosted.push((number, trimmed.to_string()));
+                }
+                continue;
+            }
+            runs_on_base = None;
         }
 
         if indent == 0 {
@@ -235,6 +265,9 @@ fn scan_text(path: &str, body: &str) -> Vec<Finding> {
         if let Some(value) = trimmed.strip_prefix("runs-on:") {
             if value.to_ascii_lowercase().contains("self-hosted") {
                 self_hosted.push((number, trimmed.to_string()));
+            } else if value.trim().is_empty() {
+                // A YAML block list follows: `runs-on:` then `- self-hosted`.
+                runs_on_base = Some(indent);
             }
             continue;
         }
@@ -282,6 +315,22 @@ fn scan_text(path: &str, body: &str) -> Vec<Finding> {
         if untrusted_ref(trimmed) {
             untrusted.push((current_job.clone(), number, trimmed.to_string()));
         }
+    }
+
+    if let Some((line, text)) = download_then_execute(&run_block) {
+        findings.push(finding(
+            Rule {
+                id: "workflow-curl-pipe-shell",
+                severity: Severity::High,
+                title: "downloaded script is piped into a shell",
+                detail: "the workflow writes a download to disk and then executes it, with no checksum or review"
+                    .to_string(),
+                reference: CURL_PIPE_REFERENCE,
+            },
+            path,
+            line,
+            &text,
+        ));
     }
 
     let pull_request_target = triggers.contains("pull_request_target");
@@ -390,6 +439,7 @@ fn starts_key(trimmed: &str, key: &str) -> bool {
         .strip_prefix(key)
         .is_some_and(|rest| rest.starts_with(':') || rest.starts_with("\":"))
         || trimmed.starts_with(&format!("\"{key}\":"))
+        || trimmed.starts_with(&format!("'{key}':"))
 }
 
 fn collect_triggers(line: &str, triggers: &mut std::collections::BTreeSet<String>) {
@@ -430,9 +480,10 @@ fn checkout_disables_credentials(lines: &[&str], number: usize, indent: usize) -
             continue;
         }
         let current = line.len() - line.trim_start().len();
-        // A sibling key inside the same step (`with:` next to `uses:`) has the
-        // same indent, so stop only when the line moves out of the step.
-        if current < indent {
+        // The next step is a list item at the same indent as this `- uses:`
+        // line, or at a smaller indent when `uses:` was preceded by `name:`.
+        // Keys inside the step (`with:`) are indented further and still count.
+        if current < indent || (current == indent && line.trim_start().starts_with('-')) {
             return false;
         }
         if line
@@ -605,6 +656,36 @@ fn untrusted_ref(text: &str) -> bool {
         || folded.contains("refs/pull/")
 }
 
+/// A two-line install: `curl -o file` followed by `bash file`. The per-line
+/// pipe rule cannot see across the newline, so the whole run block is checked.
+fn download_then_execute(lines: &[(usize, String)]) -> Option<(usize, String)> {
+    let mut download: Option<(usize, String)> = None;
+    for (number, line) in lines {
+        let folded = line.to_ascii_lowercase();
+        let writes_file = folded.contains("curl") || folded.contains("wget");
+        let writes_file = writes_file
+            && (folded.contains(" -o ")
+                || folded.contains(" -o=")
+                || folded.contains(" -O")
+                || folded.contains('>'));
+        if writes_file {
+            download = Some((*number, line.clone()));
+            continue;
+        }
+        if download.is_some() {
+            let first = folded.split_whitespace().next().unwrap_or_default();
+            let executes = ["bash", "sh", "zsh", "source", "eval"]
+                .iter()
+                .any(|shell| first == *shell || first.ends_with(&format!("/{shell}")))
+                || folded.starts_with(". ");
+            if executes {
+                return download;
+            }
+        }
+    }
+    None
+}
+
 fn pipe_to_shell(text: &str) -> bool {
     let folded = text.to_ascii_lowercase();
     let fetches = folded.contains("curl") || folded.contains("wget");
@@ -613,12 +694,14 @@ fn pipe_to_shell(text: &str) -> bool {
     }
     let shells = ["sh", "bash", "zsh", "fish", "python", "python3", "node"];
     let is_shell = |word: &str| {
-        shells.contains(
-            &word
-                .trim_matches(|character: char| !character.is_alphanumeric())
-                .to_ascii_lowercase()
-                .as_str(),
-        )
+        // `/bin/bash` and `C:\Windows\System32\cmd` are still shells.
+        let basename = word
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(word)
+            .trim_matches(|character: char| !character.is_alphanumeric())
+            .to_ascii_lowercase();
+        shells.contains(&basename.as_str())
     };
     if let Some((left, right)) = folded.split_once('|')
         && (left.contains("curl") || left.contains("wget"))
@@ -955,6 +1038,60 @@ jobs:
             .filter(|finding| finding.id == "workflow-checkout-persist-credentials")
             .collect();
         assert_eq!(hits.len(), 1, "{findings:?}");
+    }
+
+    #[test]
+    fn quoted_on_block_runner_and_two_step_download_are_scanned() {
+        let quoted = r#"
+'on': pull_request
+jobs:
+  build:
+    runs-on:
+      - self-hosted
+      - linux
+    steps:
+      - run: echo hi
+"#;
+        let findings = scan_yaml(quoted);
+        assert!(ids(&findings).contains(&"workflow-self-hosted-pr"));
+
+        let two_step = r#"
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -fsSL https://example.test/install.sh -o /tmp/install.sh
+          /bin/bash /tmp/install.sh
+"#;
+        let findings = scan_yaml(two_step);
+        assert!(
+            ids(&findings).contains(&"workflow-curl-pipe-shell"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_later_step_cannot_disable_the_previous_checkouts_credentials() {
+        let body = r#"
+on: pull_request_target
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo later
+        with:
+          persist-credentials: false
+"#;
+        let findings = scan_yaml(body);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.id == "workflow-checkout-persist-credentials"),
+            "{findings:?}"
+        );
     }
 
     #[test]

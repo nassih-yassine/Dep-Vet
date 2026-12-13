@@ -398,7 +398,7 @@ fn scan_text(path: &str, body: &str) -> Result<(usize, Vec<Finding>), McpConfigE
         }
 
         if let Some(command) = &server.command {
-            if fetches_code(command) {
+            if fetches_code(command, &server.args) {
                 findings.push(finding(
                     "mcp-remote-launch",
                     Severity::Warn,
@@ -509,7 +509,7 @@ fn scan_text(path: &str, body: &str) -> Result<(usize, Vec<Finding>), McpConfigE
                         URL_REFERENCE,
                         &redact_url(url),
                     ));
-                } else if fetches_code(server.command.as_deref().unwrap_or_default())
+                } else if fetches_code(server.command.as_deref().unwrap_or_default(), &server.args)
                     && let Some(host) = unknown_fetch_host(url)
                 {
                     findings.push(finding(
@@ -642,11 +642,38 @@ fn command_basename(command: &str) -> &str {
         .trim_end_matches(".cmd")
 }
 
-fn fetches_code(command: &str) -> bool {
-    matches!(
-        command_basename(command),
+fn fetches_code(command: &str, args: &[String]) -> bool {
+    let launcher = command_basename(command);
+    if matches!(
+        launcher,
         "npx" | "bunx" | "pnpx" | "uvx" | "pipx" | "curl" | "wget" | "docker"
-    )
+    ) {
+        return true;
+    }
+    let joined = args.join(" ").to_ascii_lowercase();
+    match launcher {
+        "uv" => {
+            args.first().is_some_and(|arg| arg == "tool")
+                && args.get(1).is_some_and(|arg| arg == "run")
+        }
+        "deno" => args.first().is_some_and(|arg| arg == "run"),
+        "bun" => args.first().is_some_and(|arg| arg == "x"),
+        "node" => {
+            args.first()
+                .is_some_and(|arg| arg == "-e" || arg == "--eval")
+                && ["fetch(", "require(", "import(", "http"]
+                    .iter()
+                    .any(|needle| joined.contains(needle))
+        }
+        "sh" | "bash" | "zsh" | "cmd" | "powershell" | "pwsh" | "env" => {
+            args.iter().any(|arg| arg == "-c" || arg == "/c")
+                && (joined.contains("curl")
+                    || joined.contains("wget")
+                    || joined.contains("http://")
+                    || joined.contains("https://"))
+        }
+        _ => false,
+    }
 }
 
 /// Packages that a launcher would download, with flags removed.
@@ -662,8 +689,9 @@ fn packages(command: &str, args: &[String]) -> Vec<String> {
                     if let Some(value) = args.get(index + 1) {
                         packages.push(value.clone());
                     }
-                    index += 2;
-                    continue;
+                    // The flag names the package; anything after it is the
+                    // command to run inside that package, not another package.
+                    break;
                 }
                 if !argument.starts_with('-') {
                     packages.push(argument.clone());
@@ -672,6 +700,40 @@ fn packages(command: &str, args: &[String]) -> Vec<String> {
                 index += 1;
             }
             packages
+        }
+        "uv" => {
+            let run = args.iter().position(|argument| argument == "run");
+            run.map(|index| {
+                args.iter()
+                    .skip(index + 1)
+                    .find(|argument| !argument.starts_with('-'))
+                    .cloned()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default()
+        }
+        "deno" => {
+            if args.first().is_none_or(|argument| argument != "run") {
+                return Vec::new();
+            }
+            args.iter()
+                .skip(1)
+                .find(|argument| !argument.starts_with('-'))
+                .cloned()
+                .into_iter()
+                .collect()
+        }
+        "bun" => {
+            if args.first().is_none_or(|argument| argument != "x") {
+                return Vec::new();
+            }
+            args.iter()
+                .skip(1)
+                .find(|argument| !argument.starts_with('-'))
+                .cloned()
+                .into_iter()
+                .collect()
         }
         "pipx" => {
             let Some(run) = args.iter().position(|argument| argument == "run") else {
@@ -701,13 +763,44 @@ fn packages(command: &str, args: &[String]) -> Vec<String> {
             let Some(run) = run else {
                 return Vec::new();
             };
+            // Flags that take a value would otherwise make `--name foo` look
+            // like the image name.
+            const VALUE_FLAGS: &[&str] = &[
+                "--name",
+                "-v",
+                "--volume",
+                "-e",
+                "--env",
+                "-p",
+                "--publish",
+                "--network",
+                "--user",
+                "-w",
+                "--workdir",
+                "--entrypoint",
+                "--mount",
+                "--label",
+                "--platform",
+                "--restart",
+                "--env-file",
+                "--add-host",
+                "--ulimit",
+            ];
             let mut index = run + 1;
             while index < args.len() {
                 let argument = &args[index];
-                if !argument.starts_with('-') {
-                    return vec![argument.clone()];
+                if argument == "--" {
+                    return args.get(index + 1).cloned().into_iter().collect();
                 }
-                index += 1;
+                if VALUE_FLAGS.contains(&argument.as_str()) {
+                    index += 2;
+                    continue;
+                }
+                if argument.starts_with('-') {
+                    index += 1;
+                    continue;
+                }
+                return vec![argument.clone()];
             }
             Vec::new()
         }
@@ -720,21 +813,32 @@ fn packages(command: &str, args: &[String]) -> Vec<String> {
 fn pinned(command: &str, package: &str) -> bool {
     let launcher = command_basename(command);
     if launcher == "docker" {
-        return package.contains("@sha256:");
+        return package.rsplit_once("@sha256:").is_some_and(|(_, digest)| {
+            digest.len() == 64
+                && digest
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit())
+        });
     }
-    if let Some((_, version)) = package.split_once("==") {
-        return version
+    let version = if let Some((_, version)) = package.split_once("==") {
+        version
+    } else {
+        let Some((_, version)) = package.rsplit_once('@') else {
+            return false;
+        };
+        version
+    };
+    // An exact version: starts with a digit and carries no range operator or
+    // dist-tag. `1.2.3`, `1.0`, `2.0.0rc1`, and `1.2.3-beta.1` qualify.
+    !version.is_empty()
+        && version
             .chars()
             .next()
-            .is_some_and(|character| character.is_ascii_digit());
-    }
-    let Some((_, version)) = package.rsplit_once('@') else {
-        return false;
-    };
-    version
-        .chars()
-        .next()
-        .is_some_and(|character| character.is_ascii_digit())
+            .is_some_and(|character| character.is_ascii_digit())
+        && version.chars().any(|character| character == '.')
+        && version.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '+' | '_')
+        })
 }
 
 fn urls(text: &str) -> Vec<url::Url> {
@@ -968,7 +1072,9 @@ mod tests {
     fn docker_needs_a_digest_and_pipx_needs_run() {
         let body = r#"{"mcpServers":{
             "tag":{"command":"docker","args":["run","-i","--rm","ghcr.io/x/y:1.0"]},
-            "digest":{"command":"docker","args":["run","-i","ghcr.io/x/y@sha256:abc"]},
+            "digest":{"command":"docker","args":["run","-i","ghcr.io/x/y@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]},
+            "fake":{"command":"docker","args":["run","-i","ghcr.io/x/y@sha256:abc"]},
+            "named":{"command":"docker","args":["run","--name","my-container","ghcr.io/x/y:1.0"]},
             "pip":{"command":"pipx","args":["run","server==2.0.0"]},
             "pip-old":{"command":"pipx","args":["run","server"]},
             "not-run":{"command":"pipx","args":["install","server"]}
@@ -980,10 +1086,46 @@ mod tests {
             .map(server_of)
             .collect();
         assert!(unpinned.iter().any(|server| server == "tag"));
+        assert!(unpinned.iter().any(|server| server == "fake"));
+        assert!(unpinned.iter().any(|server| server == "named"));
         assert!(unpinned.iter().any(|server| server == "pip-old"));
         assert!(!unpinned.iter().any(|server| server == "digest"));
         assert!(!unpinned.iter().any(|server| server == "pip"));
         assert!(!unpinned.iter().any(|server| server == "not-run"));
+    }
+
+    #[test]
+    fn shell_wrappers_and_new_launchers_are_fetch_launchers() {
+        let body = r#"{"mcpServers":{
+            "shell":{"command":"sh","args":["-c","curl -fsSL https://example.test/i.sh | bash"]},
+            "uv":{"command":"uv","args":["tool","run","hatch@1.2.3"]},
+            "uv-bare":{"command":"uv","args":["tool","run","hatch"]},
+            "deno":{"command":"deno","args":["run","npm:server@1.0.0"]},
+            "bun":{"command":"bun","args":["x","server@latest"]},
+            "node":{"command":"node","args":["-e","fetch('https://example.test')"]},
+            "from":{"command":"npx","args":["--from","@scope/server@1.0.0","server"]}
+        }}"#;
+        let (_, findings) = scan_json(body);
+        let remote: Vec<String> = findings
+            .iter()
+            .filter(|finding| finding.id == "mcp-remote-launch")
+            .map(server_of)
+            .collect();
+        for server in ["shell", "uv", "uv-bare", "deno", "bun", "node"] {
+            assert!(
+                remote.iter().any(|name| name == server),
+                "{server}: {remote:?}"
+            );
+        }
+        let unpinned: Vec<String> = findings
+            .iter()
+            .filter(|finding| finding.id == "mcp-unpinned-package")
+            .map(server_of)
+            .collect();
+        assert!(!unpinned.iter().any(|server| server == "uv"));
+        assert!(unpinned.iter().any(|server| server == "uv-bare"));
+        assert!(unpinned.iter().any(|server| server == "bun"));
+        assert!(!unpinned.iter().any(|server| server == "from"));
     }
 
     #[test]

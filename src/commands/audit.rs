@@ -62,6 +62,7 @@ pub fn audit_specs(
     parsed: &dep_vet::intent::ParseOutcome,
     jobs: usize,
 ) -> (Vec<PackageReport>, Vec<String>) {
+    auditor.start_deadline(AUDIT_BUDGET);
     let specs: Vec<(Ecosystem, PackageSpec)> = parsed
         .intents
         .iter()
@@ -110,6 +111,11 @@ pub struct BaselineArgs<'a> {
     pub write: Option<&'a std::path::Path>,
 }
 
+/// One end-to-end budget for network work in an audit. A complete run on a
+/// large lockfile normally finishes well inside it; the cap is there so a
+/// hanging registry becomes "could not check" instead of an indefinite wait.
+pub const AUDIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
 pub fn run_audit(
     auditor: &Auditor,
     allowlist: &dep_vet::allowlist::Allowlist,
@@ -119,6 +125,7 @@ pub fn run_audit(
     cli: &Cli,
     jobs: usize,
 ) -> anyhow::Result<u8> {
+    auditor.start_deadline(AUDIT_BUDGET);
     let format = output_options.format;
     let destination = output_options.destination;
     let baseline_path = baseline_args.read;
@@ -229,6 +236,7 @@ pub fn diff_lockfile(
     allow_progress: bool,
     jobs: usize,
 ) -> anyhow::Result<LockReport> {
+    auditor.start_deadline(AUDIT_BUDGET);
     let format = lockfile::detect(path)?;
     let ecosystem = format.ecosystem();
     let current = lockfile::read(path)?;

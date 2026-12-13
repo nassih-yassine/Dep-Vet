@@ -1605,7 +1605,12 @@ fn dependency_findings(old: &Prepared, new: &Prepared) -> Vec<crate::rules::Rule
     let suspicious: Vec<(&String, &str)> = added
         .iter()
         .filter_map(|name| {
-            let suspect = crate::typosquat::closest(name, crate::typosquat::popular_npm(), &[])?;
+            let suspect = crate::typosquat::closest_scoped(
+                name,
+                crate::typosquat::popular_npm(),
+                &[],
+                false,
+            )?;
             (suspect.homoglyph || suspect.distance <= 1).then_some((*name, suspect.candidate))
         })
         .collect();

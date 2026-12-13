@@ -18,6 +18,10 @@ use crate::registries::{Route, Router};
 const DEFAULT_REGISTRY: &str = "https://registry.npmjs.org";
 const DEFAULT_DOWNLOADS: &str = "https://api.npmjs.org/downloads/point";
 const INSTALL_HOOKS: [&str; 3] = ["preinstall", "install", "postinstall"];
+/// A packument can be 64 MB and a parsed DOM several times that. Limit the
+/// whole fetch+parse+attestation-inspect window so 16 workers cannot multiply
+/// the largest body by the worker count at once.
+const MAX_CONCURRENT_PARSES: usize = 3;
 
 /// Everything dep-vet needs to know about one resolved package version.
 #[derive(Debug, Clone)]
@@ -209,6 +213,52 @@ pub struct RegistryClient {
     /// than an explicit override: the public download API knows nothing about
     /// those names.
     private_default: bool,
+    parse_limit: Arc<ParseLimit>,
+}
+
+struct ParseLimit {
+    active: std::sync::Mutex<usize>,
+    available: std::sync::Condvar,
+}
+
+impl ParseLimit {
+    fn new() -> Self {
+        Self {
+            active: std::sync::Mutex::new(0),
+            available: std::sync::Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> ParsePermit<'_> {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        while *active >= MAX_CONCURRENT_PARSES {
+            active = self
+                .available
+                .wait(active)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+        *active += 1;
+        ParsePermit { limit: self }
+    }
+}
+
+struct ParsePermit<'a> {
+    limit: &'a ParseLimit,
+}
+
+impl Drop for ParsePermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self
+            .limit
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *active = active.saturating_sub(1);
+        self.limit.available.notify_one();
+    }
 }
 
 /// Names in first-seen order with duplicates removed.
@@ -262,6 +312,7 @@ impl RegistryClient {
             downloads_base: downloads_base.into(),
             router: None,
             private_default: false,
+            parse_limit: Arc::new(ParseLimit::new()),
         }
     }
 
@@ -303,6 +354,7 @@ impl RegistryClient {
     }
 
     pub fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryError> {
+        let _permit = self.parse_limit.acquire();
         let url = self.package_url(&spec.name);
         let token = self.token_for(&spec.name)?;
         let body = match self.http.get_with_token(&url, token.as_deref()) {
@@ -417,8 +469,20 @@ impl RegistryClient {
             .filter(|name| !is_scoped(name))
             .cloned()
             .collect();
-        for chunk in bulk.chunks(MAX_DOWNLOAD_NAMES) {
-            downloads.extend(self.download_chunk(chunk));
+        // Bulk chunks are independent too. Running them serially was a second
+        // serial pre-phase in front of the per-package pool.
+        let chunks: Vec<&[String]> = bulk.chunks(MAX_DOWNLOAD_NAMES).collect();
+        const BULK_CONCURRENCY: usize = 4;
+        if !chunks.is_empty() {
+            let results = crate::pool::run(
+                chunks.len(),
+                BULK_CONCURRENCY.min(chunks.len()),
+                |index| self.download_chunk(chunks[index]),
+                || {},
+            );
+            for result in results.into_iter().flatten() {
+                downloads.extend(result);
+            }
         }
         // Scoped names cannot ride the bulk endpoint, and fetching them one by
         // one was 52 sequential round trips on a real lockfile. They are still
@@ -571,7 +635,10 @@ fn inspect_attestations(
     let Some(url) = attestations.and_then(|attestations| attestations.url.as_deref()) else {
         return AttestationInspection::default();
     };
-    let Ok(body) = http.get(url) else {
+    // The URL is registry-controlled. Fetch it only through the same policy as
+    // an archive: https, npm's own host (or a gated override), no userinfo,
+    // and redirects checked hop by hop.
+    let Ok(body) = http.get_trusted(crate::model::Ecosystem::Npm, url) else {
         return AttestationInspection::default();
     };
     let expected = dist
@@ -1563,5 +1630,31 @@ mod tests {
     fn scoped_names_are_encoded_into_one_path_segment() {
         assert_eq!(encode_name("@types/node"), "@types%2Fnode");
         assert_eq!(encode_name("express"), "express");
+    }
+
+    #[test]
+    fn the_parse_limit_bounds_concurrent_packument_work() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let limit = Arc::new(ParseLimit::new());
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..12 {
+            let limit = Arc::clone(&limit);
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            handles.push(std::thread::spawn(move || {
+                let _permit = limit.acquire();
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                active.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_PARSES);
+        assert!(peak.load(Ordering::SeqCst) > 0);
     }
 }

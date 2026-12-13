@@ -271,7 +271,7 @@ const RULES: &[Rule] = &[
         id: "JS-EXEC-001",
         title: "dynamic code execution",
         description: "The file evaluates a string as code, which hides what runs until runtime.",
-        pattern: r"\beval\s*\(|new\s+Function\s*\(",
+        pattern: r#"\beval\s*\(|new\s+Function\s*\(|\bFunction\s*\(|\.constructor\s*\(|require\s*\(\s*['"](?:node:)?vm['"]\)|from\s+['"](?:node:)?vm['"]"#,
         severity: Severity::Warn,
         recommendation: "Review why this package evaluates code at runtime.",
         references: &[
@@ -283,7 +283,7 @@ const RULES: &[Rule] = &[
         id: "JS-CHILD-001",
         title: "spawns a child process",
         description: "The file can run an external command, a common path for install-time payloads.",
-        pattern: r#"require\(['"]child_process['"]\)|from ['"]child_process['"]"#,
+        pattern: r#"require\s*\(\s*['"](?:node:)?child_process['"]\)|from\s+['"](?:node:)?child_process['"]|import\s*\(\s*['"](?:node:)?child_process['"]\)"#,
         severity: Severity::Warn,
         recommendation: "Check which command runs and whether install-time use is expected.",
         references: &["https://nodejs.org/api/child_process.html"],
@@ -343,7 +343,7 @@ const RULES: &[Rule] = &[
         id: "PY-SHELL-001",
         title: "runs a shell command",
         description: "shell=True lets a string be interpreted by the shell, including pipes.",
-        pattern: r"subprocess\.[A-Za-z_]+\([^)]*shell\s*=\s*True",
+        pattern: r"subprocess\.[A-Za-z_]+\([^)]*shell\s*=\s*True|\bos\.(system|popen)\s*\(",
         severity: Severity::Warn,
         recommendation: "Check whether shell=True is required and what input reaches it.",
         references: &["https://docs.python.org/3/library/subprocess.html#security-considerations"],
@@ -595,6 +595,35 @@ pub fn scan_with(files: &[ExtractedFile], disabled: &[String]) -> Vec<RuleFindin
             });
         }
 
+        // Decoding into a variable and evaluating it later is the same hiding
+        // as eval(atob(...)) written on one line.
+        let js = matches!(
+            extension.as_str(),
+            "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx"
+        );
+        if allowed("JS-OBF-001")
+            && js
+            && !findings.iter().any(|finding| finding.rule == "JS-OBF-001")
+            && any_hit(
+                &stripped,
+                r"(?s)\b(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*(?:atob|Buffer\.from\s*\([^)]*base64)",
+            )
+            && let Some((line, evidence)) = first_hit(&file.text, &stripped, r"\beval\s*\(")
+        {
+            findings.push(RuleFinding {
+                rule: "JS-OBF-001",
+                title: "decodes and executes an encoded payload",
+                description: "Base64 data is decoded into a variable and later evaluated, hiding the executed code.",
+                severity: Severity::High,
+                confidence: Confidence::Medium,
+                file: file.path.clone(),
+                line,
+                evidence,
+                recommendation: "Do not install until the encoded payload is decoded and reviewed.",
+                references: vec!["https://developer.mozilla.org/en-US/docs/Web/API/atob"],
+            });
+        }
+
         if allowed("TEXT-INVISIBLE-001") {
             let mut reported = 0;
             for (number, line) in file.text.lines().enumerate() {
@@ -663,8 +692,12 @@ pub fn scan_with(files: &[ExtractedFile], disabled: &[String]) -> Vec<RuleFindin
             extension.as_str(),
             "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx"
         );
-        if js
-            && any_hit(&stripped, r#"require\(['"](https?|net)['"]\)|\bfetch\s*\("#)
+        if allowed("JS-NET-001")
+            && js
+            && any_hit(
+                &stripped,
+                r#"require\s*\(\s*['"](?:node:)?(?:https?|net)['"]\)|from\s+['"](?:node:)?https?['"]|\bimport\s+[^;\n]*\bfrom\s+['"]axios['"]|\baxios\.(?:get|post|put|delete|request)\s*\(|\bfetch\s*\(|\bhttps?\.(?:get|request)\s*\("#,
+            )
             && any_hit(&stripped, r"process\.env")
             && let Some((line, evidence)) = first_hit(&file.text, &stripped, r"process\.env")
         {
@@ -687,8 +720,9 @@ pub fn scan_with(files: &[ExtractedFile], disabled: &[String]) -> Vec<RuleFindin
                 &stripped,
                 r"\b(import|from)\s+requests\b|\brequests\.(get|post|put|delete|request)\s*\(|\bsocket\.socket\s*\(|urllib\.request\b|\bhttp\.client\b",
             )
-            && any_hit(&stripped, r"os\.environ")
-            && let Some((line, evidence)) = first_hit(&file.text, &stripped, r"os\.environ")
+            && any_hit(&stripped, r"\bos\.(?:environ|getenv)\b")
+            && let Some((line, evidence)) =
+                first_hit(&file.text, &stripped, r"\bos\.(?:environ|getenv)\b")
         {
             findings.push(RuleFinding {
                 rule: "PY-NET-001",
@@ -967,6 +1001,100 @@ mod tests {
             .find(|finding| finding.rule == "JS-OBF-001")
             .expect("missing encoded-execution finding");
         assert_eq!(finding.severity, Severity::High);
+    }
+
+    #[test]
+    fn lexical_execution_variants_fire_and_plain_functions_do_not() {
+        for (text, rule) in [
+            ("Function('return 1')()\n", "JS-EXEC-001"),
+            ("obj.constructor('return 1')()\n", "JS-EXEC-001"),
+            ("const vm = require('vm');\n", "JS-EXEC-001"),
+            ("import vm from 'node:vm';\n", "JS-EXEC-001"),
+            (
+                "require('node:child_process').execSync(cmd)\n",
+                "JS-CHILD-001",
+            ),
+            ("import('node:child_process')\n", "JS-CHILD-001"),
+        ] {
+            let findings = scan(&[file("lib/x.js", text)]);
+            assert!(
+                findings.iter().any(|finding| finding.rule == rule),
+                "{text}: {findings:?}"
+            );
+        }
+        for text in [
+            "const f = function () { return 1; };\n",
+            "const vmName = 'vm';\n",
+            "child_process_spawned = false;\n",
+        ] {
+            let findings = scan(&[file("lib/x.js", text)]);
+            assert!(findings.is_empty(), "{text}: {findings:?}");
+        }
+    }
+
+    #[test]
+    fn a_decode_assignment_evaluated_later_is_high() {
+        for text in [
+            "const payload = atob('ZXZpbA==');\nrun(payload);\neval(payload);\n",
+            "let code = Buffer.from(blob, 'base64').toString();\neval(code);\n",
+        ] {
+            let findings = scan(&[file("lib/x.js", text)]);
+            let finding = findings
+                .iter()
+                .find(|finding| finding.rule == "JS-OBF-001")
+                .unwrap_or_else(|| panic!("{text}: {findings:?}"));
+            assert_eq!(finding.severity, Severity::High);
+        }
+        let benign = scan(&[file(
+            "lib/x.js",
+            "const payload = atob('ZXZpbA==');\nconsole.log(payload);\n",
+        )]);
+        assert!(benign.iter().all(|finding| finding.rule != "JS-OBF-001"));
+    }
+
+    #[test]
+    fn python_os_shell_helpers_are_flagged_without_flagging_os_use() {
+        for text in ["os.system(cmd)\n", "os.popen('id').read()\n"] {
+            let findings = scan(&[file("x.py", text)]);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.rule == "PY-SHELL-001"),
+                "{text}: {findings:?}"
+            );
+        }
+        let benign = scan(&[file("x.py", "import os\nvalue = os.getenv('HOME')\n")]);
+        assert!(benign.is_empty(), "{benign:?}");
+    }
+
+    #[test]
+    fn esm_https_and_axios_count_as_network_and_js_net_is_disableable() {
+        for text in [
+            "import https from 'node:https';\nconst t = process.env.TOKEN;\nhttps.request(u);\n",
+            "import axios from 'axios';\nconst t = process.env.TOKEN;\naxios.post(u, t);\n",
+        ] {
+            let findings = scan(&[file("lib/x.js", text)]);
+            assert!(
+                findings.iter().any(|finding| finding.rule == "JS-NET-001"),
+                "{text}: {findings:?}"
+            );
+        }
+        let body = "const t = process.env.TOKEN;\nfetch('https://example.test', { t });\n";
+        let disabled = scan_with(&[file("lib/x.js", body)], &["JS-NET-001".to_string()]);
+        assert!(
+            disabled.iter().all(|finding| finding.rule != "JS-NET-001"),
+            "{disabled:?}"
+        );
+        let enabled = scan(&[file("lib/x.js", body)]);
+        assert!(enabled.iter().any(|finding| finding.rule == "JS-NET-001"));
+        let python = scan(&[file(
+            "x.py",
+            "import requests\nrequests.get(url, headers={'t': os.getenv('TOKEN')})\n",
+        )]);
+        assert!(
+            python.iter().any(|finding| finding.rule == "PY-NET-001"),
+            "{python:?}"
+        );
     }
 
     #[test]

@@ -98,13 +98,46 @@ impl MavenClient {
         ))
     }
 
-    /// Oldest row of the artifact, used only when the newest page is truncated.
+    /// Oldest row of the artifact, used when the newest page is truncated or
+    /// when a pinned version query cannot see the artifact's history.
     fn oldest_url(&self, name: &str, start: u64) -> Option<String> {
         let (group, artifact) = name.split_once(':')?;
         Some(format!(
             "{}/solrsearch/select?q=g:%22{group}%22+AND+a:%22{artifact}%22&core=gav&start={start}&rows=1&wt=json",
             self.base.trim_end_matches('/')
         ))
+    }
+
+    fn oldest_at(&self, name: &str, start: u64) -> Option<i64> {
+        let url = self.oldest_url(name, start)?;
+        let body = self.http.get(&url).ok()?;
+        let response: SearchResponse = serde_json::from_str(&body).ok()?;
+        response
+            .response
+            .docs
+            .iter()
+            .filter_map(|doc| doc.timestamp)
+            .min()
+    }
+
+    /// The artifact's oldest release, read from an unfiltered query. A pinned
+    /// search returns only the pinned row, so its timestamp is that release,
+    /// not when the artifact was first seen.
+    fn unfiltered_oldest(&self, name: &str) -> Option<i64> {
+        let url = self.search_url(name, None)?;
+        let body = self.http.get(&url).ok()?;
+        let response: SearchResponse = serde_json::from_str(&body).ok()?;
+        let truncated = response.response.doc_count() > response.response.docs.len();
+        if truncated {
+            self.oldest_at(name, response.response.num_found.saturating_sub(1))
+        } else {
+            response
+                .response
+                .docs
+                .iter()
+                .filter_map(|doc| doc.timestamp)
+                .min()
+        }
     }
 
     pub fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, MavenError> {
@@ -146,20 +179,15 @@ impl MavenClient {
         // A truncated page means "first seen" would be the oldest row we saw,
         // not the oldest release. Ask for the last row instead of guessing.
         let truncated = response.response.doc_count() > response.response.docs.len();
-        let oldest = if spec.version.is_none() && truncated {
-            self.oldest_url(&spec.name, response.response.num_found.saturating_sub(1))
-                .and_then(|url| self.http.get(&url).ok())
-                .and_then(|body| serde_json::from_str::<SearchResponse>(&body).ok())
-                .and_then(|response| {
-                    response
-                        .response
-                        .docs
-                        .iter()
-                        .filter_map(|doc| doc.timestamp)
-                        .min()
-                })
+        let oldest = if spec.version.is_none() {
+            truncated
+                .then(|| self.oldest_at(&spec.name, response.response.num_found.saturating_sub(1)))
+                .flatten()
         } else {
-            None
+            // The pinned query only contains the pinned release. Fetch the
+            // unfiltered artifact history for first-seen instead of reporting
+            // the pinned release's own date as the project's first release.
+            self.unfiltered_oldest(&spec.name)
         };
 
         parse_search(spec, &response.response, oldest, &url)
@@ -510,12 +538,17 @@ mod tests {
 
     #[test]
     fn resolves_an_exact_version() {
-        let meta = fetch(SEARCH, Some("1.7.36")).unwrap();
+        // A real pinned query returns only the pinned row; the oldest release
+        // comes from the separate unfiltered query passed here.
+        let pinned = r#"{
+            "response": {
+                "numFound": 1,
+                "docs": [{ "v": "1.7.36", "timestamp": 1635900000000 }]
+            }
+        }"#;
+        let meta = fetch_with_oldest(pinned, Some("1.7.36"), Some(1535900000000)).unwrap();
         assert_eq!(meta.version, "1.7.36");
-        assert_eq!(
-            meta.first_published_at,
-            date::parse_timestamp("2021-11-03T00:40:00Z")
-        );
+        assert_eq!(meta.first_published_at, Some(1535900000));
     }
 
     #[test]

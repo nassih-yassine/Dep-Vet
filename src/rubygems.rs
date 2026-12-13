@@ -192,8 +192,12 @@ fn parse_versions(
         crate::cache::now_seconds(),
         crate::registry::HISTORY_WINDOW_DAYS,
     );
+    // A yanked latest record must not be offered as the version to upgrade to.
+    // The versions endpoint omits yanked releases, so its newest non-yanked
+    // entry is the fallback.
     let latest_version = latest
         .as_ref()
+        .filter(|latest| !latest.yanked)
         .map(|latest| latest.version.clone())
         .or_else(|| {
             releases
@@ -407,6 +411,17 @@ mod tests {
         let latest = r#"{ "version": "3.2.9", "yanked": true }"#;
         let meta = fetch(VERSIONS, Some(latest), None).unwrap();
         assert_eq!(meta.deprecated.as_deref(), Some("this version is yanked"));
+    }
+
+    #[test]
+    fn a_yanked_latest_record_is_not_offered_for_upgrade() {
+        let latest = r#"{ "version": "3.2.9", "yanked": true }"#;
+        let versions = r#"[
+            { "number": "3.0.0", "created_at": "2024-01-01T00:00:00.000Z", "platform": "ruby" },
+            { "number": "1.16.0", "created_at": "2023-01-01T00:00:00.000Z", "platform": "ruby" }
+        ]"#;
+        let meta = fetch(versions, Some(latest), Some("1.16.0")).unwrap();
+        assert_eq!(meta.latest_version.as_deref(), Some("3.0.0"));
     }
 
     #[test]
