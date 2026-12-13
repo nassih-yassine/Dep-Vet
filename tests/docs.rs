@@ -416,7 +416,6 @@ const DEFAULT_HOSTS: &[&str] = &[
     "registry.npmjs.org",
     "repo.maven.apache.org",
     "repo.packagist.org",
-    "repo1.maven.org",
     "rubygems.org",
     "search.maven.org",
     "static.crates.io",
@@ -482,5 +481,33 @@ fn readme_pins_the_http_body_cap() {
         readme.contains(&format!("{} MB", bytes / 1024 / 1024)),
         "README must state the {} MB body cap",
         bytes / 1024 / 1024
+    );
+}
+
+#[test]
+fn security_md_maven_row_matches_the_archive_allowlist() {
+    // The outbound table is the archive allowlist in prose; it must not
+    // name a host `allowed_hosts` in src/netpolicy.rs would reject.
+    let security = read("SECURITY.md");
+    let row = security
+        .lines()
+        .find(|line| line.trim_start().starts_with("| Maven |"))
+        .expect("no Maven row in SECURITY.md outbound table");
+    assert!(
+        row.contains("`repo.maven.apache.org`") && row.contains("`dl.google.com`"),
+        "Maven row must name the allowlist hosts: {row}"
+    );
+    assert!(
+        !row.contains("repo1.maven.org"),
+        "Maven row names repo1.maven.org, which the allowlist rejects: {row}"
+    );
+}
+
+#[test]
+fn readme_keeps_the_example_output_anchor() {
+    let readme = read("README.md");
+    assert!(
+        readme.contains("<a id=\"example-output\"></a>\n\n## Quick start"),
+        "the retired Example output heading needs an anchor alias above Quick start"
     );
 }

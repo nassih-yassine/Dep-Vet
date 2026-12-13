@@ -144,6 +144,8 @@ OpenSSL is never linked. Builds are tested and released for:
 
 </details>
 
+<a id="example-output"></a>
+
 ## Quick start
 
 Check one package before you add it:
