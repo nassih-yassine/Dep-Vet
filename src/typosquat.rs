@@ -301,29 +301,46 @@ fn plausible_length(left: &str, right: &str) -> bool {
 }
 
 pub fn closest<'a>(name: &str, popular: &'a [&'a str], local: &'a [String]) -> Option<Suspect<'a>> {
-    let needle = name.to_ascii_lowercase();
+    closest_scoped(name, popular, local, false)
+}
+
+/// `fold_separators` applies PEP 503 folding (`-`, `_`, `.` are one `-`) to
+/// both sides. PyPI names are equivalent under that rule, so `zope.interface`
+/// is the popular `zope-interface`, not a one-character typo of it.
+pub fn closest_scoped<'a>(
+    name: &str,
+    popular: &'a [&'a str],
+    local: &'a [String],
+    fold_separators: bool,
+) -> Option<Suspect<'a>> {
+    let fold = |value: &str| {
+        if fold_separators {
+            crate::pypi_simple::fold(value)
+        } else {
+            value.to_ascii_lowercase()
+        }
+    };
+    let needle = fold(name);
     // Names this short sit within two edits of half the registry; reporting
     // them is pure noise.
     if needle.chars().count() < MIN_NAME_LEN {
         return None;
     }
-    let known = popular.iter().any(|candidate| *candidate == needle)
-        || local
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(&needle));
+    let known = popular.iter().any(|candidate| fold(candidate) == needle)
+        || local.iter().any(|candidate| fold(candidate) == needle);
     if known {
         return None;
     }
 
-    let normalized = normalize(name);
+    let normalized = normalize(&needle);
     popular
         .iter()
         .map(|candidate| (*candidate, false))
         .chain(local.iter().map(|candidate| (candidate.as_str(), true)))
         .filter(|(candidate, _)| candidate.chars().count() >= MIN_NAME_LEN)
         .filter_map(|(candidate, local)| {
-            let folded = candidate.to_ascii_lowercase();
-            let candidate_normalized = normalize(candidate);
+            let folded = fold(candidate);
+            let candidate_normalized = normalize(&folded);
             if !plausible_length(&candidate_normalized, &normalized) {
                 return None;
             }
@@ -658,6 +675,12 @@ mod tests {
                 "{name} must be a known candidate"
             );
         }
+        // A real npm package one edit from another seed name.
+        assert_eq!(
+            closest("enquirer", popular_npm(), &[]),
+            None,
+            "enquirer must be a seed entry"
+        );
     }
 
     #[test]
@@ -688,6 +711,9 @@ mod tests {
             ),
             None
         );
+        // A registry can send a name larger than any package name; the scan
+        // must return without building a multi-megabyte distance matrix.
+        assert_eq!(closest(&"a".repeat(200_000), popular_npm(), &[]), None);
     }
 
     #[test]
@@ -865,7 +891,12 @@ mod tests {
         let mut known_true = 0;
         let mut known_total = 0;
         for case in &cases {
-            let suspect = closest(case.name, seed(case.ecosystem), &[]);
+            let suspect = closest_scoped(
+                case.name,
+                seed(case.ecosystem),
+                &[],
+                case.ecosystem == "pypi",
+            );
             if case.kind == "legit" {
                 if let Some(suspect) = suspect {
                     false_positives += 1;

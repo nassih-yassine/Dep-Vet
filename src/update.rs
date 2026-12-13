@@ -281,6 +281,16 @@ fn println_ignoring_errors(message: &str) {
     let _ = writeln!(std::io::stderr(), "{message}");
 }
 
+/// Print without panicking when the reader closed the pipe. `update` is a
+/// hint, not a verdict, so there is no exit code to preserve here.
+fn write_stdout(text: &str) {
+    use std::io::Write as _;
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(text.as_bytes());
+    let _ = stdout.write_all(b"\n");
+    let _ = stdout.flush();
+}
+
 /// Run the command and return the process exit code.
 pub fn run(http: &HttpClient, check_only: bool, json: bool) -> u8 {
     let current = env!("CARGO_PKG_VERSION");
@@ -297,19 +307,22 @@ pub fn run(http: &HttpClient, check_only: bool, json: bool) -> u8 {
                     "command": channel.command(),
                     "release_url": latest.url,
                 });
-                println!("{payload}");
+                write_stdout(&payload.to_string());
             } else if newer {
-                println!("dep-vet {current}");
-                println!("latest   {}", latest.version);
-                println!("channel  {}", channel.label());
+                let mut text = format!(
+                    "dep-vet {current}\nlatest   {}\nchannel  {}",
+                    latest.version,
+                    channel.label()
+                );
                 if let Some(command) = channel.command() {
-                    println!("update   {command}");
+                    text.push_str(&format!("\nupdate   {command}"));
                 } else {
-                    println!("update   download from {}", latest.url);
+                    text.push_str(&format!("\nupdate   download from {}", latest.url));
                 }
-                println!("release  {}", latest.url);
+                text.push_str(&format!("\nrelease  {}", latest.url));
+                write_stdout(&text);
             } else {
-                println!("dep-vet {current} is the latest release.");
+                write_stdout(&format!("dep-vet {current} is the latest release."));
             }
             if newer && check_only { 1 } else { 0 }
         }

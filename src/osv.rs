@@ -167,15 +167,13 @@ impl OsvClient {
             _ => None,
         };
         // Cap before hydrating: the cap exists to bound detail requests.
-        let capped: Vec<(Vec<String>, usize)> = parse_batch_ids(&response)?
-            .into_iter()
-            .map(take_capped)
-            .collect();
+        let capped = parse_batch_ids(&response)?;
 
+        let mut seen = std::collections::HashSet::new();
         let mut unique: Vec<String> = Vec::new();
         for (ids, _) in &capped {
             for id in ids {
-                if !unique.contains(id) {
+                if seen.insert(id.clone()) {
                     unique.push(id.clone());
                 }
             }
@@ -244,33 +242,30 @@ impl OsvClient {
     fn fetch_bodies(&self, ids: &[String]) -> Bodies {
         let mut bodies = std::collections::HashMap::new();
         for batch in advisory_batches(ids) {
-            let fetched: Vec<(String, FetchedBody)> = std::thread::scope(|scope| {
-                let handles: Vec<_> = batch
-                    .iter()
-                    .map(|id| {
-                        let url = format!("{}/v1/vulns/{id}", self.base.trim_end_matches('/'));
-                        (
-                            id,
-                            scope.spawn(move || {
-                                self.http.get_with_source(&url).ok().map(|(body, source)| {
-                                    let age = match source {
-                                        crate::http::Source::Stale { age_seconds } => {
-                                            Some(age_seconds)
-                                        }
-                                        _ => None,
-                                    };
-                                    (body, age)
-                                })
-                            }),
-                        )
+            // The shared ordered pool contains a panicking fetch as `None`
+            // instead of unwinding the whole audit.
+            let fetched = crate::pool::run(
+                batch.len(),
+                MAX_CONCURRENT_FETCHES.min(batch.len()),
+                |index| {
+                    let url = format!(
+                        "{}/v1/vulns/{}",
+                        self.base.trim_end_matches('/'),
+                        batch[index]
+                    );
+                    self.http.get_with_source(&url).ok().map(|(body, source)| {
+                        let age = match source {
+                            crate::http::Source::Stale { age_seconds } => Some(age_seconds),
+                            _ => None,
+                        };
+                        (body, age)
                     })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|(id, handle)| (id.clone(), handle.join().unwrap_or(None)))
-                    .collect()
-            });
-            bodies.extend(fetched);
+                },
+                || {},
+            );
+            for (id, result) in batch.iter().zip(fetched) {
+                bodies.insert(id.clone(), result.flatten());
+            }
         }
         bodies
     }
@@ -321,8 +316,10 @@ fn check_len(lists: Vec<AdvisoryList>, expected: usize) -> Result<Vec<AdvisoryLi
     }
 }
 
-/// One id list per query, in query order. An empty result stays empty.
-fn parse_batch_ids(body: &str) -> Result<Vec<Vec<String>>, OsvError> {
+/// One id list per query, in query order, plus how many duplicates or extras
+/// were dropped. An empty result stays empty. Deduplication and the cap happen
+/// while reading, so a hostile batch cannot allocate an unbounded id list.
+fn parse_batch_ids(body: &str) -> Result<Vec<(Vec<String>, usize)>, OsvError> {
     let response: BatchResponse =
         serde_json::from_str(body).map_err(|error| OsvError::Decode(error.to_string()))?;
 
@@ -331,12 +328,19 @@ fn parse_batch_ids(body: &str) -> Result<Vec<Vec<String>>, OsvError> {
         .into_iter()
         .map(|result| {
             let mut ids: Vec<String> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut hidden = 0;
             for vuln in result.vulns {
-                if !ids.contains(&vuln.id) {
+                if !seen.insert(vuln.id.clone()) {
+                    continue;
+                }
+                if ids.len() < MAX_ADVISORIES {
                     ids.push(vuln.id);
+                } else {
+                    hidden += 1;
                 }
             }
-            ids
+            (ids, hidden)
         })
         .collect())
 }
@@ -477,17 +481,6 @@ fn merge_group(mut group: Vec<Advisory>) -> Advisory {
         kev: None,
         details_missing: group.iter().any(|advisory| advisory.details_missing),
     }
-}
-
-/// Keeps the first `MAX_ADVISORIES` ids and reports how many were dropped, so
-/// the report can say it is partial.
-fn take_capped(mut ids: Vec<String>) -> (Vec<String>, usize) {
-    if ids.len() <= MAX_ADVISORIES {
-        return (ids, 0);
-    }
-    let hidden = ids.len() - MAX_ADVISORIES;
-    ids.truncate(MAX_ADVISORIES);
-    (ids, hidden)
 }
 
 fn parse_advisory(body: &str, ecosystem: Ecosystem, name: &str) -> Result<Advisory, OsvError> {
@@ -633,7 +626,11 @@ mod tests {
         let body = r#"{"results":[{"vulns":[{"id":"A"}]},{},{"vulns":[{"id":"B"},{"id":"B"}]}]}"#;
         assert_eq!(
             parse_batch_ids(body).unwrap(),
-            vec![vec!["A".to_string()], Vec::new(), vec!["B".to_string()]]
+            vec![
+                (vec!["A".to_string()], 0),
+                (Vec::new(), 0),
+                (vec!["B".to_string()], 0)
+            ]
         );
     }
 
@@ -683,7 +680,7 @@ mod tests {
     fn extracts_ids_in_order() {
         assert_eq!(
             parse_batch_ids(&batch(&["A", "B"])).unwrap(),
-            vec![vec!["A".to_string(), "B".to_string()]]
+            vec![(vec!["A".to_string(), "B".to_string()], 0)]
         );
     }
 
@@ -691,7 +688,7 @@ mod tests {
     fn duplicate_ids_are_collapsed() {
         assert_eq!(
             parse_batch_ids(&batch(&["A", "A"])).unwrap(),
-            vec![vec!["A".to_string()]]
+            vec![(vec!["A".to_string()], 0)]
         );
     }
 
@@ -699,13 +696,16 @@ mod tests {
     fn empty_results_mean_no_advisories() {
         assert_eq!(
             parse_batch_ids(r#"{"results":[]}"#).unwrap(),
-            Vec::<Vec<String>>::new()
+            Vec::<(Vec<String>, usize)>::new()
         );
         assert_eq!(
             parse_batch_ids(r#"{"results":[{}]}"#).unwrap(),
-            vec![Vec::<String>::new()]
+            vec![(Vec::<String>::new(), 0)]
         );
-        assert_eq!(parse_batch_ids("{}").unwrap(), Vec::<Vec<String>>::new());
+        assert_eq!(
+            parse_batch_ids("{}").unwrap(),
+            Vec::<(Vec<String>, usize)>::new()
+        );
     }
 
     #[test]
@@ -839,19 +839,27 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_reports_what_it_dropped() {
+    fn the_cap_reports_what_it_dropped_and_counts_duplicates_once() {
         let many: Vec<String> = (0..30).map(|index| format!("GHSA-{index}")).collect();
-        let (kept, hidden) = take_capped(many);
-        assert_eq!(kept.len(), MAX_ADVISORIES);
-        assert_eq!(hidden, 5);
+        let body = batch(
+            &many
+                .iter()
+                .map(String::as_str)
+                .chain(["GHSA-0"])
+                .collect::<Vec<_>>(),
+        );
+        let parsed = parse_batch_ids(&body).unwrap();
+        assert_eq!(parsed[0].0.len(), MAX_ADVISORIES);
+        assert_eq!(parsed[0].1, 5, "the duplicate must not count as hidden");
     }
 
     #[test]
     fn lists_within_the_cap_hide_nothing() {
         let some: Vec<String> = (0..3).map(|index| format!("GHSA-{index}")).collect();
-        let (kept, hidden) = take_capped(some);
-        assert_eq!(kept.len(), 3);
-        assert_eq!(hidden, 0);
+        let body = batch(&some.iter().map(String::as_str).collect::<Vec<_>>());
+        let parsed = parse_batch_ids(&body).unwrap();
+        assert_eq!(parsed[0].0.len(), 3);
+        assert_eq!(parsed[0].1, 0);
     }
 
     #[test]

@@ -44,6 +44,16 @@ pub struct DependencyGraph {
     pub unresolved: Vec<String>,
 }
 
+impl DependencyGraph {
+    /// True when an entry could not be read well enough to become a node. A
+    /// normal unresolved edge is still a complete graph; this is not.
+    pub fn has_missing_versions(&self) -> bool {
+        self.unresolved
+            .iter()
+            .any(|entry| entry.ends_with("(missing version)"))
+    }
+}
+
 /// Build the graph for an npm `package-lock.json` v2/v3.
 pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
     let lockfile: serde_json::Value = serde_json::from_str(body)
@@ -59,11 +69,13 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
         .ok_or_else(|| "package-lock.json has no `packages` map".to_string())?;
 
     let mut nodes: BTreeMap<String, DependencyNode> = BTreeMap::new();
+    let mut unresolved = Vec::new();
     for (path, entry) in packages {
         if path.is_empty() || entry["link"].as_bool() == Some(true) {
             continue;
         }
         let Some(version) = entry["version"].as_str() else {
+            unresolved.push(format!("{path} (missing version)"));
             continue;
         };
         let name = entry["name"]
@@ -89,7 +101,6 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
     }
 
     let mut edges = Vec::new();
-    let mut unresolved = Vec::new();
     let mut roots = Vec::new();
     for (from, entry) in packages {
         if !from.is_empty() && !nodes.contains_key(from) {
@@ -1089,6 +1100,29 @@ mod tests {
                 .any(|node| node.path == "node_modules/b" && node.version == "1.0.0"),
             "the root b is still a node: {graph:?}"
         );
+    }
+
+    #[test]
+    fn a_package_entry_without_a_version_is_reported_unresolved() {
+        let body = r#"{
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"dependencies": {"a": "^1"}},
+                "node_modules/a": {"version": "1.0.0"},
+                "node_modules/broken": {"resolved": "https://example.test/broken.tgz"}
+            }
+        }"#;
+        let graph = npm_from_package_lock(body).unwrap();
+        assert!(
+            graph
+                .unresolved
+                .iter()
+                .any(|entry| entry.contains("missing version")),
+            "{:?}",
+            graph.unresolved
+        );
+        let tree = render_tree(&graph, "package-lock.json");
+        assert!(tree.contains("missing version"), "{tree}");
     }
 
     #[test]

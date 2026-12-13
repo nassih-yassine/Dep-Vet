@@ -89,17 +89,21 @@ Tools: `vet_package`, `vet_command`, `vet_fix`, `vet_lockfile_change`.
 
 pub fn run(write: bool, force: bool) -> io::Result<u8> {
     if !write {
-        print!(
+        let text = format!(
             "This is a dry run; nothing was written.\n\n\
              === {CONFIG_PATH} ===\n{}\n\
              === {WORKFLOW_PATH} ===\n{}\n\
              === agent instructions (paste into AGENTS.md, CLAUDE.md, or .github/copilot-instructions.md) ===\n{}\n\
-             Re-run with --write to create the first two files.\n",
+             Re-run with --write to create the first two files.",
             CONFIG,
             workflow(),
             agent_instructions()
         );
-        return Ok(0);
+        return match crate::commands::output::write_stdout(&text) {
+            Ok(()) => Ok(0),
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(0),
+            Err(error) => Err(error),
+        };
     }
 
     let targets = [
@@ -122,12 +126,12 @@ pub fn run(write: bool, force: bool) -> io::Result<u8> {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(path, body)?;
-        println!("wrote {path}");
+        let _ = crate::commands::output::write_stdout(&format!("wrote {path}"));
     }
-    println!(
+    let _ = crate::commands::output::write_stdout(
         "Paste the agent instructions into AGENTS.md, CLAUDE.md, or \
          .github/copilot-instructions.md; they are printed, not appended, because \
-         those files belong to the repository."
+         those files belong to the repository.",
     );
     Ok(0)
 }

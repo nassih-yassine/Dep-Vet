@@ -25,6 +25,7 @@ npm	lodash.merge	-	legit	real package, longer name
 npm	cross-env	-	legit	real package, exact seed match
 npm	fastify	-	legit	real package, distinct name
 npm	esbuild	-	legit	real package, distinct name
+npm	enquirer	-	legit	real package, one edit from inquirer
 npm	tslib	-	legit	real package, distinct name
 pypi	urlib3	urllib3	known	documented PyPI typosquat
 pypi	jeIlyfish	jellyfish	known	documented capital-I homoglyph
@@ -41,6 +42,8 @@ pypi	tornado	-	legit	real package, distinct name
 pypi	pytest	-	legit	real package, exact seed match
 pypi	safetensors	-	legit	real package, longer name
 pypi	ruff	-	legit	real package, exact seed match
+pypi	zope.interface	-	legit	real package, seed folds to zope-interface
+pypi	python_dateutil	-	legit	real package, seed folds to python-dateutil
 crates	tokioo	tokio	synthetic	appended character
 crates	clapp	clap	synthetic	appended character
 crates	reqwestt	reqwest	synthetic	appended character

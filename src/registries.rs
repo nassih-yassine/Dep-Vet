@@ -70,35 +70,44 @@ impl std::fmt::Display for RegistryError {
                 write!(formatter, "duplicate registry match {ecosystem}:{pattern}")
             }
             Self::NotHttps { url } => {
-                write!(formatter, "registry url must be https: {url}")
+                write!(
+                    formatter,
+                    "registry url must be https: {}",
+                    crate::netpolicy::redact_userinfo(url)
+                )
             }
             Self::HasCredentials { url } => {
                 // Never echo the secret: keep the scheme and host only.
-                let shown = url
-                    .split_once("://")
-                    .map(|(scheme, rest)| {
-                        format!(
-                            "{scheme}://{}",
-                            rest.rsplit_once('@').map_or(rest, |(_, host)| host)
-                        )
-                    })
-                    .unwrap_or_else(|| url.clone());
                 write!(
                     formatter,
-                    "registry url must not embed credentials: {shown}"
+                    "registry url must not embed credentials: {}",
+                    crate::netpolicy::redact_userinfo(url)
                 )
             }
             Self::HasQueryOrFragment { url } => write!(
                 formatter,
-                "registry url must not carry a query or fragment: {url}"
+                "registry url must not carry a query or fragment: {}",
+                crate::netpolicy::redact_userinfo(url)
             ),
             Self::NotAsciiHost { url } => {
-                write!(formatter, "registry host must be ASCII or punycode: {url}")
+                write!(
+                    formatter,
+                    "registry host must be ASCII or punycode: {}",
+                    crate::netpolicy::redact_userinfo(url)
+                )
             }
             Self::PathTraversal { url } => {
-                write!(formatter, "registry url must not contain '..': {url}")
+                write!(
+                    formatter,
+                    "registry url must not contain '..': {}",
+                    crate::netpolicy::redact_userinfo(url)
+                )
             }
-            Self::EmptyHost { url } => write!(formatter, "registry url has no host: {url}"),
+            Self::EmptyHost { url } => write!(
+                formatter,
+                "registry url has no host: {}",
+                crate::netpolicy::redact_userinfo(url)
+            ),
             Self::BadAuthReference { value } => {
                 write!(formatter, "auth must be `env:VARIABLE_NAME`, got '{value}'")
             }
@@ -594,6 +603,28 @@ mod tests {
         let route = router.route(Ecosystem::Npm, "@deliverect/ui").unwrap();
         let error = token(route).unwrap_err();
         assert!(error.contains("DEPVET_TEST_UNSET_TOKEN_XYZ"), "{error}");
+    }
+
+    #[test]
+    fn every_registry_error_redacts_embedded_credentials() {
+        for error in [
+            RegistryError::NotHttps {
+                url: "http://user:s3cret@corp.example/simple".to_string(),
+            },
+            RegistryError::HasQueryOrFragment {
+                url: "https://user:s3cret@corp.example/simple?x=1".to_string(),
+            },
+            RegistryError::PathTraversal {
+                url: "https://user:s3cret@corp.example/../x".to_string(),
+            },
+            RegistryError::EmptyHost {
+                url: "https://user:s3cret@/x".to_string(),
+            },
+        ] {
+            let message = error.to_string();
+            assert!(!message.contains("s3cret"), "{message}");
+            assert!(!message.contains("user:"), "{message}");
+        }
     }
 
     #[test]

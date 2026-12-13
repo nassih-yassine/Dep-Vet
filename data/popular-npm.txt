@@ -654,3 +654,4 @@ remix
 solid-js
 svelte
 vue
+enquirer

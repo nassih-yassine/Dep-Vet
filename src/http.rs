@@ -218,6 +218,9 @@ pub struct HttpClient {
     /// Configured OSV base, so tests and self-hosted mirrors get the advisory
     /// TTL and stale cap instead of the literal api.osv.dev.
     advisory_base: String,
+    /// One end-to-end budget for the whole audit. Every request uses the
+    /// remaining time, so a slow serial phase cannot restart the clock.
+    deadline: Mutex<Option<std::time::Instant>>,
 }
 
 impl HttpClient {
@@ -252,6 +255,10 @@ impl HttpClient {
         let (tls, tls_error) = TrustSource::from_env().tls_config();
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
+            // Environment proxies would resolve the target themselves and
+            // bypass the public-only resolver below. An explicit proxy would
+            // need its own policy; refuse the bypass instead.
+            .proxy(None)
             // Statuses are data here: 404, 429, and 5xx carry meaning and
             // headers (Retry-After) that an opaque error would drop.
             .http_status_as_error(false)
@@ -260,6 +267,7 @@ impl HttpClient {
             .build();
         let archive_config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
+            .proxy(None)
             .http_status_as_error(false)
             .max_redirects(0)
             .user_agent(concat!("dep-vet/", env!("CARGO_PKG_VERSION")))
@@ -292,7 +300,24 @@ impl HttpClient {
             cache: cache.map(Mutex::new),
             policy_error,
             advisory_base,
+            deadline: Mutex::new(None),
         }
+    }
+
+    /// Start (or restart) the audit budget. Callers set this once per run, not
+    /// per phase, so the two pre-phases and the per-package work share it.
+    pub fn start_deadline(&self, budget: Duration) {
+        if let Ok(mut deadline) = self.deadline.lock() {
+            *deadline = Some(std::time::Instant::now() + budget);
+        }
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        self.deadline
+            .lock()
+            .ok()
+            .and_then(|deadline| *deadline)
+            .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
     }
 
     fn guard(&self) -> Result<(), HttpError> {
@@ -302,6 +327,51 @@ impl HttpClient {
                 message: message.clone(),
             }),
             None => Ok(()),
+        }
+    }
+
+    /// A request that never outlives the audit budget. The agent's 20 second
+    /// default still applies when no deadline was started (single-package
+    /// commands and the hook child).
+    fn get_request(
+        &self,
+        agent: &ureq::Agent,
+        url: &str,
+    ) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        match self.remaining() {
+            Some(remaining) => agent
+                .get(url)
+                .config()
+                .timeout_global(Some(remaining))
+                .build(),
+            None => agent.get(url),
+        }
+    }
+
+    fn post_request(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        match self.remaining() {
+            Some(remaining) => self
+                .agent
+                .post(url)
+                .config()
+                .timeout_global(Some(remaining))
+                .build(),
+            None => self.agent.post(url),
+        }
+    }
+
+    fn head_request(
+        &self,
+        agent: &ureq::Agent,
+        url: &str,
+    ) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        match self.remaining() {
+            Some(remaining) => agent
+                .head(url)
+                .config()
+                .timeout_global(Some(remaining))
+                .build(),
+            None => agent.head(url),
         }
     }
 
@@ -374,7 +444,10 @@ impl HttpClient {
             })?;
         let mut redirects = 0;
         loop {
-            let response = match self.archive_agent.head(current.as_str()).call() {
+            let response = match self
+                .head_request(&self.archive_agent, current.as_str())
+                .call()
+            {
                 Ok(response) => response,
                 Err(error) => return Err(network_error(error, current.as_str())),
             };
@@ -501,7 +574,10 @@ impl HttpClient {
         })?;
         let mut redirects = 0;
         loop {
-            let response = match self.archive_agent.get(current.as_str()).call() {
+            let response = match self
+                .get_request(&self.archive_agent, current.as_str())
+                .call()
+            {
                 Ok(response) => response,
                 Err(error) => return Err(network_error(error, current.as_str())),
             };
@@ -548,7 +624,7 @@ impl HttpClient {
     /// (provenance endpoints) where the body is irrelevant.
     pub fn head(&self, url: &str) -> Result<bool, HttpError> {
         self.guard()?;
-        match self.agent.head(url).call() {
+        match self.head_request(&self.agent, url).call() {
             Ok(response) => Ok((200..300).contains(&response.status().as_u16())),
             Err(error) => Err(network_error(error, url)),
         }
@@ -621,7 +697,7 @@ impl HttpClient {
                 // retrying would only waste time before the same failure.
                 Err(error) if retry_after_exceeds_budget(error.retry_after()) => break Err(error),
                 Err(error) if error.is_transient() && attempt + 1 < max_attempts => {
-                    std::thread::sleep(retry_delay(attempt, error.retry_after()));
+                    std::thread::sleep(retry_delay_jittered(attempt, error.retry_after()));
                     attempt += 1;
                 }
                 Err(error) => break Err(error),
@@ -662,7 +738,7 @@ impl HttpClient {
     }
 
     fn fetch_get(&self, url: &str) -> Result<String, HttpError> {
-        match self.agent.get(url).call() {
+        match self.get_request(&self.agent, url).call() {
             Ok(response) => read_response(response, url),
             Err(error) => Err(network_error(error, url)),
         }
@@ -673,7 +749,7 @@ impl HttpClient {
         url: &str,
         headers: &[(&str, &str)],
     ) -> Result<String, HttpError> {
-        let mut request = self.agent.get(url);
+        let mut request = self.get_request(&self.agent, url);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
@@ -684,6 +760,7 @@ impl HttpClient {
     }
 
     fn fetch_get_with_timeout(&self, url: &str, timeout: Duration) -> Result<String, HttpError> {
+        let timeout = self.remaining().map_or(timeout, |left| left.min(timeout));
         let request = self
             .agent
             .get(url)
@@ -712,11 +789,12 @@ impl HttpClient {
             cache: cache.map(Mutex::new),
             policy_error: None,
             advisory_base: String::new(),
+            deadline: Mutex::new(None),
         }
     }
 
     fn fetch_post(&self, url: &str, body: &serde_json::Value) -> Result<String, HttpError> {
-        match self.agent.post(url).send_json(body) {
+        match self.post_request(url).send_json(body) {
             Ok(response) => read_response(response, url),
             Err(error) => Err(network_error(error, url)),
         }
@@ -991,6 +1069,35 @@ mod tests {
             start.elapsed()
         );
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_started_deadline_caps_every_request_without_restarting() {
+        use std::net::TcpListener;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                thread::sleep(Duration::from_secs(5));
+                drop(stream);
+            }
+        });
+        let client = HttpClient::for_test(None);
+        client.start_deadline(Duration::from_secs(1));
+        let start = Instant::now();
+        assert!(
+            client.get(&format!("http://{address}/hang")).is_err(),
+            "the hanging request must time out"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "the budget restarted: {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

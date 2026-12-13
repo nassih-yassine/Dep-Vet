@@ -35,8 +35,10 @@ Dep-Vet runs as one local binary. It makes these outbound requests:
   interactive terminal outside CI. It is skipped for `hook`, `mcp`, `guard`,
   `watch`, `--json`, SARIF and file output, and after a HIGH or failed check.
   Opt out with `DEPVET_NO_UPDATE_CHECK=1` or `NO_UPDATE_NOTIFIER=1`.
-- Archive and provenance URLs the registry declares, after the outbound URL
-  policy validates them.
+- Archive, npm attestation, and NuGet registration-page URLs the registry
+  declares, after the outbound URL policy validates them. A failed or
+  over-limit page degrades to the flat-container version list, never to a
+  clean result.
 - Private registries you configure with `[[registries]]`: only the exact host
   and port you named, and only for packages whose scope or prefix matches. The
   bearer token is read from the environment variable that the per-user file
@@ -47,7 +49,8 @@ Dep-Vet runs as one local binary. It makes these outbound requests:
   entry sets `probe_public = false`, dep-vet makes one unauthenticated public
   lookup of the name, which is the dependency-confusion check itself; the
   answer becomes a HIGH, WARN, or INFO finding. The probe asks the public
-  registry directly, never a configured mirror, and is never cached.
+  registry directly, never a configured mirror, and is never cached. PyPI's
+  probe has the same rule: public PyPI, not `DEPVET_PYPI_BASE` or pip's index.
 - Route trust follows the source: a repository's `.depvet.toml` or `.npmrc`
   may route names to public hosts, but only user-level configuration
   (`~/.config/dep-vet/registries.toml`, `~/.npmrc`, pip's own config) may
@@ -131,10 +134,14 @@ provenance document, the URL must pass `src/netpolicy.rs`:
   | RubyGems | `rubygems.org` |
   | NuGet | `api.nuget.org`, `globalcdn.nuget.org` |
   | Maven | `repo.maven.apache.org`, `dl.google.com` |
-  | Composer | `repo.packagist.org`, `dist.packagist.org`, plus `github.com`/`api.github.com`/`codeload.github.com`, `gitlab.com`, or `bitbucket.org` only when `source.url` names the same provider; GitHub URLs must name the same owner/repo |
+  | Composer | `repo.packagist.org`, `dist.packagist.org`, plus `github.com`/`api.github.com`/`codeload.github.com`, `gitlab.com`, or `bitbucket.org` only when `source.url` names the same provider; every provider's dist path must name the same owner/repo (GitLab subgroups included) |
   | Pub | `pub.dev` |
   | JSR | no archive URL is supported |
 
+- Environment proxy variables are ignored. ureq would otherwise let
+  `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` resolve the target instead of the
+  public-only resolver, which is the one place the private-address filter can be
+  bypassed.
 - Composer code hosts are source-bound. The origin is read only from
   `source.url`; the dist URL never declares itself. Outside the two Packagist
   hosts, the dist host must be exactly `github.com`, `api.github.com`,
@@ -177,7 +184,9 @@ provenance document, the URL must pass `src/netpolicy.rs`:
 variables are for local mirrors and tests. They are rejected unless
 `DEPVET_ALLOW_INSECURE_BASES=1` or `--dev-registry` is passed. The gate allows
 `http` and the exact configured host and port only; it does not add that host to
-the production allowlist. An active override prints one stderr warning and adds
+the production allowlist. A value with embedded userinfo is rejected, and every
+error and `RegistryError` display redacts credentials rather than echoing them.
+An active override prints one stderr warning and adds
 `unofficial_registry: true` to JSON reports.
 
 Any refusal is a tool error (exit `3`) with the offending host named; it is

@@ -30,6 +30,7 @@ pub struct Pre<'a> {
 }
 
 pub struct Auditor {
+    http: Arc<HttpClient>,
     registry: RegistryClient,
     pypi: PypiClient,
     crates: CratesClient,
@@ -59,6 +60,7 @@ impl Auditor {
         pypi_simple: Vec<String>,
     ) -> Self {
         Self {
+            http: Arc::clone(http),
             registry: RegistryClient::from_env_with_default(Arc::clone(http), npm_default)
                 .with_router(router.clone()),
             pypi: PypiClient::from_env(Arc::clone(http))
@@ -100,6 +102,13 @@ impl Auditor {
     /// install decision, so `guard` does not spend that budget on it.
     pub fn skip_scorecard(&mut self) {
         self.scorecard = None;
+    }
+
+    /// One budget for every request in this audit. Without it the serial OSV
+    /// and downloads phases each restarted a 20 second clock, so a slow
+    /// registry could hold the whole run far past any single timeout.
+    pub fn start_deadline(&self, budget: std::time::Duration) {
+        self.http.start_deadline(budget);
     }
 
     pub fn audit_npm(

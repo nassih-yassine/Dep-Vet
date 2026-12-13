@@ -10,40 +10,126 @@ use url::Url;
 
 use crate::model::Ecosystem;
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum PolicyError {
-    #[error("URL is not valid: {0}")]
     Invalid(String),
-    #[error("URL must use https: {0}")]
     Scheme(String),
-    #[error("URL must not contain credentials: {0}")]
     UserInfo(String),
-    #[error("URL uses a port that is not allowed: {0}")]
     Port(String),
-    #[error("URL host is not ASCII or punycode: {0}")]
     HostEncoding(String),
-    #[error("URL resolves to a non-public address: {0}")]
     Address(String),
-    #[error("archive host not trusted for {ecosystem}: {host}")]
     Untrusted {
         ecosystem: &'static str,
         host: String,
     },
-    #[error("dist host not declared by package metadata: {0}")]
     ComposerHost(String),
-    #[error("Composer dist hosted outside known code hosts: {0}")]
     ComposerHostOutside(String),
-    #[error("Composer dist host {dist} does not match source host {source_host}")]
-    ComposerSourceMismatch { dist: String, source_host: String },
-    #[error("dist URL repository does not match package metadata: {0}")]
+    ComposerSourceMismatch {
+        dist: String,
+        source_host: String,
+    },
     ComposerRepo(String),
-    #[error("dev registry overrides require DEPVET_ALLOW_INSECURE_BASES=1: {0}")]
     OverrideGate(String),
-    #[error("dev registry override is not a valid http(s) URL: {0}")]
     OverrideInvalid(String),
-    #[error("no public address remains for {0}")]
     NoPublicAddress(String),
 }
+
+/// Never echo credentials embedded in a URL or an environment value. The
+/// authority is kept so the user can see which host was refused.
+pub(crate) fn redact_userinfo(raw: &str) -> String {
+    if let Ok(url) = Url::parse(raw)
+        && (!url.username().is_empty() || url.password().is_some())
+    {
+        let mut copy = url;
+        let _ = copy.set_username("");
+        let _ = copy.set_password(None);
+        return copy.to_string();
+    }
+    // An unparseable authority (for example `https://user:pass@/x`) still has
+    // a visible userinfo section to remove.
+    if let Some((scheme, rest)) = raw.split_once("://") {
+        let end = rest.find('/').unwrap_or(rest.len());
+        if let Some((_, host)) = rest[..end].rsplit_once('@') {
+            return format!("{scheme}://{host}{}", &rest[end..]);
+        }
+    }
+    raw.to_string()
+}
+
+impl std::fmt::Display for PolicyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(value) => {
+                write!(formatter, "URL is not valid: {}", redact_userinfo(value))
+            }
+            Self::Scheme(value) => {
+                write!(formatter, "URL must use https: {}", redact_userinfo(value))
+            }
+            Self::UserInfo(value) => write!(
+                formatter,
+                "URL must not contain credentials: {}",
+                redact_userinfo(value)
+            ),
+            Self::Port(value) => write!(
+                formatter,
+                "URL uses a port that is not allowed: {}",
+                redact_userinfo(value)
+            ),
+            Self::HostEncoding(value) => write!(
+                formatter,
+                "URL host is not ASCII or punycode: {}",
+                redact_userinfo(value)
+            ),
+            Self::Address(value) => write!(
+                formatter,
+                "URL resolves to a non-public address: {}",
+                redact_userinfo(value)
+            ),
+            Self::Untrusted { ecosystem, host } => {
+                write!(
+                    formatter,
+                    "archive host not trusted for {ecosystem}: {host}"
+                )
+            }
+            Self::ComposerHost(value) => write!(
+                formatter,
+                "dist host not declared by package metadata: {}",
+                redact_userinfo(value)
+            ),
+            Self::ComposerHostOutside(value) => write!(
+                formatter,
+                "Composer dist hosted outside known code hosts: {}",
+                redact_userinfo(value)
+            ),
+            Self::ComposerSourceMismatch { dist, source_host } => write!(
+                formatter,
+                "Composer dist host {dist} does not match source host {source_host}"
+            ),
+            Self::ComposerRepo(value) => write!(
+                formatter,
+                "dist URL repository does not match package metadata: {}",
+                redact_userinfo(value)
+            ),
+            Self::OverrideGate(value) => write!(
+                formatter,
+                "dev registry overrides require DEPVET_ALLOW_INSECURE_BASES=1: {}",
+                redact_userinfo(value)
+            ),
+            Self::OverrideInvalid(value) => write!(
+                formatter,
+                "dev registry override is not a valid http(s) URL: {}",
+                redact_userinfo(value)
+            ),
+            Self::NoPublicAddress(value) => write!(
+                formatter,
+                "no public address remains for {}",
+                redact_userinfo(value)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PolicyError {}
 
 /// Explicitly enabled development overrides. Production runs have this empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -165,6 +251,49 @@ impl ComposerOrigin {
         }
         Some((owner.to_ascii_lowercase(), repo.to_ascii_lowercase()))
     }
+
+    /// The full source path, which for GitLab includes every subgroup.
+    fn full_source_path(&self) -> Option<String> {
+        let path = self
+            .source_path
+            .as_deref()?
+            .trim_start_matches('/')
+            .trim_end_matches(".git")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        (!path.is_empty()).then_some(path)
+    }
+}
+
+/// Percent-decode a URL path so GitLab's `projects/group%2Fsubgroup%2Frepo`
+/// spelling can be compared with the source path.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+        {
+            out.push(high * 16 + low);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn is_github_host(host: &str) -> bool {
@@ -248,6 +377,25 @@ pub fn validate_composer_with(
         if !path.starts_with(&api) && !path.starts_with(&plain) {
             return Err(PolicyError::ComposerRepo(format!(
                 "{host} path does not match {owner}/{repo}"
+            )));
+        }
+    } else {
+        // GitLab and Bitbucket dist URLs must still point at the package's own
+        // repository. GitLab keeps subgroups in the path, and its API encodes
+        // the whole project path in one segment (`projects/group%2Frepo`).
+        let Some(source_path) = origin.full_source_path() else {
+            return Err(PolicyError::ComposerRepo(format!(
+                "{host} URL has no repository path in the package source"
+            )));
+        };
+        let path = url.path().to_ascii_lowercase();
+        let plain = format!("/{source_path}/");
+        let decoded = percent_decode(&path);
+        let api = format!("/projects/{source_path}/");
+        let api_root = format!("/api/v4/projects/{source_path}/");
+        if !path.starts_with(&plain) && !decoded.contains(&api) && !decoded.contains(&api_root) {
+            return Err(PolicyError::ComposerRepo(format!(
+                "{host} path does not match {source_path}"
             )));
         }
     }
@@ -440,14 +588,18 @@ pub fn check_overrides(env: &std::collections::HashMap<String, String>) -> Resul
         .is_some_and(|value| value == "1");
     for (key, value) in env {
         if key.starts_with("DEPVET_") && key.ends_with("_BASE") {
+            let shown = format!("{key}={}", redact_userinfo(value));
             if !gate {
-                return Err(PolicyError::OverrideGate(format!("{key}={value}")));
+                return Err(PolicyError::OverrideGate(shown));
             }
             let valid = Url::parse(value).is_ok_and(|url| {
-                matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+                matches!(url.scheme(), "http" | "https")
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
             });
             if !valid {
-                return Err(PolicyError::OverrideInvalid(format!("{key}={value}")));
+                return Err(PolicyError::OverrideInvalid(shown));
             }
         }
     }
@@ -742,6 +894,40 @@ mod tests {
             )
             .is_ok()
         );
+        assert!(matches!(
+            validate_composer_with(
+                "https://gitlab.com/evil/pkg/-/archive/1.0/pkg.zip",
+                &gitlab,
+                &overrides
+            ),
+            Err(PolicyError::ComposerRepo(_))
+        ));
+        let subgroup = ComposerOrigin::from_metadata(Some("https://gitlab.com/group/subgroup/pkg"));
+        for url in [
+            "https://gitlab.com/group/subgroup/pkg/-/archive/1.0/pkg.zip",
+            "https://gitlab.com/api/v4/projects/group%2Fsubgroup%2Fpkg/repository/archive.zip",
+        ] {
+            assert!(
+                validate_composer_with(url, &subgroup, &overrides).is_ok(),
+                "{url}"
+            );
+        }
+        assert!(matches!(
+            validate_composer_with(
+                "https://gitlab.com/group/other/pkg/-/archive/1.0/pkg.zip",
+                &subgroup,
+                &overrides
+            ),
+            Err(PolicyError::ComposerRepo(_))
+        ));
+        assert!(matches!(
+            validate_composer_with(
+                "https://bitbucket.org/evil/pkg/get/1.0.zip",
+                &bitbucket,
+                &overrides
+            ),
+            Err(PolicyError::ComposerRepo(_))
+        ));
 
         assert!(matches!(
             validate_composer_with(
@@ -763,6 +949,46 @@ mod tests {
             validate_composer_with("https://evil.gitlab.com/acme/pkg.zip", &gitlab, &overrides),
             Err(PolicyError::ComposerHostOutside(_))
         ));
+    }
+
+    #[test]
+    fn credentials_are_never_echoed_by_a_policy_error_or_override_check() {
+        for url in [
+            "http://user:s3cret@registry.npmjs.org/x.tgz",
+            "https://user:s3cret@registry.npmjs.org:8443/x.tgz",
+            "https://user:s3cret@evil.example/x.tgz",
+        ] {
+            let message = validate_with(Ecosystem::Npm, url, &Overrides::default())
+                .unwrap_err()
+                .to_string();
+            assert!(!message.contains("s3cret"), "{message}");
+            assert!(!message.contains("user:"), "{message}");
+        }
+
+        let gated = std::collections::HashMap::from([(
+            "DEPVET_ALLOW_INSECURE_BASES".to_string(),
+            "1".to_string(),
+        )]);
+        let mut env = gated.clone();
+        env.insert(
+            "DEPVET_REGISTRY_BASE".to_string(),
+            "https://user:s3cret@registry.example/".to_string(),
+        );
+        let message = check_overrides(&env).unwrap_err().to_string();
+        assert!(!message.contains("s3cret"), "{message}");
+        assert!(!message.contains("user:"), "{message}");
+        assert!(matches!(
+            check_overrides(&env),
+            Err(PolicyError::OverrideInvalid(_))
+        ));
+
+        let mut ungated = std::collections::HashMap::new();
+        ungated.insert(
+            "DEPVET_REGISTRY_BASE".to_string(),
+            "https://user:s3cret@registry.example/".to_string(),
+        );
+        let message = check_overrides(&ungated).unwrap_err().to_string();
+        assert!(!message.contains("s3cret"), "{message}");
     }
 
     #[test]

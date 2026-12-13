@@ -379,12 +379,12 @@ inputs:
 |---|---|---|
 | `package-lock.json` v2/v3 | npm | v1 lockfile (upgrade with `npm install`) |
 | `bun.lock`, `pnpm-lock.yaml` (v5/v6/v9), `yarn.lock` (classic/Berry) | npm | unreadable entries |
-| `requirements*.txt`, `*-requirements.txt`, `Pipfile.lock`, `poetry.lock`, `uv.lock` | PyPI | unpinned lines, git/path/URL sources, `*` versions |
+| `requirements*.txt`, `*-requirements.txt`, `Pipfile.lock`, `poetry.lock`, `uv.lock` | PyPI | unpinned lines, git/path/URL sources, `*` versions, private indexes |
 | `Cargo.lock` | crates.io | git dependencies |
 | `go.mod` | Go | unreadable require lines (`replace` is ignored) |
 | `Gemfile.lock` | RubyGems | `PATH`/`GIT` sections |
 | `packages.lock.json`, `packages.config` | NuGet | unresolved entries, project references |
-| `composer.lock` | Composer | path/git/URL sources |
+| `composer.lock` | Composer | path/git/URL sources, entries without a name or version |
 | `pubspec.lock` | Pub | `git`/`path`/`sdk` entries, private hosted registries |
 | `gradle.lockfile`, `buildscript-gradle.lockfile`, `settings-gradle.lockfile` | Maven | unlocked configurations |
 | `maven-tree.txt`, `dependency-tree.txt`, `mvn-dependency-tree.txt` | Maven | a malformed line or an empty tree |
@@ -628,6 +628,8 @@ dependency-confusion check: a public copy at the same or a higher version is a
 HIGH finding, older-only versions are a WARN, and a failed probe is INFO, never
 silence. The probe is unauthenticated, always asks the public registry itself
 (never a mirror routing could point elsewhere), and its answer is never cached.
+The same rule applies to PyPI: the probe asks public PyPI, and
+`DEPVET_PUBLIC_PYPI_BASE` exists only as a gated test/mirror override.
 
 Trust is split by where a route came from. A repository file may route names to
 a **public** host; only your own configuration (`~/.config/dep-vet/registries.toml`,
@@ -846,17 +848,22 @@ bench script times `--jobs 4` against `--jobs 8` as well.
 </details>
 
 Network errors, `429`, and `5xx` get two retries (three attempts) with
-exponential backoff; `Retry-After` is honoured up to five seconds. The passive update hint is
-the exception: one attempt, two seconds, cached for 24 hours, with a six-hour
-negative cache. Disable it with `DEPVET_NO_UPDATE_CHECK=1` or
+exponential backoff; `Retry-After` is honoured up to five seconds. An audit
+shares one 120-second network budget across its advisory, download, and
+per-package phases, so a hanging registry becomes exit `3` instead of an
+unbounded wait; the passive update hint is the exception: one attempt, two
+seconds, cached for 24 hours, with a six-hour negative cache. Disable it with `DEPVET_NO_UPDATE_CHECK=1` or
 `NO_UPDATE_NOTIFIER=1`.
 
-Archive and provenance URLs come from registry data and are treated as
-untrusted: `https` only, known ecosystem hosts, no credentials, no private or
-loopback addresses, manual redirects with no downgrade, and DNS answers filtered
-before connecting. The full rules are in
+Archive, attestation, and NuGet registration-page URLs come from registry data
+and are treated as untrusted: `https` only, known ecosystem hosts, no
+credentials, no private or loopback addresses, manual redirects with no
+downgrade, and DNS answers filtered before connecting. `HTTP_PROXY`,
+`HTTPS_PROXY`, and `ALL_PROXY` are ignored, so an environment proxy cannot
+resolve the target instead of the public-only resolver. The full rules are in
 [SECURITY.md](SECURITY.md#outbound-url-policy). Development overrides require
-`DEPVET_ALLOW_INSECURE_BASES=1` or `--dev-registry`.
+`DEPVET_ALLOW_INSECURE_BASES=1` or `--dev-registry`, and may not embed
+credentials.
 
 TLS verification follows the machine instead of a frozen root list: the OS trust
 store by default, so a corporate TLS-inspecting proxy works without flags.

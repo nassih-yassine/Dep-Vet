@@ -27,6 +27,7 @@ UA = {"User-Agent": "dep-vet-refresh/0.1"}
 ANCHORS = [
     "astro",
     "ember-source",
+    "enquirer",
     "gatsby",
     "jquery",
     "next",

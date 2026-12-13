@@ -11,6 +11,11 @@ use crate::model::PackageSpec;
 use crate::registry::PackageMeta;
 
 const DEFAULT_NUGET_BASE: &str = "https://api.nuget.org";
+/// Registration pages are registry-supplied URLs. Bound how many are followed
+/// and how many releases are retained; a failure to follow degrades to the
+/// flat-container version list, exactly as an unreadable page already does.
+const MAX_REGISTRATION_PAGES: usize = 20;
+const MAX_REGISTRATION_RELEASES: usize = 2000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NugetError {
@@ -74,7 +79,13 @@ impl NugetClient {
             .http
             .get(&self.registration_url(&id))
             .ok()
-            .map(|body| parse_registration(&body, |url| self.http.get(url).ok()))
+            .map(|body| {
+                parse_registration(&body, |url| {
+                    self.http
+                        .get_trusted(crate::model::Ecosystem::NuGet, url)
+                        .ok()
+                })
+            })
             .unwrap_or_default();
 
         parse_versions(spec, &body, &registration, &flat_url)
@@ -221,7 +232,10 @@ fn parse_registration(
     let index: Registration = serde_json::from_str(body).unwrap_or_default();
     let mut releases = Vec::new();
 
-    for page in index.items {
+    for (pages, page) in index.items.into_iter().enumerate() {
+        if releases.len() >= MAX_REGISTRATION_RELEASES || pages >= MAX_REGISTRATION_PAGES {
+            break;
+        }
         if let Some(entries) = page.items {
             collect_page(entries, &mut releases);
         } else if let Some(url) = page.id
@@ -238,6 +252,9 @@ fn parse_registration(
 
 fn collect_page(entries: Vec<Entry>, releases: &mut Vec<RegVersion>) {
     for entry in entries {
+        if releases.len() >= MAX_REGISTRATION_RELEASES {
+            break;
+        }
         let catalog = entry.catalog_entry;
         let mut dependencies: Vec<String> = catalog
             .dependency_groups
@@ -462,6 +479,37 @@ mod tests {
         assert_eq!(
             meta.first_published_at,
             date::parse_timestamp("2020-01-01T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn registration_pages_and_releases_are_bounded() {
+        let pages: Vec<String> = (0..30)
+            .map(|index| format!(r#"{{ "@id": "https://page/{index}", "items": null }}"#))
+            .collect();
+        let index = format!(r#"{{ "items": [{}] }}"#, pages.join(","));
+        let mut fetched = 0;
+        let releases = parse_registration(&index, |_| {
+            fetched += 1;
+            Some(r#"{ "items": [] }"#.to_string())
+        });
+        assert!(releases.is_empty());
+        assert_eq!(fetched, MAX_REGISTRATION_PAGES);
+
+        let entries: Vec<String> = (0..MAX_REGISTRATION_RELEASES + 10)
+            .map(|index| {
+                format!(
+                    r#"{{ "catalogEntry": {{ "version": "{index}.0.0", "published": "2024-01-01T00:00:00Z" }} }}"#
+                )
+            })
+            .collect();
+        let inline = format!(
+            r#"{{ "items": [ {{ "items": [{}] }} ] }}"#,
+            entries.join(",")
+        );
+        assert_eq!(
+            parse_registration(&inline, |_| None).len(),
+            MAX_REGISTRATION_RELEASES
         );
     }
 

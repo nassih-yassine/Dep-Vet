@@ -691,6 +691,9 @@ impl<'a> PomClient<'a> {
         visiting: &mut HashSet<(String, String, String)>,
     ) -> Result<(), String> {
         if depth > MAX_BOM_DEPTH {
+            self.jdk_notes.push(format!(
+                "imported BOM chain deeper than {MAX_BOM_DEPTH}; later imports were not read"
+            ));
             return Ok(());
         }
         let imports: Vec<Dependency> = model
@@ -710,14 +713,18 @@ impl<'a> PomClient<'a> {
             let Some(version) = version.filter(|version| !version.contains("${")) else {
                 continue;
             };
-            if let Ok(bom) = self.effective(
+            match self.effective(
                 &import.group,
                 &import.artifact,
                 &version,
                 depth + 1,
                 visiting,
             ) {
-                model.managed.extend(bom.managed);
+                Ok(bom) => model.managed.extend(bom.managed),
+                Err(error) => self.jdk_notes.push(format!(
+                    "imported BOM {}:{}:{} was not read: {error}",
+                    import.group, import.artifact, version
+                )),
             }
         }
         Ok(())
@@ -1048,11 +1055,14 @@ fn build_report(
                     version.clone(),
                 )
             } else {
+                // Tree depth is not parent/BOM depth. Starting the parent
+                // chain at the dependency's tree depth made a shallow import
+                // look like a deep one and silently refused it near the limit.
                 let model = match client.effective(
                     &dependency.group,
                     &dependency.artifact,
                     &declared,
-                    item.depth + 1,
+                    0,
                     &mut HashSet::new(),
                 ) {
                     Ok(model) => model,

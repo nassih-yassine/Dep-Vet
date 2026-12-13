@@ -23,26 +23,23 @@ fn disabled() -> bool {
 
 pub fn run(action: CacheAction) -> Result<u8> {
     if disabled() {
-        println!("cache is disabled by DEPVET_NO_CACHE; nothing is stored");
-        return Ok(0);
+        return crate::commands::output::emit(
+            "cache is disabled by DEPVET_NO_CACHE; nothing is stored",
+            0,
+        );
     }
     let Some(path) = database_path() else {
-        println!("no cache directory could be determined; caching is off");
-        return Ok(0);
+        return crate::commands::output::emit(
+            "no cache directory could be determined; caching is off",
+            0,
+        );
     };
     match action {
-        CacheAction::Info => {
-            print!("{}", info(&path)?);
-            Ok(0)
-        }
-        CacheAction::Clear => {
-            println!("{}", clear(&path)?);
-            Ok(0)
-        }
+        CacheAction::Info => crate::commands::output::emit(&info(&path)?, 0),
+        CacheAction::Clear => crate::commands::output::emit(&clear(&path)?, 0),
         CacheAction::Verify => {
             let (line, healthy) = verify(&path)?;
-            println!("{line}");
-            Ok(if healthy { 0 } else { 3 })
+            crate::commands::output::emit(&line, if healthy { 0 } else { 3 })
         }
     }
 }

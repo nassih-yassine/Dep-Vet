@@ -843,8 +843,13 @@ pub fn advisory_check_unavailable() -> Finding {
 /// The popular name this package resembles, if any. Public so a client can ask
 /// npm how popular that name is before the verdict is rendered.
 pub fn typosquat_candidate(name: &str, ecosystem: Ecosystem, local: &[String]) -> Option<String> {
-    typosquat::closest(name, seed_for(ecosystem), local)
-        .map(|suspect| suspect.candidate.to_string())
+    typosquat::closest_scoped(
+        name,
+        seed_for(ecosystem),
+        local,
+        ecosystem == Ecosystem::Pypi,
+    )
+    .map(|suspect| suspect.candidate.to_string())
 }
 
 fn seed_for(ecosystem: Ecosystem) -> &'static [&'static str] {
@@ -871,7 +876,12 @@ fn suspect_for<'a>(
     if !profile.typosquat {
         return None;
     }
-    typosquat::closest(&meta.name, seed_for(ecosystem), local)
+    typosquat::closest_scoped(
+        &meta.name,
+        seed_for(ecosystem),
+        local,
+        ecosystem == Ecosystem::Pypi,
+    )
 }
 
 fn human_age(seconds: i64) -> String {

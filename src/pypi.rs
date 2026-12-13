@@ -13,6 +13,16 @@ use crate::registry::PackageMeta;
 
 const DEFAULT_PYPI_BASE: &str = "https://pypi.org";
 
+/// The public PyPI the confusion probe asks. `DEPVET_PUBLIC_PYPI_BASE` exists
+/// for tests and mirrors, behind the same gate as every other override.
+fn public_pypi_base() -> String {
+    let gate = std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1");
+    match std::env::var("DEPVET_PUBLIC_PYPI_BASE") {
+        Ok(value) if gate && !value.is_empty() => value,
+        _ => DEFAULT_PYPI_BASE.to_string(),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PypiError {
     #[error("package '{0}' was not found on PyPI")]
@@ -162,7 +172,7 @@ impl PypiClient {
         let version = match &spec.version {
             Some(version) => version.clone(),
             None => index
-                .newest()
+                .newest(&spec.name)
                 .map(str::to_string)
                 .ok_or_else(|| PypiError::PackageNotFound(spec.name.clone()))?,
         };
@@ -200,7 +210,7 @@ impl PypiClient {
             attestation: None,
             registry_url: url,
             review_url: None,
-            latest_version: index.newest().map(str::to_string),
+            latest_version: index.newest(&spec.name).map(str::to_string),
             candidate_weekly_downloads: None,
             release: crate::registry::ReleaseHistory::default(),
             scorecard: None,
@@ -212,8 +222,14 @@ impl PypiClient {
     /// failure is `Unchecked`, never "absent".
     fn probe_public(&self, name: &str) -> crate::registry::PublicProbe {
         use crate::registry::PublicProbe;
-        let url = format!("{}/pypi/{name}/json", self.base.trim_end_matches('/'));
-        match self.http.get(&url) {
+        // Like the npm probe: ask the hardcoded public registry, never a
+        // configured base that could answer 404 and silence the finding, and
+        // never read or write the cache.
+        let url = format!(
+            "{}/pypi/{name}/json",
+            public_pypi_base().trim_end_matches('/')
+        );
+        match self.http.get_uncached(&url) {
             Ok(body) => match serde_json::from_str::<Project>(&body) {
                 Ok(project) => PublicProbe::Known {
                     latest: Some(project.info.version),
