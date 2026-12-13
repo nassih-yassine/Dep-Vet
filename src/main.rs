@@ -317,7 +317,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 &to_spec,
                 &old,
                 &new,
-                &allowlist.inspect().disabled_rules,
+                allowlist.disabled_rules(),
                 old_advisories.as_ref(),
                 new_advisories.as_ref(),
             );
@@ -423,7 +423,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 ecosystem,
                 &spec,
                 prepared,
-                &allowlist.inspect().disabled_rules,
+                allowlist.disabled_rules(),
             );
             dep_vet::inspect::apply_trust_policy(&mut report, &allowlist.trust_policy());
             let output = if *json {

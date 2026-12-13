@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A project `.depvet.toml` cannot silence, disable, or route.** `[[allow]]`
+  entries must name a finding, and `[inspect] disabled_rules` plus
+  `[[registries]]` are honoured only from `--config` or
+  `~/.config/dep-vet/`. The hook reads user-level config only unless
+  `DEPVET_HOOK_TRUST_PROJECT_CONFIG=1`.
 - **Subshells and path-qualified installs are noted, not passed.** An install
   inside `$(…)`, backticks, or `( … )`, and a binary invoked as
   `/usr/bin/npm`, now makes the guard exit 3 with a note instead of reading as

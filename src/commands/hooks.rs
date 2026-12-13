@@ -26,6 +26,11 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
             child.env_remove(key.as_ref());
         }
     }
+    // Unless the user opts in, the hook reads only a user-level config: a
+    // checkout must not silence its own install.
+    if std::env::var_os("DEPVET_HOOK_TRUST_PROJECT_CONFIG").is_none() {
+        child.env("DEPVET_IGNORE_PROJECT_CONFIG", "1");
+    }
     // Test seam: debug builds only. The hook otherwise ignores agent-settable
     // registry overrides, so `tests/cli.rs` must be able to point the child at
     // its local fake registry without weakening a release binary.
