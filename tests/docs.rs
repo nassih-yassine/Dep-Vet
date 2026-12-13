@@ -451,7 +451,7 @@ fn readme_puts_install_and_exit_codes_up_front() {
     let install = readme.find("## Install").expect("no Install H2");
     let why = readme.find("## Why vet").expect("no Why H2");
     let exit = readme
-        .find("## Exit codes are part of the interface")
+        .find("\n## Exit codes are part of the interface")
         .expect("exit codes not an H2");
     assert!(install < why, "Install must come before Why");
     assert!(
