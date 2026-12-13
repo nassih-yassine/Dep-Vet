@@ -52,7 +52,7 @@ fn gather(
     jobs: usize,
 ) -> anyhow::Result<(Vec<PackageReport>, Vec<LockFetchError>)> {
     let format = lockfile::detect(path)?;
-    let contents = lockfile::read(path)?;
+    let (contents, body) = lockfile::read_with_body(path)?;
     let now = now_seconds();
     let (mut reports, mut errors) = audit_packages(
         auditor,
@@ -70,7 +70,7 @@ fn gather(
     // An entry the parser could not read is not a clean audit. Without this,
     // `fix` planned and exited 0 over an incomplete tree.
     errors.extend(crate::commands::audit::skipped_errors(&contents));
-    attach_dependency_paths(format, path, &mut reports);
+    attach_dependency_paths(format, &body, &mut reports);
     for report in &mut reports {
         allowlist.apply(report);
     }

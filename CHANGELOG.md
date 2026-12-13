@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`audit` reads the lockfile once.** The dependency graph reuses the body
+  already parsed instead of reading and parsing the file again.
 - **Workspace links resolve to the package they point at.** `tree` no longer
   reports a workspace dependency as "not in the lockfile" or leaves its real
   entry orphaned.

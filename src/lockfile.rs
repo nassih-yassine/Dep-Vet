@@ -228,6 +228,12 @@ pub enum LockError {
 }
 
 pub fn read(path: &Path) -> Result<LockContents, LockError> {
+    read_with_body(path).map(|(contents, _)| contents)
+}
+
+/// `read` plus the body it parsed, so a caller that needs the raw lockfile
+/// (the dependency graph) does not have to read and parse it again.
+pub fn read_with_body(path: &Path) -> Result<(LockContents, String), LockError> {
     let format = detect(path)?;
     let metadata = std::fs::metadata(path).map_err(|source| LockError::Io {
         path: path.display().to_string(),
@@ -243,7 +249,8 @@ pub fn read(path: &Path) -> Result<LockContents, LockError> {
         path: path.display().to_string(),
         source,
     })?;
-    parse(format, &body)
+    let contents = parse(format, &body)?;
+    Ok((contents, body))
 }
 
 /// Flattens the `packages` map into name/version pairs, dropping workspace
@@ -2302,6 +2309,22 @@ DEPENDENCIES
             &base.sources,
         );
         assert_eq!(added, vec![package("pkg", "1.0.0")]);
+    }
+
+    /// The audit needs the parsed packages and the raw body (for the graph);
+    /// handing both back means the lockfile is read once.
+    #[test]
+    fn read_with_body_returns_the_parsed_body() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("package-lock.json");
+        let body = r#"{"lockfileVersion":3,"packages":{
+            "":{"name":"app"},
+            "node_modules/a":{"version":"1.0.0","resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz"}
+        }}"#;
+        std::fs::write(&path, body).unwrap();
+        let (contents, raw) = read_with_body(&path).unwrap();
+        assert_eq!(contents.packages, vec![package("a", "1.0.0")]);
+        assert_eq!(raw, body, "the caller gets the exact bytes it parsed");
     }
 
     #[test]

@@ -131,7 +131,7 @@ pub fn run_audit(
     let baseline_path = baseline_args.read;
     let write_baseline = baseline_args.write;
     let lock_format = lockfile::detect(path)?;
-    let contents = lockfile::read(path)?;
+    let (contents, body) = lockfile::read_with_body(path)?;
     // No tree context: every package would otherwise look suspicious
     // to every other one. The seed list is the comparison set.
     let now = now_seconds();
@@ -149,7 +149,7 @@ pub fn run_audit(
     reports.extend(jsr_reports);
     errors.extend(jsr_errors);
     errors.extend(skipped_errors(&contents));
-    attach_dependency_paths(lock_format, path, &mut reports);
+    attach_dependency_paths(lock_format, &body, &mut reports);
     for report in &mut reports {
         allowlist.apply(report);
     }
@@ -210,16 +210,13 @@ pub fn run_audit(
 /// rather than inventing one.
 pub fn attach_dependency_paths(
     format: lockfile::Format,
-    path: &std::path::Path,
+    body: &str,
     reports: &mut [PackageReport],
 ) {
     if format != lockfile::Format::Npm || reports.is_empty() {
         return;
     }
-    let Ok(body) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let Ok(graph) = dep_vet::graph::npm_from_package_lock(&body) else {
+    let Ok(graph) = dep_vet::graph::npm_from_package_lock(body) else {
         return;
     };
     dep_vet::graph::attach_dependency_paths(&graph, reports);
@@ -239,7 +236,7 @@ pub fn diff_lockfile(
     auditor.start_deadline(AUDIT_BUDGET);
     let format = lockfile::detect(path)?;
     let ecosystem = format.ecosystem();
-    let current = lockfile::read(path)?;
+    let (current, body) = lockfile::read_with_body(path)?;
     let base_contents = lockfile::at_ref(path, base)?;
     let added = lockfile::added_with_sources(
         &current.packages,
@@ -279,7 +276,7 @@ pub fn diff_lockfile(
     );
     new_packages.extend(jsr_reports);
     errors.extend(jsr_errors);
-    attach_dependency_paths(format, path, &mut new_packages);
+    attach_dependency_paths(format, &body, &mut new_packages);
     // Only a skip the change introduces is this run's problem. A git or path
     // dependency already on the base would otherwise fail every `lock` run.
     errors.extend(new_skips(&current, &base_contents));
