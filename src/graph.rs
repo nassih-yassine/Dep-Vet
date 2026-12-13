@@ -796,7 +796,7 @@ pub fn render_tree(graph: &DependencyGraph, lockfile: &str) -> String {
     let mut out = format!(
         "{lockfile}: {} packages, {} direct\n",
         graph.nodes.len(),
-        graph.roots.len()
+        graph.nodes.iter().filter(|node| node.direct).count()
     );
     let mut lines = 0;
     let mut stack: Vec<String> = Vec::new();

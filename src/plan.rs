@@ -486,6 +486,9 @@ pub fn render(report: &PlanReport) -> String {
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect();
+    // The resolved top-level package is the one root. `direct` still records
+    // which dependencies are direct, but the root is not one of them.
+    let root_id = report.nodes.first().map(|node| node.id.clone());
     let graph = DependencyGraph {
         nodes: report
             .nodes
@@ -494,7 +497,7 @@ pub fn render(report: &PlanReport) -> String {
                 name: node.name.clone(),
                 version: node.version.clone(),
                 path: node.id.clone(),
-                direct: node.direct,
+                direct: node.direct && Some(&node.id) != root_id.as_ref(),
                 dev: false,
                 optional: node.optional,
             })
@@ -516,12 +519,7 @@ pub fn render(report: &PlanReport) -> String {
                 })
             })
             .collect(),
-        roots: report
-            .nodes
-            .iter()
-            .filter(|node| node.direct)
-            .map(|node| node.id.clone())
-            .collect(),
+        roots: root_id.into_iter().collect(),
         unresolved: report
             .unresolved
             .iter()
@@ -644,5 +642,61 @@ mod tests {
         assert!(range_matches("1", &v("1.9.0")));
         assert!(range_matches("1.x", &v("1.9.0")));
         assert!(!range_matches("1.x", &v("2.0.0")));
+    }
+
+    /// The root and every direct dependency carry `direct: true`. Turning all
+    /// of them into tree roots walked each direct subtree twice and counted the
+    /// root itself as direct.
+    #[test]
+    fn the_rendered_tree_prints_each_package_once() {
+        let node = |id: &str, direct: bool| {
+            let (name, version) = id.split_once('@').unwrap();
+            PlannedNode {
+                id: id.to_string(),
+                name: name.to_string(),
+                version: version.to_string(),
+                direct,
+                optional: false,
+                peer: false,
+            }
+        };
+        let edge = |from: &str, to: &str| PlannedEdge {
+            from: from.to_string(),
+            to: to.to_string(),
+            range: "^1".to_string(),
+            kind: PlanEdgeKind::Normal,
+        };
+        let report = PlanReport {
+            ecosystem: Ecosystem::Npm,
+            requested: "app@1".to_string(),
+            root: "app".to_string(),
+            nodes: vec![
+                node("app@1.0.0", true),
+                node("a@1.0.0", true),
+                node("b@1.0.0", false),
+                node("c@1.0.0", true),
+            ],
+            edges: vec![
+                edge("app@1.0.0", "a@1.0.0"),
+                edge("app@1.0.0", "c@1.0.0"),
+                edge("a@1.0.0", "b@1.0.0"),
+            ],
+            conflicts: Vec::new(),
+            unresolved: Vec::new(),
+            truncated: false,
+            notes: Vec::new(),
+        };
+        let out = render(&report);
+        assert!(
+            out.contains("2 direct"),
+            "direct dependencies are a and c, not the root as well:\n{out}"
+        );
+        for id in ["app@1.0.0", "a@1.0.0", "b@1.0.0", "c@1.0.0"] {
+            assert_eq!(
+                out.lines().filter(|line| line.contains(id)).count(),
+                1,
+                "{id} must be rendered once:\n{out}"
+            );
+        }
     }
 }

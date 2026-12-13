@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A `plan` tree prints each package once.** The root is no longer counted as
+  its own direct dependency, so direct subtrees are not repeated and the
+  `direct` count excludes the root.
 - **`plan` reads npm range syntax.** Space-separated comparators, hyphen
   ranges, `x` wildcards, and a bare `1.2` (1.2.x, not `^1.2`) resolve instead of
   failing or selecting the wrong line.
