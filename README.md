@@ -634,6 +634,13 @@ before connecting. The full rules are in
 [SECURITY.md](SECURITY.md#outbound-url-policy). Development overrides require
 `DEPVET_ALLOW_INSECURE_BASES=1` or `--dev-registry`.
 
+TLS verification follows the machine instead of a frozen root list: the OS trust
+store by default, so a corporate TLS-inspecting proxy works without flags.
+`DEPVET_CA_BUNDLE` names a PEM bundle to trust instead, and `SSL_CERT_FILE` is
+honoured when it is unset. A bundle that cannot be read or holds no certificate
+is exit `3`, never a quiet fallback to the bundled roots. Verification cannot be
+disabled.
+
 ## Install
 
 **npm**

@@ -11,10 +11,97 @@ use std::time::Duration;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
+use ureq::tls::{PemItem, RootCerts, TlsConfig};
+
 use crate::cache::{Cache, now_seconds};
 
 /// ureq's default is 10 MB, which is smaller than some real npm packuments.
 pub const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A PEM bundle of extra trust anchors: a corporate proxy or an internal mirror.
+const CA_BUNDLE_ENV: &str = "DEPVET_CA_BUNDLE";
+/// The OpenSSL-compatible fallback every other tool on the box already honours.
+const SSL_CERT_FILE_ENV: &str = "SSL_CERT_FILE";
+
+/// Where the trusted roots come from, highest priority first.
+#[derive(Debug, PartialEq, Eq)]
+enum TrustSource {
+    /// `DEPVET_CA_BUNDLE`, so one tool can be pointed at a private CA.
+    Explicit(String),
+    /// `SSL_CERT_FILE`, so a machine-wide setting is not overridden silently.
+    SslCertFile(String),
+    /// The OS trust store, which is what corporate TLS interception installs into.
+    PlatformVerifier,
+}
+
+impl TrustSource {
+    fn from_values(explicit: Option<String>, ssl_cert_file: Option<String>) -> Self {
+        fn non_empty(value: Option<String>) -> Option<String> {
+            value.filter(|value| !value.trim().is_empty())
+        }
+        match (non_empty(explicit), non_empty(ssl_cert_file)) {
+            (Some(path), _) => Self::Explicit(path),
+            (None, Some(path)) => Self::SslCertFile(path),
+            (None, None) => Self::PlatformVerifier,
+        }
+    }
+
+    fn from_env() -> Self {
+        Self::from_values(
+            std::env::var(CA_BUNDLE_ENV).ok(),
+            std::env::var(SSL_CERT_FILE_ENV).ok(),
+        )
+    }
+
+    /// The variable that named this source, for error text a user can act on.
+    fn variable(&self) -> &'static str {
+        match self {
+            Self::Explicit(_) => CA_BUNDLE_ENV,
+            Self::SslCertFile(_) | Self::PlatformVerifier => SSL_CERT_FILE_ENV,
+        }
+    }
+
+    fn root_certs(&self) -> Result<RootCerts, String> {
+        match self {
+            Self::PlatformVerifier => Ok(RootCerts::PlatformVerifier),
+            Self::Explicit(path) | Self::SslCertFile(path) => {
+                let bytes = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
+                roots_from_pem(&bytes).map_err(|error| format!("{path}: {error}"))
+            }
+        }
+    }
+
+    /// The TLS config plus an error to surface instead of silently falling back
+    /// to roots the user did not ask for.
+    fn tls_config(&self) -> (TlsConfig, Option<String>) {
+        match self.root_certs() {
+            Ok(roots) => (TlsConfig::builder().root_certs(roots).build(), None),
+            Err(message) => (
+                TlsConfig::builder().build(),
+                Some(format!(
+                    "{} could not be loaded: {message}",
+                    self.variable()
+                )),
+            ),
+        }
+    }
+}
+
+/// Trust anchors from a PEM bundle. Only CERTIFICATE sections count, and a
+/// bundle with none is an error rather than a quiet fallback: trusting the
+/// bundled roots instead is the exact failure the variable exists to fix.
+fn roots_from_pem(pem: &[u8]) -> Result<RootCerts, String> {
+    let mut certificates = Vec::new();
+    for item in ureq::tls::parse_pem(pem) {
+        if let PemItem::Certificate(certificate) = item.map_err(|error| error.to_string())? {
+            certificates.push(certificate);
+        }
+    }
+    if certificates.is_empty() {
+        return Err("no CERTIFICATE section found in the bundle".to_string());
+    }
+    Ok(RootCerts::new_with_certs(&certificates))
+}
 
 #[derive(Debug)]
 pub enum HttpError {
@@ -155,18 +242,21 @@ impl HttpClient {
         advisory_base: String,
         registries: &[String],
     ) -> Self {
+        let (tls, tls_error) = TrustSource::from_env().tls_config();
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             // Statuses are data here: 404, 429, and 5xx carry meaning and
             // headers (Retry-After) that an opaque error would drop.
             .http_status_as_error(false)
             .user_agent(concat!("dep-vet/", env!("CARGO_PKG_VERSION")))
+            .tls_config(tls.clone())
             .build();
         let archive_config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
             .max_redirects(0)
             .user_agent(concat!("dep-vet/", env!("CARGO_PKG_VERSION")))
+            .tls_config(tls)
             .build();
         // Both agents use a resolver that filters every DNS answer before the
         // connector sees it, closing the resolve-then-rebind window. Read the
@@ -187,7 +277,8 @@ impl HttpClient {
         );
         let policy_error = crate::netpolicy::check_overrides_env()
             .err()
-            .map(|error| error.to_string());
+            .map(|error| error.to_string())
+            .or(tls_error);
         Self {
             agent,
             archive_agent,
@@ -1261,6 +1352,51 @@ mod tests {
             .cached("k", || panic!("second read should be cached"))
             .unwrap();
         assert_eq!(again.0, "network");
+    }
+
+    fn pem_block(base64: &str) -> String {
+        format!("-----BEGIN CERTIFICATE-----\n{base64}\n-----END CERTIFICATE-----\n")
+    }
+
+    #[test]
+    fn the_explicit_bundle_wins_over_the_fallback_variable() {
+        let source = TrustSource::from_values(
+            Some("/etc/corp/ca.pem".to_string()),
+            Some("/etc/ssl/certs/ca-bundle.crt".to_string()),
+        );
+        assert_eq!(source, TrustSource::Explicit("/etc/corp/ca.pem".into()));
+    }
+
+    #[test]
+    fn ssl_cert_file_is_used_when_no_explicit_bundle_is_set() {
+        let source =
+            TrustSource::from_values(None, Some("/etc/ssl/certs/ca-bundle.crt".to_string()));
+        assert_eq!(
+            source,
+            TrustSource::SslCertFile("/etc/ssl/certs/ca-bundle.crt".into())
+        );
+    }
+
+    #[test]
+    fn an_empty_environment_value_is_not_a_bundle() {
+        let source = TrustSource::from_values(Some("  ".to_string()), Some(String::new()));
+        assert_eq!(source, TrustSource::PlatformVerifier);
+    }
+
+    #[test]
+    fn a_pem_bundle_yields_one_root_per_certificate() {
+        let pem = format!("{}{}", pem_block("Y2VydC1vbmU="), pem_block("Y2VydC10d28="));
+        let roots = roots_from_pem(pem.as_bytes()).unwrap();
+        match roots {
+            RootCerts::Specific(certificates) => assert_eq!(certificates.len(), 2),
+            other => panic!("expected specific roots, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_bundle_without_a_certificate_is_an_error() {
+        let error = roots_from_pem(b"not a certificate").unwrap_err();
+        assert!(error.contains("no CERTIFICATE"), "{error}");
     }
 
     #[test]

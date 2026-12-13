@@ -9454,3 +9454,20 @@ fn every_base_override_read_in_src_is_set_by_the_mock_helpers() {
         "these overrides are read by src/ but not forwarded to the mock registry: {missing:?}"
     );
 }
+
+/// A CA bundle that cannot be read is a tool error, not a silent fallback to
+/// the bundled roots: trusting the wrong roots is what `DEPVET_CA_BUNDLE`
+/// exists to fix.
+#[test]
+fn unreadable_ca_bundle_is_a_tool_error_not_a_verdict() {
+    let directory = tempfile::tempdir().unwrap();
+    let bundle = directory.path().join("bundle.pem");
+    std::fs::write(&bundle, "no certificate here").unwrap();
+    let registry = MockRegistry::start(HashMap::new());
+    registry
+        .command_with(&[("DEPVET_CA_BUNDLE", bundle.to_str().unwrap())])
+        .args(["npm", "chalk@5.3.0"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("DEPVET_CA_BUNDLE"));
+}
