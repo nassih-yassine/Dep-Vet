@@ -87,6 +87,8 @@ pub struct Extracted {
     pub oversize_files: Vec<String>,
     /// More entries existed than the entry cap allowed.
     pub entries_over_cap: bool,
+    /// A `.gem` never reached its `data.tar.gz`, so its code was not scanned.
+    pub data_archive_missing: bool,
     /// The total uncompressed budget ran out before the archive ended.
     pub total_over_cap: bool,
     /// Bytes read out of compressed entries so far, including skipped ones.
@@ -124,13 +126,18 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
         }
         ArchiveKind::Zip => read_zip(bytes, limits, &mut out)?,
         ArchiveKind::Gem => {
-            // A .gem is a tar containing metadata.gz and data.tar.gz.
+            // A .gem is a tar containing metadata.gz and data.tar.gz. Padding the
+            // outer tar past the entry cap used to skip the data archive with no
+            // disclosure, which read as a clean scan of code that was never read.
+            let mut data_archive_read = false;
             let mut outer = tar::Archive::new(Cursor::new(bytes));
             for entry in outer
                 .entries()
                 .map_err(|error| ArchiveError::Read(error.to_string()))?
             {
                 if out.entries >= limits.max_entries {
+                    out.truncated = true;
+                    out.entries_over_cap = true;
                     break;
                 }
                 let entry = entry.map_err(|error| read_error(error, limits))?;
@@ -140,6 +147,7 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
                     .to_string_lossy()
                     .to_string();
                 if path == "data.tar.gz" {
+                    data_archive_read = true;
                     let mut inner = Vec::new();
                     entry
                         .take(limits.max_compressed)
@@ -155,6 +163,10 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
                     )?;
                 }
                 out.entries += 1;
+            }
+            if !data_archive_read {
+                out.truncated = true;
+                out.data_archive_missing = true;
             }
         }
     }
@@ -548,6 +560,43 @@ mod tests {
             extract(ArchiveKind::TarGz, b"abc", limits),
             Err(ArchiveError::TooLarge(_))
         ));
+    }
+
+    /// A gem padded with 10,001 outer entries reached neither the data archive
+    /// nor a disclosure, so `inspect gem` reported a clean scan of nothing.
+    #[test]
+    fn a_padded_gem_discloses_the_entries_it_never_read() {
+        let limits = Limits::default();
+        let mut builder = tar::Builder::new(Vec::new());
+        for index in 0..=limits.max_entries {
+            let path = format!("pad-{index}");
+            let mut header = tar::Header::new_gnu();
+            header.set_size(0);
+            header.set_mode(0o644);
+            header.set_path(&path).unwrap();
+            header.set_cksum();
+            builder.append(&header, &b""[..]).unwrap();
+        }
+        let bytes = builder.into_inner().unwrap();
+        let out = extract(ArchiveKind::Gem, &bytes, limits).unwrap();
+        assert!(out.entries_over_cap, "the entry cap must be disclosed");
+        assert!(out.truncated, "a cap stop is a partial scan");
+        assert!(out.data_archive_missing, "data.tar.gz was never reached");
+    }
+
+    #[test]
+    fn a_gem_without_a_data_archive_is_disclosed() {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(4);
+        header.set_mode(0o644);
+        header.set_path("metadata.gz").unwrap();
+        header.set_cksum();
+        builder.append(&header, &b"meta"[..]).unwrap();
+        let bytes = builder.into_inner().unwrap();
+        let out = extract(ArchiveKind::Gem, &bytes, Limits::default()).unwrap();
+        assert!(out.data_archive_missing);
+        assert!(out.truncated);
     }
 
     #[test]

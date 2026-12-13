@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A finding is baselined only when the baseline accepted it.** The verdict used
+  to trust a detail string, so an advisory summary beginning "known from
+  baseline" silenced its own HIGH finding and exited `0`.
+- **A padded `.gem` cannot hide its own code.** More outer entries than the cap
+  now discloses a partial scan, and a gem whose `data.tar.gz` was never reached
+  says so instead of reporting clean.
+- **A regex literal cannot blank a JavaScript file.** `/` after a control
+  statement's `)` is read as a regex, and an unterminated block comment no longer
+  hides the rest of the file.
+
 - **The README leads with what it checks.** A five-row table answers "is this
   worth running" before the long explanation, the supported-lockfile table names
   every accepted file, and the claims that had drifted are corrected: no C

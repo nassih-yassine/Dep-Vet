@@ -869,6 +869,7 @@ fn finding(
         title: title.to_string(),
         detail: format!("{detail}; value: {}", safe_evidence(field, value)),
         allowed: false,
+        baselined: false,
         evidence: vec![
             Evidence {
                 label: "config".to_string(),

@@ -700,6 +700,7 @@ fn finding(rule: Rule, path: &str, line: usize, text: &str) -> Finding {
         title: rule.title.to_string(),
         detail: format!("{}; line: {}", rule.detail, truncate(text, 160)),
         allowed: false,
+        baselined: false,
         evidence: vec![
             Evidence {
                 label: "workflow".to_string(),

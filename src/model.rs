@@ -784,13 +784,17 @@ pub struct Finding {
     /// Set when `.depvet.toml` allows this finding for this package.
     #[serde(skip_serializing_if = "is_false")]
     pub allowed: bool,
+    /// Set by `Baseline::apply` only. A finding's own text never decides this:
+    /// an advisory summary that says "known from baseline" is still a finding.
+    #[serde(skip_serializing_if = "is_false")]
+    pub baselined: bool,
     pub evidence: Vec<Evidence>,
 }
 
 impl Finding {
     /// Accepted by a committed baseline rather than an allowlist entry.
     pub fn is_baselined(&self) -> bool {
-        self.detail.starts_with(crate::baseline::DETAIL_PREFIX)
+        self.baselined
     }
 }
 
@@ -1465,8 +1469,30 @@ mod tests {
             title: String::new(),
             detail: String::new(),
             allowed: false,
+            baselined: false,
             evidence: vec![],
         }
+    }
+
+    /// An advisory summary is third-party text. If a HIGH finding's own detail
+    /// says "known from baseline", the finding is still a finding.
+    #[test]
+    fn a_detail_that_says_known_from_baseline_does_not_silence_it() {
+        let mut advisory = finding(Severity::High);
+        advisory.detail = format!("{}: crossenv is malware", crate::baseline::DETAIL_PREFIX);
+        let report = report(vec![advisory]);
+        assert_eq!(report.verdict(), Severity::High);
+        assert_eq!(report.exit_code(), 2);
+        assert!(!report.findings[0].is_baselined());
+    }
+
+    #[test]
+    fn only_baseline_apply_marks_a_finding_as_baselined() {
+        let mut accepted = finding(Severity::High);
+        accepted.baselined = true;
+        let report = report(vec![accepted]);
+        assert_eq!(report.verdict(), Severity::Info);
+        assert_eq!(report.exit_code(), 0);
     }
 
     #[test]

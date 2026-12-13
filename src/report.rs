@@ -1366,6 +1366,7 @@ mod tests {
             title: "runs code during npm install".to_string(),
             detail: "install-time scripts are legitimate for native builds, but they are also how malicious packages run code".to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "postinstall".to_string(),
                 value: "node setup.js".to_string(),
@@ -1528,9 +1529,10 @@ mod tests {
     fn a_baselined_finding_keeps_its_block_and_its_label() {
         // Downgraded to INFO, but it must still print with evidence: hiding a
         // known finding would make the baseline a silent allowlist.
-        let mut baselined = finding(Severity::Info);
-        baselined.detail = format!("{}: this version is yanked", crate::baseline::DETAIL_PREFIX);
-        let package = report(vec![baselined]);
+        let mut known = finding(Severity::Info);
+        known.baselined = true;
+        known.detail = format!("{}: this version is yanked", crate::baseline::DETAIL_PREFIX);
+        let package = report(vec![known]);
         let tree = render_audit_human_with(
             &AuditReport {
                 lockfile: "Cargo.lock".to_string(),
