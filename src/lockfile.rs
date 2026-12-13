@@ -435,10 +435,26 @@ fn git_path(path: &Path) -> String {
         .join("/")
 }
 
+/// Repo-pointer variables a surrounding git process (a hook exports
+/// `GIT_DIR`) would otherwise let override discovery from `directory`.
+const GIT_ENV_TO_CLEAR: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_WORK_TREE",
+];
+
 fn git(directory: &Path, args: &[&str]) -> Result<String, LockError> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(directory)
+    let mut command = Command::new("git");
+    command.args(args).current_dir(directory);
+    for variable in GIT_ENV_TO_CLEAR {
+        command.env_remove(variable);
+    }
+    let output = command
         .output()
         .map_err(|error| LockError::Git(format!("could not run git: {error}")))?;
     if !output.status.success() {
@@ -462,10 +478,18 @@ mod path_tests {
     use std::path::Path;
     use std::process::Command;
 
+    fn git_command(directory: &Path) -> Command {
+        let mut command = Command::new("git");
+        command.current_dir(directory);
+        for variable in super::GIT_ENV_TO_CLEAR {
+            command.env_remove(variable);
+        }
+        command
+    }
+
     fn git(directory: &Path, args: &[&str]) {
-        let status = Command::new("git")
+        let status = git_command(directory)
             .args(args)
-            .current_dir(directory)
             .status()
             .expect("git must be installed");
         assert!(status.success(), "git {args:?} failed");
@@ -511,9 +535,8 @@ mod path_tests {
     #[test]
     fn a_ref_that_looks_like_a_flag_is_refused() {
         let directory = tempfile::tempdir().unwrap();
-        let status = Command::new("git")
+        let status = git_command(directory.path())
             .args(["init", "-q"])
-            .current_dir(directory.path())
             .status()
             .unwrap();
         assert!(status.success());

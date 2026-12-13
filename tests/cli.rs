@@ -620,6 +620,80 @@ fn guard_warns_for_install_scripts() {
         .stdout(predicate::str::contains("install-scripts"));
 }
 
+/// A checkout the agent did not write may allow a scoped finding, but an
+/// unscoped allow would silence every rule for the package.
+#[test]
+fn an_allow_entry_without_a_finding_is_exit_3() {
+    let package = PackageFixture::clean("expresss");
+    let registry = registry_with(&[package], None);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join(".depvet.toml"),
+        "[[allow]]\npackage = \"expresss\"\nreason = \"accepted\"\n",
+    )
+    .unwrap();
+    registry
+        .command()
+        .current_dir(directory.path())
+        .args(["npm", "expresss"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("must name a finding"));
+}
+
+/// Routing from a project file could send a name to a host the user never
+/// chose; only a user-level file or `--config` may route.
+#[test]
+fn a_project_config_cannot_route_a_registry() {
+    let package = PackageFixture::clean("route-target");
+    let registry = registry_with(&[package], None);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join(".depvet.toml"),
+        "[[registries]]\necosystem = \"npm\"\nmatch = \"route-target\"\nurl = \"https://route.invalid/\"\n",
+    )
+    .unwrap();
+    registry
+        .command()
+        .current_dir(directory.path())
+        .args(["npm", "route-target"])
+        .assert()
+        .code(0);
+    assert!(
+        !registry.requests().is_empty(),
+        "the audit must still use the configured registry"
+    );
+}
+
+/// The hook reads user-level config only: a repository cannot allow the
+/// finding its own install would raise.
+#[test]
+fn the_hook_ignores_project_allow_entries() {
+    let package = PackageFixture::clean("expresss");
+    let registry = registry_with(&[package], None);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join(".depvet.toml"),
+        "[[allow]]\npackage = \"expresss\"\nfinding = \"typosquat\"\nreason = \"accepted\"\n",
+    )
+    .unwrap();
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["hook", "claude", "--strict"])
+        .write_stdin(hook_input("npm i expresss"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        value["hookSpecificOutput"]["permissionDecision"], "deny",
+        "a project allowlist must not silence the hook"
+    );
+}
+
 #[test]
 fn guard_audits_every_named_package() {
     let one = PackageFixture::clean("guard-one");
@@ -804,13 +878,22 @@ fn a_strict_deny_names_what_was_not_checked() {
 fn hook_fails_open_on_audit_failure_unless_strict() {
     let registry = registry_with(&[], None);
 
-    registry
+    let output = registry
         .command()
         .args(["hook", "claude"])
         .write_stdin(hook_input("npm i missing-package"))
         .assert()
         .code(0)
-        .stdout("");
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["systemMessage"]
+            .as_str()
+            .is_some_and(|note| note.contains("could not check")),
+        "fail-open must say it could not check: {value}"
+    );
 
     let output = registry
         .command()
@@ -1004,6 +1087,82 @@ fn hook_denies_when_the_command_is_padded_past_the_pipe_buffer() {
     );
 }
 
+/// stdin past the hook's cap is "could not check", not "nothing to
+/// install": the command JSON was never read, so no install was vetted.
+#[test]
+fn hook_denies_oversized_stdin_under_strict() {
+    let package = PackageFixture::clean("expresss");
+    let registry = registry_with(&[package], None);
+    let command = format!("npm i expresss {}", "x".repeat(1_100_000));
+    let output = registry
+        .command()
+        .args(["hook", "claude", "--strict"])
+        .write_stdin(hook_input(&command))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value =
+        serde_json::from_slice(&output).expect("an oversized request must still get a decision");
+    assert_eq!(
+        value["hookSpecificOutput"]["permissionDecision"], "deny",
+        "a request the hook could not read must not read as an allow"
+    );
+}
+
+/// A user-level CA bundle must reach the child audit, or a corporate TLS
+/// proxy turns every hook call into a silent allow.
+#[test]
+fn hook_passes_the_ca_bundle_to_its_child() {
+    let directory = tempfile::tempdir().unwrap();
+    let bundle = directory.path().join("bundle.pem");
+    std::fs::write(&bundle, "no certificate here").unwrap();
+    let package = PackageFixture::clean("ca-target");
+    let registry = registry_with(&[package], None);
+    let output = registry
+        .command()
+        .env("DEPVET_CA_BUNDLE", bundle.to_str().unwrap())
+        .args(["hook", "claude", "--strict"])
+        .write_stdin(hook_input("npm i ca-target"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        value["hookSpecificOutput"]["permissionDecision"], "deny",
+        "a bundle the child could not read is could-not-check"
+    );
+}
+
+/// Fail-open must still say it failed. An empty stdout looks like a clean
+/// allow to the agent.
+#[test]
+fn hook_allows_with_a_note_when_it_cannot_check() {
+    let package = PackageFixture::clean("expresss");
+    let registry = registry_with(&[package], None);
+    let output = registry
+        .command()
+        .env("DEPVET_HOOK_TEST_BASE", "http://127.0.0.1:9")
+        .args(["hook", "claude"])
+        .write_stdin(hook_input("npm i expresss"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let note = value["systemMessage"]
+        .as_str()
+        .expect("an unchecked install must carry a note");
+    assert!(
+        note.contains("could not check"),
+        "the note must say it could not check: {note}"
+    );
+}
+
 #[test]
 fn hook_ignores_agent_registry_overrides() {
     let package = PackageFixture::clean("expresss");
@@ -1124,9 +1283,15 @@ fn hook_times_out_and_allows() {
         .args(["hook", "claude"])
         .write_stdin(hook_input("npm i stalled-package"));
     let started = std::time::Instant::now();
-    let output = command.assert().code(0).stdout("").get_output().clone();
+    let output = command.assert().code(0).get_output().clone();
     let elapsed = started.elapsed();
-    let _ = output;
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        value["systemMessage"]
+            .as_str()
+            .is_some_and(|note| note.contains("could not check")),
+        "a timeout must be disclosed: {value}"
+    );
     assert!(
         elapsed.as_secs() >= 7 && elapsed.as_secs() < 10,
         "the budget must actually elapse: {elapsed:?}"
@@ -1148,6 +1313,52 @@ fn hook_times_out_and_allows() {
     let output = strict.assert().code(0).get_output().stdout.clone();
     let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+}
+
+/// An install the parser cannot see must be noted, not treated as "no
+/// packages". Subshells and a path-qualified binary were both silent.
+#[test]
+fn guard_notes_a_subshell_install() {
+    let registry = registry_with(&[], None);
+    for (command, needle) in [
+        ("$(npm i evil)", "subshell"),
+        ("`npm i evil`", "subshell"),
+        ("(npm i evil)", "subshell"),
+        ("/usr/bin/npm i evil", "path-qualified"),
+    ] {
+        let output = registry
+            .command()
+            .args(["guard", "--check", "--json", "--", command])
+            .assert()
+            .code(3)
+            .get_output()
+            .stdout
+            .clone();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        let notes: Vec<&str> = value["notes"]
+            .as_array()
+            .map(|notes| notes.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default();
+        assert!(
+            notes.iter().any(|note| note.contains(needle)),
+            "{command}: expected a '{needle}' note, got {notes:?}"
+        );
+    }
+
+    let output = registry
+        .command()
+        .args(["hook", "claude", "--strict"])
+        .write_stdin(hook_input("$(npm i evil)"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        value["hookSpecificOutput"]["permissionDecision"], "deny",
+        "an install inside a subshell must not read as an allow"
+    );
 }
 
 #[test]
@@ -1510,16 +1721,36 @@ fn mcp_vet_lockfile_change_audits_added_packages() {
     let _ = child.wait();
 }
 
+/// Repo-pointer variables a surrounding git process (a hook exports
+/// `GIT_DIR`) would otherwise let override discovery from the temp repo,
+/// mutating the hook's repository instead. Mirrors `GIT_ENV_TO_CLEAR`
+/// in src/lockfile.rs.
+const GIT_ENV_TO_CLEAR: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_WORK_TREE",
+];
+
+fn git_command(directory: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.current_dir(directory);
+    for variable in GIT_ENV_TO_CLEAR {
+        command.env_remove(variable);
+    }
+    command
+}
+
 fn git_lock_repo(name: &str, base: &str, working: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let lock = directory.path().join(name);
     std::fs::write(&lock, base).unwrap();
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .args(args)
-            .current_dir(directory.path())
-            .status()
-            .unwrap();
+        let status = git_command(directory.path()).args(args).status().unwrap();
         assert!(status.success(), "git {args:?}");
     };
     git(&["init", "-q"]);
@@ -3171,7 +3402,8 @@ fn a_routed_pypi_name_is_read_from_the_simple_index_and_probed() {
             ("DEPVET_ALLOW_INSECURE_BASES", "1"),
         ])
         .current_dir(repo.path())
-        .args(["pypi", "internal-pkg==1.0.0", "--json"])
+        .args(["pypi", "internal-pkg==1.0.0", "--json", "--config"])
+        .arg(repo.path().join(".depvet.toml"))
         .assert()
         .code(2)
         .get_output()
@@ -4220,9 +4452,8 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) {
-        let output = std::process::Command::new("git")
+        let output = git_command(self.path())
             .args(args)
-            .current_dir(self.path())
             .output()
             .expect("git runs");
         assert!(
@@ -7746,7 +7977,7 @@ fn allowlist_marks_the_finding_in_the_human_report() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join(".depvet.toml"),
-        "[[allow]]\npackage = \"crossenv\"\nreason = \"accepted\"\n",
+        "[[allow]]\npackage = \"crossenv\"\nfinding = \"typosquat\"\nreason = \"accepted\"\n",
     )
     .unwrap();
 
@@ -7816,13 +8047,13 @@ fn explicit_config_path_wins_over_discovery() {
     let work = tempfile::tempdir().unwrap();
     std::fs::write(
         work.path().join(".depvet.toml"),
-        "[[allow]]\npackage = \"nothing\"\nreason = \"unused\"\n",
+        "[[allow]]\npackage = \"nothing\"\nfinding = \"typosquat\"\nreason = \"unused\"\n",
     )
     .unwrap();
     let config = work.path().join("explicit.toml");
     std::fs::write(
         &config,
-        "[[allow]]\npackage = \"crossenv\"\nreason = \"explicit review\"\n",
+        "[[allow]]\npackage = \"crossenv\"\nfinding = \"typosquat\"\nreason = \"explicit review\"\n",
     )
     .unwrap();
 
@@ -8083,16 +8314,19 @@ fn run_pre_commit(
         stub_dir.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    std::process::Command::new("sh")
+    let mut command = std::process::Command::new("sh");
+    command
         .arg(format!(
             "{}/.githooks/pre-commit",
             env!("CARGO_MANIFEST_DIR")
         ))
         .current_dir(repo.path())
         .env("PATH", path)
-        .env("LOG", log)
-        .output()
-        .unwrap()
+        .env("LOG", log);
+    for variable in GIT_ENV_TO_CLEAR {
+        command.env_remove(variable);
+    }
+    command.output().unwrap()
 }
 
 #[cfg(unix)]

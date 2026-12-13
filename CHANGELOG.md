@@ -29,6 +29,27 @@
   with the package in its `resolved` tarball is reported as not audited
   instead of being vetted under the wrong name.
 
+- **The hook passes the CA bundle and explains a fail-open.**
+  `DEPVET_CA_BUNDLE` reaches the child audit, and a non-strict allow after
+  exit 3 carries a `systemMessage` saying it could not check.
+- **The MCP scan sees a secret in a command line, a header, or a URL.**
+  `--token` inside a single `command` string, `--header "X-Api-Key: …"`, and
+  credentials in a URL now raise `mcp-plaintext-secret`, with the value
+  redacted.
+- **A project `.depvet.toml` cannot silence, disable, or route.** `[[allow]]`
+  entries must name a finding, and `[inspect] disabled_rules` plus
+  `[[registries]]` are honoured only from `--config` or
+  `~/.config/dep-vet/`. The hook reads user-level config only unless
+  `DEPVET_HOOK_TRUST_PROJECT_CONFIG=1`.
+- **Subshells and path-qualified installs are noted, not passed.** An install
+  inside `$(…)`, backticks, or `( … )`, and a binary invoked as
+  `/usr/bin/npm`, now makes the guard exit 3 with a note instead of reading as
+  "nothing to install".
+- **An oversized hook request is not an allow.** stdin past the 1 MiB cap is
+  treated as could-not-check: denied under `--strict` instead of reading as
+  "nothing to install".
+
+
 - **The README leads with install and a 30-second quickstart** instead of
   burying them under the explanation, exit codes are a top-level section,
   and SECURITY.md's outbound-host list is complete (pub.dev was missing)

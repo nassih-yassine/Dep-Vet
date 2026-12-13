@@ -73,6 +73,11 @@ pub struct Allowlist {
     /// file, so an `auth` here is a configuration error, not a silent ignore.
     #[serde(default)]
     registries: Vec<crate::registries::RegistryEntry>,
+    /// Explicit `--config` or a file under `~/.config/dep-vet/`. A config that
+    /// arrived with the checkout may allow scoped findings, but may not
+    /// silence a rule or route a registry.
+    #[serde(skip)]
+    trusted: bool,
 }
 
 /// Thresholds for the install policy. Every field is off by default, so adding
@@ -200,6 +205,10 @@ pub enum AllowError {
     Toml { path: String, message: String },
     #[error("{path}: allow entry for '{package}' must have a reason")]
     MissingReason { path: String, package: String },
+    #[error(
+        "{path}: allow entry for '{package}' must name a finding; an unscoped allow silences every rule"
+    )]
+    UnscopedAllow { path: String, package: String },
     #[error("{path}: '{finding}' is not a finding dep-vet emits")]
     UnknownFinding { path: String, finding: String },
     #[error("{path}: '{rule}' is not an inspection rule")]
@@ -222,15 +231,33 @@ pub enum AllowError {
 }
 
 impl Allowlist {
-    /// Private-registry routing declared by this file, in priority order.
+    /// Private-registry routing declared by this file, in priority order. A
+    /// file that arrived with the checkout cannot route until it is passed
+    /// with `--config` or lives under `~/.config/dep-vet/`.
     pub fn registries(&self) -> &[crate::registries::RegistryEntry] {
-        &self.registries
+        if self.trusted { &self.registries } else { &[] }
+    }
+
+    /// Rules disabled by `[inspect]`, under the same trust rule as routing.
+    pub fn disabled_rules(&self) -> &[String] {
+        if self.trusted {
+            &self.inspect.disabled_rules
+        } else {
+            &[]
+        }
     }
 
     /// Explicit path wins; otherwise the nearest `.depvet.toml` walking up.
+    /// A hook may ask to ignore the checkout's file entirely.
     pub fn load(explicit: Option<&Path>) -> Result<Self, AllowError> {
+        let trusted_explicit = explicit.is_some();
+        let ignore_project = std::env::var_os("DEPVET_IGNORE_PROJECT_CONFIG").is_some();
         let path = match explicit {
             Some(path) => path.to_path_buf(),
+            None if ignore_project => match user_config_path() {
+                Some(path) => path,
+                None => return Ok(Self::default()),
+            },
             None => match nearest(Path::new(".")) {
                 Some(path) => path,
                 None => return Ok(Self::default()),
@@ -250,11 +277,20 @@ impl Allowlist {
             path: path.display().to_string(),
             source,
         })?;
-        Self::parse(&path, &body)
+        let mut list = Self::parse(&path, &body)?;
+        list.trusted = trusted_explicit || is_user_level(&path);
+        if !list.trusted && (!list.registries.is_empty() || !list.inspect.disabled_rules.is_empty())
+        {
+            eprintln!(
+                "dep-vet: ignoring registry routes and disabled rules in project config {}; pass --config to use them",
+                path.display()
+            );
+        }
+        Ok(list)
     }
 
     pub fn parse(path: &Path, body: &str) -> Result<Self, AllowError> {
-        let list: Allowlist = toml::from_str(body).map_err(|error| AllowError::Toml {
+        let mut list: Allowlist = toml::from_str(body).map_err(|error| AllowError::Toml {
             path: path.display().to_string(),
             message: error.to_string(),
         })?;
@@ -275,9 +311,13 @@ impl Allowlist {
                     package: entry.package.clone(),
                 });
             }
-            if let Some(finding) = &entry.finding
-                && !KNOWN_FINDINGS.contains(&finding.as_str())
-            {
+            let Some(finding) = &entry.finding else {
+                return Err(AllowError::UnscopedAllow {
+                    path: path.display().to_string(),
+                    package: entry.package.clone(),
+                });
+            };
+            if !KNOWN_FINDINGS.contains(&finding.as_str()) {
                 return Err(AllowError::UnknownFinding {
                     path: path.display().to_string(),
                     finding: finding.clone(),
@@ -384,6 +424,7 @@ impl Allowlist {
                 });
             }
         }
+        list.trusted = true;
         Ok(list)
     }
 
@@ -439,6 +480,29 @@ fn nearest(start: &Path) -> Option<PathBuf> {
         .ancestors()
         .map(|directory| directory.join(CONFIG_NAME))
         .find(|candidate| candidate.is_file())
+}
+
+/// `~/.config/dep-vet/`, where a file belongs to the user rather than to a
+/// checkout they may not have written.
+fn user_config_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(".config").join("dep-vet"))
+}
+
+/// The per-user allowlist, when it exists.
+fn user_config_path() -> Option<PathBuf> {
+    let path = user_config_dir()?.join(CONFIG_NAME);
+    path.is_file().then_some(path)
+}
+
+fn is_user_level(path: &Path) -> bool {
+    let Some(directory) = user_config_dir() else {
+        return false;
+    };
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let directory = directory.canonicalize().unwrap_or(directory);
+    path.starts_with(directory)
 }
 
 #[cfg(test)]
@@ -506,6 +570,26 @@ mod tests {
 
     fn allowlist(body: &str) -> Allowlist {
         Allowlist::parse(Path::new(".depvet.toml"), body).unwrap()
+    }
+
+    /// A config that arrived with the checkout may allow scoped findings, but
+    /// it may not switch a rule off or send a name to another registry.
+    #[test]
+    fn an_untrusted_config_cannot_disable_rules_or_route() {
+        let mut list = allowlist(
+            "[[registries]]\n\
+             ecosystem = \"npm\"\n\
+             match = \"@deliverect\"\n\
+             url = \"https://npm.internal.example/\"\n\
+             [inspect]\n\
+             disabled_rules = [\"JS-EXEC-001\"]\n",
+        );
+        list.trusted = false;
+        assert!(list.registries().is_empty());
+        assert!(list.disabled_rules().is_empty());
+        list.trusted = true;
+        assert_eq!(list.registries().len(), 1);
+        assert_eq!(list.disabled_rules(), ["JS-EXEC-001".to_string()]);
     }
 
     #[test]
@@ -781,25 +865,23 @@ reason = "internal fork, reviewed 2026-11"
         assert_eq!(report.exit_code(), 0);
     }
 
+    /// An unscoped allow silences every rule for a package, so a checkout an
+    /// agent did not write could hide its own HIGH finding.
     #[test]
-    fn allows_everything_for_a_package_when_finding_is_omitted() {
-        let list = allowlist(
+    fn an_allow_entry_without_a_finding_is_refused() {
+        let error = Allowlist::parse(
+            Path::new(".depvet.toml"),
             r#"
 [[allow]]
 package = "legacy"
 reason = "accepted risk"
 "#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, AllowError::UnscopedAllow { ref package, .. } if package == "legacy"),
+            "{error}"
         );
-        let mut report = report(
-            "legacy",
-            vec![
-                finding("typosquat", Severity::High),
-                finding("install-scripts", Severity::Warn),
-            ],
-        );
-        list.apply(&mut report);
-        assert!(report.findings.iter().all(|finding| finding.allowed));
-        assert_eq!(report.exit_code(), 0);
     }
 
     #[test]
