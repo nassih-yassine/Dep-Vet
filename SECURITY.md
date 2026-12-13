@@ -201,11 +201,12 @@ can run yourself, and each proves something narrower than "this is safe".
 
 | Channel | Integrity | Authenticity |
 |---|---|---|
-| GitHub release archives | `.sha256` sidecar | SLSA provenance attestation from `release.yml` |
+| GitHub release archives | `.sha256` sidecar and aggregate `sha256.sum` | SLSA provenance attestation from `release.yml` |
 | npm | registry tarball digest | SLSA provenance from `npm-publish.yml` (npm trusted publishing) for 1.0.1 and later; 1.0.0 predates it |
 | Docker | image digest | cosign keyless signature, plus SBOM and provenance attestations |
 | crates.io | `.crate` checksum from the registry index | none: crates.io does not sign artifacts |
 | `.deb`, `.rpm`, `.apk`, pacman | package contents, built in CI from the attested musl archives | SLSA attestation from `packaging.yml` (no GPG signature) |
+| SBOM (`dep-vet.cdx.json`) | generated from the tagged tree | attestation from `sbom.yml` |
 
 GitHub release archives:
 
@@ -258,6 +259,15 @@ gh attestation verify dep-vet_1.5.0-1_amd64.deb \
 They carry no GPG signature; if you need a signed channel, use the release
 archives with the tag-pinned command above, or AUR, which checks the published
 checksums.
+
+SBOM (built by `sbom.yml` from the default branch checkout of the tag, so its
+attested source ref is `refs/heads/main`):
+
+```sh
+gh attestation verify dep-vet.cdx.json \
+  --repo nassih-yassine/Dep-Vet \
+  --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/sbom.yml
+```
 
 An attestation says which workflow and commit produced the artifact. It does not
 say the code is free of bugs, and a valid signature is never described as trust.

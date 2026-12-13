@@ -824,6 +824,9 @@ metadata TTL, and `DEPVET_NO_CACHE=1` is the same as `--no-cache`. The cache is
 never required: a missing or corrupt database only means every request goes to
 the network, so `cache clear` is always safe.
 
+<details>
+<summary>Benchmarks and jobs</summary>
+
 What that buys, measured on a 1,090-package lockfile (OWASP NodeGoat pinned at
 `c5cb68a`, release build, i7-11800H, 16 threads): 47.21 s cold at `--jobs 8` (the default
 when measured) and 0.74 s warm, with 1,864 cache entries and 115 MiB after the cold
@@ -837,6 +840,8 @@ default is the machine's cores capped at 16; the cap is 32, and `0` or a larger
 value is exit `3`. Sixteen is the chosen default. Maven trees
 stay one coordinate at a time because Central answers a burst with `403`. The
 bench script times `--jobs 4` against `--jobs 8` as well.
+
+</details>
 
 Network errors, `429`, and `5xx` get two retries (three attempts) with
 exponential backoff; `Retry-After` is honoured up to five seconds. The passive update hint is
@@ -867,43 +872,22 @@ No channel asks for blind trust. Each proves something narrower than "safe":
 
 | Channel | Integrity | Authenticity |
 |---|---|---|
-| GitHub release archives | `.sha256` sidecar and aggregate `sha256.sum` | SLSA provenance attestation from `release.yml` |
-| npm | registry tarball digest | SLSA provenance from `npm-publish.yml` (trusted publishing) for 1.0.1+; 1.0.0 was a manual publish with none |
+| GitHub release archives | `.sha256` sidecar and aggregate `sha256.sum` | SLSA provenance from `release.yml` |
+| npm | registry tarball digest | SLSA provenance from `npm-publish.yml` for 1.0.1+ |
 | Docker | image digest | cosign keyless signature, SBOM, and provenance |
 | crates.io | `.crate` checksum from the index | none: crates.io does not sign artifacts |
-| Linux packages | built in CI from the attested musl archives | SLSA attestation from `packaging.yml` |
-| SBOM (`dep-vet.cdx.json`) | generated from the tagged tree | attestation from `sbom.yml`: `gh attestation verify dep-vet.cdx.json --repo nassih-yassine/Dep-Vet --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/sbom.yml` |
 
-```sh
-sha256sum -c dep-vet-x86_64-unknown-linux-musl.tar.xz.sha256
-gh attestation verify dep-vet-x86_64-unknown-linux-musl.tar.xz \
-  --repo nassih-yassine/Dep-Vet \
-  --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.5.0
-
-# The SBOM is built by sbom.yml, which runs from the default branch and checks
-# out the tag. Its attested source ref is therefore refs/heads/main.
-gh attestation verify dep-vet.cdx.json \
-  --repo nassih-yassine/Dep-Vet \
-  --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/sbom.yml
-```
-
-`inspect npm` verifies Sigstore bundles offline against the embedded PublicGood
-root; audits never claim cryptographic verification.
-
+Full commands: [Verify what you downloaded](SECURITY.md#verifying-what-you-download).
 ## Scope and limits
 
 - **Not a replacement for `npm audit`, Dependabot, or a hosted service.** It
   adds the pre-install question those tools skip.
 - **Not a risk score.** A number hides the evidence; findings name the rule,
   the value, and a link.
-- **Never executes package code** during `audit`, `lock`, `guard`, `inspect`, or
-  `diff`, and never extracts archives to disk.
 - **Advisories describe the named version**, not the transitive install scripts
   it would run.
 - **Transitive coverage depends on input**: lockfiles give the installed tree,
   `plan` resolves npm/Maven, single-package commands are direct only.
-- **Missing signals are labelled** under `not checked`, never treated as a pass.
 - **Typosquatting is a seed list**, not a download ranking; names under four
   characters are skipped, and an established package is never flagged for
   resembling a nearby one.
@@ -954,6 +938,9 @@ workflow, and scans the MCP configs on every push. The generated
 
 ### Layout
 
+<details>
+<summary>File layout</summary>
+
 | File | Owns |
 |---|---|
 | `src/cli.rs` | clap surface |
@@ -971,6 +958,8 @@ workflow, and scans the MCP configs on every push. The generated
 | `src/sbom.rs`, `src/sarif.rs` | inventory and code-scanning output |
 | `src/http.rs`, `src/cache.rs`, `src/netpolicy.rs` | HTTP policy, cache, outbound URL checks |
 | `src/report.rs`, `src/progress.rs` | rendering and the stderr progress bar |
+
+</details>
 
 ## Roadmap
 
