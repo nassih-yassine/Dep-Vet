@@ -3159,7 +3159,9 @@ fn a_routed_pypi_name_is_read_from_the_simple_index_and_probed() {
 
     let output = private
         .command_with(&[
-            ("DEPVET_PYPI_BASE", public.base.as_str()),
+            // A mirror is the default lookup, but the confusion probe must
+            // ask public PyPI, not this mirror.
+            ("DEPVET_PYPI_BASE", private.base.as_str()),
             ("DEPVET_PUBLIC_PYPI_BASE", public.base.as_str()),
             ("DEPVET_OSV_BASE", public.base.as_str()),
             // The simple index needs no insecure gate beyond the test's own.
