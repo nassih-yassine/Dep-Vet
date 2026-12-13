@@ -806,7 +806,7 @@ workflow, and scans the MCP configs on every push. The generated
 |---|---|
 | `src/cli.rs` | clap surface |
 | `src/model.rs` | specs, severity, findings, reports |
-| `src/signals.rs` | the pure rule set: metadata in, findings out |
+| `src/signals/` | the pure rule set: metadata in, findings out |
 | `src/lockfile.rs` | lockfile parsing, git-ref diff, Maven tree text |
 | `src/plan.rs`, `src/maven_plan.rs` | npm and Maven tree resolution |
 | `src/registry.rs`, `src/pypi.rs`, `src/crates.rs` | npm, PyPI, crates.io clients |

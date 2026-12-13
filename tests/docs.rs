@@ -225,3 +225,58 @@ fn ci_dogfood_uses_the_base_revision_policy_on_pull_requests() {
         "removing the path first stops a committed symlink from redirecting the write"
     );
 }
+
+/// Paths in a layout table are instructions: a reader who follows `src/x.rs`
+/// to a file that is not there has been told something false. `docs/` is
+/// local-only and never scanned.
+/// Paths a fresh clone does not have: gitignored, or installed by another tool.
+const LOCAL_ONLY_PREFIXES: &[&str] = &[".agents/", "docs/", "dist-npm/", "test-projects/"];
+
+#[test]
+fn path_tokens_in_layout_tables_exist() {
+    for document in ["README.md", "AGENTS.md"] {
+        let body = read(document);
+        let mut checked = 0;
+        for line in body.lines() {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with('|') {
+                continue;
+            }
+            for token in backticked_tokens(trimmed) {
+                let path = token.trim_end_matches('/');
+                let looks_like_path = path.contains('/')
+                    && !path.starts_with("http")
+                    && !path.starts_with('~')
+                    && !path.contains(" *")
+                    && !path.chars().any(char::is_whitespace);
+                if !looks_like_path
+                    || LOCAL_ONLY_PREFIXES
+                        .iter()
+                        .any(|prefix| path.starts_with(prefix))
+                {
+                    continue;
+                }
+                let relative = path.trim_start_matches("./");
+                assert!(
+                    repo_root().join(relative).exists(),
+                    "{document} layout table names {relative}, which does not exist"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "{document} has no layout table to check");
+    }
+}
+
+/// Every `` `...` `` span in one line of markdown.
+fn backticked_tokens(line: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut rest = line;
+    while let Some(start) = rest.find('`') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('`') else { break };
+        tokens.push(&after[..end]);
+        rest = &after[end + 1..];
+    }
+    tokens
+}

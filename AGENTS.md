@@ -24,7 +24,7 @@ These override convenience. Do not shortcut them.
    change is not done until the docs no longer state an old limit. Update the
    About with `gh repo edit ... --description` in the same pass as the README.
 4. Bug found → write the failing test first, watch it fail, then fix. See
-   `ci_publishers_are_not_maintainer_mismatches` in `src/signals.rs` for the
+   `ci_publishers_are_not_maintainer_mismatches` in `src/signals/tests.rs` for the
    shape of a regression test.
 5. Before writing code against a crate, fetch its docs with Context7. The ureq
    3 API and the 10 MB default body limit both came from docs, not memory.
@@ -54,7 +54,7 @@ Never make the job non-blocking to get a merge through.
 ## Commands
 
 ```sh
-cargo test --locked                      # 590 unit + 200 end-to-end tests
+cargo test --locked                      # the whole unit and end-to-end suite
 cargo test signals::                    # one module
 cargo test --test cli fresh_package     # one end-to-end case
 cargo clippy --locked --all-targets -- -D warnings
@@ -108,7 +108,7 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 | `src/rules.rs` | static rules over extracted source, comment stripping, partial-scan disclosure |
 | `src/inspect.rs` | archive URL resolution, checksum verification, inspection and release diff |
 | `src/provenance.rs` | offline Sigstore verification of npm attestations |
-| `src/signals.rs` | the rules: `PackageMeta` + `now` in, `Vec<Finding>` out (no I/O) |
+| `src/signals/` | the rules: `PackageMeta` + `now` in, `Vec<Finding>` out (no I/O) |
 | `src/typosquat.rs` | Levenshtein, homoglyph folding, per-ecosystem candidate lists |
 | `src/watch.rs` | `watch` command: notify watcher, target filtering, debounce |
 | `src/workflows.rs` | line-wise GitHub Actions scan: triggers, `uses`, `run`, permissions |
@@ -171,7 +171,7 @@ These ten break the product rather than a test:
 5. **Tests never touch the network or `~/.cache/dep-vet`.** A test that reaches
    npmjs.org, osv.dev, or the real cache is a bug.
 6. **Allowlists downgrade, never delete.** Missing reasons and unknown finding
-   ids are exit 3, and `KNOWN_FINDINGS` stays in step with `signals.rs`.
+   ids are exit 3, and `KNOWN_FINDINGS` stays in step with `src/signals/`.
 7. **A missing signal is `not checked`, never clean.** `Profile` drives honesty;
    disabled signals appear in `not_checked`.
 8. **Outbound URLs are policy-checked** (`src/netpolicy.rs`). Private addresses
