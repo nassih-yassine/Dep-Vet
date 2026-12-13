@@ -230,10 +230,24 @@ fn choose_version<'a>(packument: &'a PlanPackument, requested: &str) -> Option<&
         .map(|(_, key)| key)
 }
 
+/// Fetch one BFS frontier with the worker pool. Results keep the queue's
+/// order, so conflict resolution stays deterministic.
+fn fetch_frontier<F>(fetch: &F, names: &[String], jobs: usize) -> Vec<Result<PlanPackument, String>>
+where
+    F: Fn(&str) -> Result<PlanPackument, String> + Sync,
+{
+    let slots = crate::pool::run(names.len(), jobs, |index| fetch(&names[index]), || {});
+    slots
+        .into_iter()
+        .map(|slot| slot.unwrap_or_else(|| Err("packument fetch panicked".to_string())))
+        .collect()
+}
+
 fn resolve(
     client: &RegistryClient,
     spec: &PackageSpec,
     requested: &str,
+    jobs: usize,
 ) -> Result<PlanReport, String> {
     let raw_name = spec.name.clone();
     // Packuments can be tens of megabytes; keeping every one would defeat the
@@ -293,73 +307,79 @@ fn resolve(
     };
     enqueue(&mut queue, 0, &root_document.versions[root_version], 1);
 
-    while let Some((from, name, range, kind, depth)) = queue.pop_front() {
-        let required = kind == PlanEdgeKind::Normal;
-        if nodes.len() >= MAX_NODES {
-            truncated = true;
-            break;
-        }
-        if depth > MAX_DEPTH {
-            truncated = true;
-            unresolved.push(Unresolved {
-                from: nodes[from].id.clone(),
-                name,
-                range,
-                required,
-                reason: format!("depth limit ({MAX_DEPTH}) reached"),
-            });
-            continue;
-        }
-        let document = match fetch(&name) {
-            Ok(document) => document,
-            Err(error) => {
+    'frontier: while !queue.is_empty() {
+        let frontier: Vec<_> = queue.drain(..).collect();
+        let names: Vec<String> = frontier.iter().map(|entry| entry.1.clone()).collect();
+        let fetched = fetch_frontier(&fetch, &names, jobs);
+        for (entry, document) in frontier.into_iter().zip(fetched) {
+            let (from, name, range, kind, depth) = entry;
+            let required = kind == PlanEdgeKind::Normal;
+            if nodes.len() >= MAX_NODES {
+                truncated = true;
+                break 'frontier;
+            }
+            if depth > MAX_DEPTH {
+                truncated = true;
                 unresolved.push(Unresolved {
                     from: nodes[from].id.clone(),
                     name,
                     range,
                     required,
-                    reason: error,
+                    reason: format!("depth limit ({MAX_DEPTH}) reached"),
                 });
                 continue;
             }
-        };
-        let Some(version) = choose_version(&document, &range) else {
-            unresolved.push(Unresolved {
+            let document = match document {
+                Ok(document) => document,
+                Err(error) => {
+                    unresolved.push(Unresolved {
+                        from: nodes[from].id.clone(),
+                        name,
+                        range,
+                        required,
+                        reason: error,
+                    });
+                    continue;
+                }
+            };
+            let Some(version) = choose_version(&document, &range) else {
+                unresolved.push(Unresolved {
+                    from: nodes[from].id.clone(),
+                    name,
+                    range,
+                    required,
+                    reason: "no published version matches this range".to_string(),
+                });
+                continue;
+            };
+            let id = format!("{name}@{version}");
+            let to = if let Some(position) = seen.get(&id) {
+                *position
+            } else {
+                let position = nodes.len();
+                nodes.push(PlannedNode {
+                    id: id.clone(),
+                    name: name.clone(),
+                    version: version.clone(),
+                    direct: from == 0,
+                    optional: kind == PlanEdgeKind::Optional,
+                    peer: kind == PlanEdgeKind::Peer,
+                });
+                seen.insert(id.clone(), position);
+                enqueue(&mut queue, position, &document.versions[version], depth + 1);
+                position
+            };
+            if from == 0 {
+                // A direct dependency can already exist as a transitive node.
+                nodes[to].direct = true;
+            }
+            edges.push(PlannedEdge {
                 from: nodes[from].id.clone(),
-                name,
+                to: id,
                 range,
-                required,
-                reason: "no published version matches this range".to_string(),
+                kind,
             });
-            continue;
-        };
-        let id = format!("{name}@{version}");
-        let to = if let Some(position) = seen.get(&id) {
-            *position
-        } else {
-            let position = nodes.len();
-            nodes.push(PlannedNode {
-                id: id.clone(),
-                name: name.clone(),
-                version: version.clone(),
-                direct: from == 0,
-                optional: kind == PlanEdgeKind::Optional,
-                peer: kind == PlanEdgeKind::Peer,
-            });
-            seen.insert(id.clone(), position);
-            enqueue(&mut queue, position, &document.versions[version], depth + 1);
-            position
-        };
-        if from == 0 {
-            // A direct dependency can already exist as a transitive node.
-            nodes[to].direct = true;
         }
-        edges.push(PlannedEdge {
-            from: nodes[from].id.clone(),
-            to: id,
-            range,
-            kind,
-        });
     }
 
     let mut by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -404,9 +424,17 @@ fn resolve(
 }
 
 pub fn plan(client: &RegistryClient, input: &str) -> Result<PlanReport, String> {
+    plan_with_jobs(client, input, crate::jobs::DEFAULT_JOBS)
+}
+
+pub fn plan_with_jobs(
+    client: &RegistryClient,
+    input: &str,
+    jobs: usize,
+) -> Result<PlanReport, String> {
     let (name, range) = split_spec(input)?;
     let spec = PackageSpec::new(name, None).map_err(|error| error.to_string())?;
-    resolve(client, &spec, &range)
+    resolve(client, &spec, &range, jobs)
 }
 
 pub fn render_json(report: &PlanReport) -> Result<String, serde_json::Error> {
@@ -698,5 +726,50 @@ mod tests {
                 "{id} must be rendered once:\n{out}"
             );
         }
+    }
+
+    /// Two fetches must overlap, and the results must stay in queue order.
+    #[test]
+    fn the_frontier_is_fetched_concurrently_and_keeps_queue_order() {
+        use std::sync::{Arc, Mutex};
+        let names: Vec<String> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let state = Arc::new(Mutex::new((0usize, 0usize)));
+        let fetch = {
+            let state = Arc::clone(&state);
+            move |name: &str| {
+                {
+                    let mut guard = state.lock().unwrap();
+                    guard.0 += 1;
+                    guard.1 = guard.1.max(guard.0);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                {
+                    let mut guard = state.lock().unwrap();
+                    guard.0 -= 1;
+                }
+                Ok(PlanPackument {
+                    dist_tags: BTreeMap::from([("latest".to_string(), name.to_string())]),
+                    versions: BTreeMap::new(),
+                })
+            }
+        };
+        let fetched = fetch_frontier(&fetch, &names, 2);
+        assert_eq!(fetched.len(), names.len());
+        for (index, result) in fetched.iter().enumerate() {
+            let document = result.as_ref().unwrap();
+            assert_eq!(
+                document.dist_tags.get("latest").map(String::as_str),
+                Some(names[index].as_str()),
+                "result {index} must belong to {}",
+                names[index]
+            );
+        }
+        assert!(
+            state.lock().unwrap().1 >= 2,
+            "two fetches must be in flight at once"
+        );
     }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`plan` fetches each frontier in parallel** through the worker pool;
+  conflicts still resolve in queue order, so the tree is deterministic.
 - **`audit` reads the lockfile once.** The dependency graph reuses the body
   already parsed instead of reading and parsing the file again.
 - **Workspace links resolve to the package they point at.** `tree` no longer
