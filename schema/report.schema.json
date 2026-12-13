@@ -39,11 +39,11 @@
     "verdict": {
       "type": "string",
       "enum": [
-        "ok",
         "info",
         "warn",
-        "critical"
-      ]
+        "high"
+      ],
+      "description": "Worst severity found. `high` is the top level; there is no separate critical."
     },
     "exit_code": {
       "type": "integer",
