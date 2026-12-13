@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`vet_fix` answers an agent's next question.** The MCP server had a verdict
+  and no remediation: an agent that honoured a HIGH finding had to guess the
+  command. `vet_fix` takes the same package arguments as `vet_package` and
+  returns the target version plus the exact-pin update command, or says plainly
+  that no lockfile-only command exists for that ecosystem.
+
 - **A finding is baselined only when the baseline accepted it.** The verdict used
   to trust a detail string, so an advisory summary beginning "known from
   baseline" silenced its own HIGH finding and exited `0`.

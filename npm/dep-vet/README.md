@@ -52,8 +52,8 @@ Exit codes: `0` clean, `1` warnings, `2` high risk, `3` the check could not run.
 
 ## MCP server
 
-`dep-vet mcp` speaks stdio JSON-RPC with three tools: `vet_package`,
-`vet_command`, and `vet_lockfile_change`. Listed in the official MCP Registry as
+`dep-vet mcp` speaks stdio JSON-RPC with four tools: `vet_package`,
+`vet_command`, `vet_fix`, and `vet_lockfile_change`. Listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`.
 
 ```sh

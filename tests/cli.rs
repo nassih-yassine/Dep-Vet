@@ -1285,7 +1285,7 @@ fn mcp_sends_no_response_for_notifications_and_rejects_bad_lines() {
 }
 
 #[test]
-fn mcp_lists_three_strict_tools() {
+fn mcp_lists_four_strict_tools() {
     let registry = registry_with(&[], None);
     let (mut child, mut stdin, mut reader) = mcp_session(&registry);
     mcp_initialize(&mut stdin, &mut reader);
@@ -1296,7 +1296,7 @@ fn mcp_lists_three_strict_tools() {
     );
     let response = mcp_read(&mut reader);
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3);
+    assert_eq!(tools.len(), 4);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -9503,4 +9503,38 @@ fn unreadable_ca_bundle_is_a_tool_error_not_a_verdict() {
         .assert()
         .code(3)
         .stderr(predicate::str::contains("DEPVET_CA_BUNDLE"));
+}
+
+/// An agent that gets a HIGH verdict needs the next step, not just the verdict.
+#[test]
+fn mcp_vet_fix_returns_the_exact_pin_command() {
+    let package = PackageFixture::clean("advised-pkg");
+    let registry = registry_and_osv(
+        &[package],
+        None,
+        200,
+        HIGH_ADVISORY,
+        Some(("GHSA-test-0001", HIGH_ADVISORY_DETAIL)),
+    );
+    let (mut child, mut stdin, mut reader) = mcp_session(&registry);
+    mcp_initialize(&mut stdin, &mut reader);
+    let response = mcp_call(
+        &mut stdin,
+        &mut reader,
+        2,
+        "vet_fix",
+        serde_json::json!({"ecosystem": "npm", "name": "advised-pkg"}),
+    );
+    let fix = &response["result"]["structuredContent"]["fix"];
+    assert_eq!(fix["target_version"], "2.0.0", "{response}");
+    let command = fix["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{response}"));
+    assert!(
+        command.starts_with("npm install advised-pkg@2.0.0"),
+        "{command}"
+    );
+    assert!(command.contains("--ignore-scripts"), "{command}");
+    drop(stdin);
+    let _ = child.wait();
 }

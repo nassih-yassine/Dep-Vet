@@ -554,7 +554,9 @@ because Claude treats exit `2` as BLOCK while dep-vet uses it for HIGH. HIGH
 denies, WARN asks (deny with `--strict`), clean allows, and an audit that cannot
 run is allowed unless `--strict`.
 
-The MCP server exposes `vet_package`, `vet_command`, and `vet_lockfile_change`.
+The MCP server exposes `vet_package`, `vet_command`, `vet_fix`, and
+`vet_lockfile_change`. `vet_fix` turns a verdict into the exact-pin command that
+closes it (build scripts off), so an agent that gets blocked also gets the fix.
 It is listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`, and in the
 [Glama MCP directory](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet).

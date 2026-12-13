@@ -96,6 +96,43 @@ pub fn package_summary(report: &PackageReport) -> String {
     text
 }
 
+/// Parses the ecosystem/name/version arguments shared by `vet_package` and
+/// `vet_fix`, audits the package, and applies the allowlist.
+fn audit_one_argument(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    arguments: &serde_json::Value,
+) -> Result<(dep_vet::model::Ecosystem, dep_vet::model::PackageReport), (i64, String)> {
+    let ecosystem = arguments["ecosystem"]
+        .as_str()
+        .ok_or((-32602, "ecosystem is required".to_string()))
+        .and_then(|value| {
+            crate::commands::audit::inspect_ecosystem(value)
+                .map_err(|error| (-32602, error.to_string()))
+        })?;
+    let package = arguments["name"]
+        .as_str()
+        .ok_or((-32602, "name is required".to_string()))?;
+    let version = arguments["version"].as_str();
+    let raw = match version {
+        Some(version) => {
+            let separator = if ecosystem == dep_vet::model::Ecosystem::Pypi {
+                "=="
+            } else {
+                "@"
+            };
+            format!("{package}{separator}{version}")
+        }
+        None => package.to_string(),
+    };
+    let spec = crate::commands::audit::inspect_spec(ecosystem, &raw)
+        .map_err(|error| (-32602, error.to_string()))?;
+    let mut report = crate::commands::audit::audit_intent(auditor, ecosystem, &spec, now_seconds())
+        .map_err(|error| (-32603, error))?;
+    allowlist.apply(&mut report);
+    Ok((ecosystem, report))
+}
+
 pub fn mcp_call(
     auditor: &Auditor,
     allowlist: &dep_vet::allowlist::Allowlist,
@@ -105,34 +142,7 @@ pub fn mcp_call(
 ) -> dep_vet::mcp::ToolResult {
     match name {
         "vet_package" => {
-            let ecosystem = arguments["ecosystem"]
-                .as_str()
-                .ok_or((-32602, "ecosystem is required".to_string()))
-                .and_then(|value| {
-                    crate::commands::audit::inspect_ecosystem(value)
-                        .map_err(|error| (-32602, error.to_string()))
-                })?;
-            let package = arguments["name"]
-                .as_str()
-                .ok_or((-32602, "name is required".to_string()))?;
-            let version = arguments["version"].as_str();
-            let raw = match version {
-                Some(version) => {
-                    let separator = if ecosystem == dep_vet::model::Ecosystem::Pypi {
-                        "=="
-                    } else {
-                        "@"
-                    };
-                    format!("{package}{separator}{version}")
-                }
-                None => package.to_string(),
-            };
-            let spec = crate::commands::audit::inspect_spec(ecosystem, &raw)
-                .map_err(|error| (-32602, error.to_string()))?;
-            let mut report =
-                crate::commands::audit::audit_intent(auditor, ecosystem, &spec, now_seconds())
-                    .map_err(|error| (-32603, error))?;
-            allowlist.apply(&mut report);
+            let (_, report) = audit_one_argument(auditor, allowlist, arguments)?;
             let text = package_summary(&report);
             let guard = dep_vet::guard::GuardReport {
                 command: String::new(),
@@ -142,6 +152,57 @@ pub fn mcp_call(
             };
             let structured: serde_json::Value =
                 serde_json::from_str(&guard.to_json()).unwrap_or_else(|_| serde_json::json!({}));
+            Ok(tool_result(structured, text))
+        }
+        "vet_fix" => {
+            let (ecosystem, report) = audit_one_argument(auditor, allowlist, arguments)?;
+            let target = report
+                .upgrades
+                .iter()
+                .find_map(|upgrade| upgrade.target().map(str::to_string));
+            let format = dep_vet::fix::format_for(ecosystem);
+            let command = match (target.as_deref(), format) {
+                (Some(version), Some(format)) => dep_vet::fix::command_for(
+                    format,
+                    &report.name,
+                    version,
+                    false,
+                    dep_vet::fix::YarnFlavor::Classic,
+                )
+                .map(|argv| argv.join(" ")),
+                _ => None,
+            };
+            let advice = match (&target, &command) {
+                (None, _) => "no published upgrade closes these findings".to_string(),
+                (Some(_), None) => format!(
+                    "no lockfile-only command honours an exact pin on {ecosystem}; upgrade with your package manager"
+                ),
+                (Some(_), Some(_)) => String::new(),
+            };
+            let replace_with = report
+                .upgrades
+                .iter()
+                .find_map(|upgrade| upgrade.replace_with.clone());
+            let fixed_advisories: Vec<String> = report
+                .upgrades
+                .iter()
+                .flat_map(|upgrade| upgrade.fixes.clone())
+                .collect();
+            let structured = serde_json::json!({
+                "package": report.name,
+                "version": report.version,
+                "ecosystem": serde_json::to_value(report.ecosystem).unwrap_or_default(),
+                "verdict": report.verdict().label().to_ascii_lowercase(),
+                "exit_code": report.exit_code(),
+                "fix": {
+                    "target_version": target,
+                    "command": command,
+                    "replace_with": replace_with,
+                    "fixed_advisories": fixed_advisories,
+                    "advice": advice,
+                },
+            });
+            let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
             Ok(tool_result(structured, text))
         }
         "vet_command" => {
