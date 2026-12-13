@@ -99,10 +99,16 @@ picked in this order:
 3. The OS trust store, via `rustls-platform-verifier`, which is where a
    corporate TLS-inspecting proxy installs its CA.
 
+A specific bundle replaces the store rather than adding to it: the bundle must
+also carry the public roots the machine needs, or public registry handshakes
+fail.
+
 Verification is never disabled: there is no flag, variable, or build feature
 that accepts an invalid certificate. A bundle that cannot be read, or that
-holds no `CERTIFICATE` section, is exit `3` rather than a quiet fallback to the
-bundled roots.
+holds no `CERTIFICATE` section, fails the check and leaves the client trusting
+nothing; it never falls back to the bundled roots. `audit`, `lock`, and the
+single-package commands exit `3`, `mcp` returns a tool error, `watch` keeps
+running, and the agent hook fails open unless `--strict` is set.
 
 ## Outbound URL policy
 

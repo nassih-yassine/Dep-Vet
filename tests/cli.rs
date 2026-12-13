@@ -288,8 +288,12 @@ impl MockRegistry {
     fn apply_env(base: &str, mut set: impl FnMut(&str, Option<String>)) {
         set("DEPVET_ALLOW_INSECURE_BASES", Some("1".to_string()));
         set("DEPVET_NO_CACHE", Some("1".to_string()));
-        // A developer's own DEPVET_JOBS or npmrc must not change the suite.
+        // A developer's own DEPVET_JOBS, npmrc, or CA bundle must not change
+        // the suite: a bad bundle on the box would make every test exit 3.
         set("DEPVET_JOBS", None);
+        set("DEPVET_CA_BUNDLE", None);
+        set("SSL_CERT_FILE", None);
+        set("SSL_CERT_DIR", None);
         set("DEPVET_NO_NPMRC", Some("1".to_string()));
         set("DEPVET_NO_PIP_CONFIG", Some("1".to_string()));
         set("NO_COLOR", Some("1".to_string()));
@@ -1085,14 +1089,15 @@ fn hook_times_out_and_allows() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut command = dep_vet();
+    MockRegistry::apply_env(&base, |key, value| match value {
+        Some(value) => {
+            command.env(key, value);
+        }
+        None => {
+            command.env_remove(key);
+        }
+    });
     command
-        .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-        .env("DEPVET_REGISTRY_BASE", &base)
-        .env("DEPVET_DOWNLOADS_BASE", format!("{base}/downloads"))
-        .env("DEPVET_OSV_BASE", &base)
-        .env("DEPVET_NO_CACHE", "1")
-        .env("DEPVET_HOOK_TEST_BASE", &base)
-        .env("NO_COLOR", "1")
         .args(["hook", "claude"])
         .write_stdin(hook_input("npm i stalled-package"));
     let started = std::time::Instant::now();
@@ -1106,14 +1111,15 @@ fn hook_times_out_and_allows() {
     drop(listener);
 
     let mut strict = dep_vet();
+    MockRegistry::apply_env(&base, |key, value| match value {
+        Some(value) => {
+            strict.env(key, value);
+        }
+        None => {
+            strict.env_remove(key);
+        }
+    });
     strict
-        .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-        .env("DEPVET_REGISTRY_BASE", &base)
-        .env("DEPVET_DOWNLOADS_BASE", format!("{base}/downloads"))
-        .env("DEPVET_OSV_BASE", &base)
-        .env("DEPVET_NO_CACHE", "1")
-        .env("DEPVET_HOOK_TEST_BASE", &base)
-        .env("NO_COLOR", "1")
         .args(["hook", "claude", "--strict"])
         .write_stdin(hook_input("npm i stalled-package"));
     let output = strict.assert().code(0).get_output().stdout.clone();
@@ -7839,19 +7845,20 @@ fn watch_reruns_after_the_lockfile_changes() {
     std::fs::write(&lockfile, lockfile_json(&[("clean-pkg", "1.0.0")])).unwrap();
 
     let registry = registry_with(&[PackageFixture::clean("clean-pkg")], None);
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"))
+    let mut watcher = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"));
+    watcher
         .current_dir(directory.path())
-        .args(["watch", "package-lock.json"])
-        .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-        .env("DEPVET_REGISTRY_BASE", &registry.base)
-        .env(
-            "DEPVET_DOWNLOADS_BASE",
-            format!("{}/downloads", registry.base),
-        )
-        .env("DEPVET_OSV_BASE", &registry.base)
-        .env("DEPVET_NO_CACHE", "1")
-        .env_remove("DEPVET_JOBS")
-        .env("NO_COLOR", "1")
+        .arg("watch")
+        .arg("package-lock.json");
+    MockRegistry::apply_env(&registry.base, |key, value| match value {
+        Some(value) => {
+            watcher.env(key, value);
+        }
+        None => {
+            watcher.env_remove(key);
+        }
+    });
+    let mut child = watcher
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -9453,6 +9460,21 @@ fn every_base_override_read_in_src_is_set_by_the_mock_helpers() {
         missing.is_empty(),
         "these overrides are read by src/ but not forwarded to the mock registry: {missing:?}"
     );
+
+    // A developer with a broken bundle on the box must not turn the whole
+    // suite into exit 3.
+    let mut removed = Vec::new();
+    MockRegistry::apply_env("http://127.0.0.1:1", |key, value| {
+        if value.is_none() {
+            removed.push(key.to_string());
+        }
+    });
+    for name in ["DEPVET_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        assert!(
+            removed.iter().any(|key| key == name),
+            "{name} is inherited by every test invocation"
+        );
+    }
 }
 
 /// A CA bundle that cannot be read is a tool error, not a silent fallback to

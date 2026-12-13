@@ -8,9 +8,10 @@
 
 - **TLS trust follows the machine.** Fetches verify against the OS trust store,
   so a corporate TLS-inspecting proxy works without flags. `DEPVET_CA_BUNDLE`
-  overrides it with a PEM bundle and `SSL_CERT_FILE` is honoured when it is
-  unset; a bundle that cannot be read is exit `3`, not a silent fallback to the
-  bundled roots. Verification still cannot be disabled.
+  replaces it with a PEM bundle (include the public roots) and `SSL_CERT_FILE`
+  is honoured when it is unset; a bundle that cannot be read fails the check and
+  leaves the client trusting nothing, never the bundled roots. Verification
+  still cannot be disabled.
 
 - **`man` is readable on a terminal.** It prints the manual text; piping it
   still produces roff for `man -l -`, and `--roff` forces the source.

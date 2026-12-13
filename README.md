@@ -637,9 +637,12 @@ before connecting. The full rules are in
 TLS verification follows the machine instead of a frozen root list: the OS trust
 store by default, so a corporate TLS-inspecting proxy works without flags.
 `DEPVET_CA_BUNDLE` names a PEM bundle to trust instead, and `SSL_CERT_FILE` is
-honoured when it is unset. A bundle that cannot be read or holds no certificate
-is exit `3`, never a quiet fallback to the bundled roots. Verification cannot be
-disabled.
+honoured when it is unset. A specific bundle **replaces** the store rather than
+extending it, so include the public roots the machine needs. A bundle that
+cannot be read or holds no certificate fails the check (exit `3`) and never
+falls back to the bundled roots; `mcp` reports it as a tool error, `watch` keeps
+running, and the agent hook fails open unless `--strict`. Verification cannot
+be disabled.
 
 ## Install
 

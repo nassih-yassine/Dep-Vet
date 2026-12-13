@@ -18,7 +18,9 @@ use crate::cache::{Cache, now_seconds};
 /// ureq's default is 10 MB, which is smaller than some real npm packuments.
 pub const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
-/// A PEM bundle of extra trust anchors: a corporate proxy or an internal mirror.
+/// A PEM bundle of trust anchors: a corporate proxy or an internal mirror.
+/// `RootCerts::Specific` replaces the store rather than extending it, so the
+/// bundle must also carry the public roots the machine needs.
 const CA_BUNDLE_ENV: &str = "DEPVET_CA_BUNDLE";
 /// The OpenSSL-compatible fallback every other tool on the box already honours.
 const SSL_CERT_FILE_ENV: &str = "SSL_CERT_FILE";
@@ -72,17 +74,22 @@ impl TrustSource {
     }
 
     /// The TLS config plus an error to surface instead of silently falling back
-    /// to roots the user did not ask for.
+    /// to roots the user did not ask for. On error the client trusts nothing,
+    /// so a forgotten `guard()` fails the handshake rather than quietly
+    /// trusting the bundled Mozilla roots.
     fn tls_config(&self) -> (TlsConfig, Option<String>) {
         match self.root_certs() {
             Ok(roots) => (TlsConfig::builder().root_certs(roots).build(), None),
-            Err(message) => (
-                TlsConfig::builder().build(),
-                Some(format!(
-                    "{} could not be loaded: {message}",
-                    self.variable()
-                )),
-            ),
+            Err(message) => {
+                let none: RootCerts = RootCerts::new_with_certs(&[]);
+                (
+                    TlsConfig::builder().root_certs(none).build(),
+                    Some(format!(
+                        "{} could not be loaded: {message}",
+                        self.variable()
+                    )),
+                )
+            }
         }
     }
 }
@@ -1390,6 +1397,22 @@ mod tests {
         match roots {
             RootCerts::Specific(certificates) => assert_eq!(certificates.len(), 2),
             other => panic!("expected specific roots, got {other:?}"),
+        }
+    }
+
+    /// A bundle that cannot be loaded must leave the client trusting nothing:
+    /// falling back to the bundled roots is the failure the variable exists to
+    /// fix, and one forgotten `guard()` would then trust them silently.
+    #[test]
+    fn a_broken_bundle_leaves_no_trusted_roots() {
+        let source = TrustSource::Explicit("/nonexistent/ca-bundle.pem".to_string());
+        let (tls, error) = source.tls_config();
+        assert!(error.is_some_and(|message| message.contains("DEPVET_CA_BUNDLE")));
+        match tls.root_certs() {
+            RootCerts::Specific(certificates) => {
+                assert!(certificates.is_empty(), "{certificates:?}")
+            }
+            other => panic!("a broken bundle must not fall back to {other:?}"),
         }
     }
 

@@ -291,9 +291,16 @@ fn release_workflow_keeps_its_least_privilege_edits() {
         !body.contains("write-all"),
         "release.yml must not grant write-all"
     );
-    assert!(
-        body.lines().any(|line| line == "permissions:"),
-        "release.yml has no workflow-level permissions block"
+    let workflow_permissions: Vec<&str> = body
+        .lines()
+        .skip_while(|line| *line != "permissions:")
+        .skip(1)
+        .take_while(|line| line.starts_with(' ') && !line.trim().is_empty())
+        .collect();
+    assert_eq!(
+        workflow_permissions,
+        ["  \"contents\": \"read\""],
+        "the workflow-level block must be read-only, so an inherited job cannot write"
     );
 
     let jobs = jobs_of(&body);
