@@ -388,3 +388,69 @@ fn init_generates_the_workflow_default_ref() {
     let end = start + source[start..].find('"').expect("unterminated literal");
     assert_eq!(&source[start..end], workflow_default_ref());
 }
+
+/// Hosts dep-vet contacts by default: `allowed_hosts` in
+/// `src/netpolicy.rs` plus every metadata base constant in `src/`.
+/// Keep in step with both or SECURITY.md's "whole list" claim is false.
+const DEFAULT_HOSTS: &[&str] = &["pub.dev", "packagist.org", "api.npmjs.org"];
+
+#[test]
+fn security_md_names_every_default_host() {
+    let security = read("SECURITY.md");
+    for host in DEFAULT_HOSTS {
+        assert!(security.contains(host), "SECURITY.md never names {host}");
+    }
+}
+
+#[test]
+fn readme_headline_names_the_moment() {
+    let readme = read("README.md");
+    assert!(
+        readme.contains("Check a dependency before it enters your lockfile."),
+        "headline must name the action and the moment"
+    );
+}
+
+#[test]
+fn readme_puts_install_and_exit_codes_up_front() {
+    let readme = read("README.md");
+    assert_eq!(
+        readme.matches("\n## Install").count(),
+        1,
+        "exactly one Install H2"
+    );
+    let install = readme.find("## Install").expect("no Install H2");
+    let why = readme.find("## Why vet").expect("no Why H2");
+    let exit = readme
+        .find("## Exit codes are part of the interface")
+        .expect("exit codes not an H2");
+    assert!(install < why, "Install must come before Why");
+    assert!(
+        exit < readme
+            .find("## Configure")
+            .expect("no Configure H2"),
+        "exit codes must precede Configure"
+    );
+}
+
+#[test]
+fn readme_pins_the_http_body_cap() {
+    let http = read("src/http.rs");
+    let line = http
+        .lines()
+        .find(|line| line.contains("const MAX_BODY_BYTES"))
+        .expect("MAX_BODY_BYTES const not found in src/http.rs");
+    let expr = line.split('=').nth(1).expect("MAX_BODY_BYTES has no value");
+    // The value is a product (`64 * 1024 * 1024`); multiply its digit runs.
+    let bytes: u64 = expr
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u64>().expect("non-numeric factor in MAX_BODY_BYTES"))
+        .product();
+    let readme = read("README.md");
+    assert!(
+        readme.contains(&format!("{} MB", bytes / 1024 / 1024)),
+        "README must state the {} MB body cap",
+        bytes / 1024 / 1024
+    );
+}
