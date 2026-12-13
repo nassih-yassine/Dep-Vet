@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Subshells and path-qualified installs are noted, not passed.** An install
+  inside `$(…)`, backticks, or `( … )`, and a binary invoked as
+  `/usr/bin/npm`, now makes the guard exit 3 with a note instead of reading as
+  "nothing to install".
 - **An oversized hook request is not an allow.** stdin past the 1 MiB cap is
   treated as could-not-check: denied under `--strict` instead of reading as
   "nothing to install".

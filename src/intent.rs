@@ -541,21 +541,106 @@ fn cargo_install(outcome: &mut ParseOutcome, segment: &str, tokens: &[String]) {
 }
 
 fn unparsed_install_like(outcome: &mut ParseOutcome, segment: &str, tokens: &[String]) {
-    const MANAGERS: &[&str] = &[
-        "npm", "pnpm", "yarn", "bun", "npx", "bunx", "pip", "pip3", "uv", "uvx", "pipx", "poetry",
-        "pipenv", "cargo", "go", "gem", "bundle", "dotnet", "composer", "deno", "winget", "brew",
-        "choco", "scoop",
-    ];
-    const VERBS: &[&str] = &["install", "i", "add", "get", "require", "ci", "exec", "dlx"];
     let manager = tokens
         .iter()
-        .any(|token| MANAGERS.contains(&token.as_str()));
+        .any(|token| MANAGERS.contains(&basename(token)));
     let verb = tokens.iter().any(|token| VERBS.contains(&token.as_str()));
     if manager && verb {
         outcome
             .notes
             .push(format!("install-like command was not parsed: {segment}"));
     }
+}
+
+const MANAGERS: &[&str] = &[
+    "npm", "pnpm", "yarn", "bun", "npx", "bunx", "pip", "pip3", "uv", "uvx", "pipx", "poetry",
+    "pipenv", "cargo", "go", "gem", "bundle", "dotnet", "composer", "deno", "winget", "brew",
+    "choco", "scoop",
+];
+const VERBS: &[&str] = &["install", "i", "add", "get", "require", "ci", "exec", "dlx"];
+
+/// The program name without a directory prefix.
+fn basename(token: &str) -> &str {
+    token.rsplit(['/', '\\']).next().unwrap_or(token)
+}
+
+/// Subshells are parsed as one segment, so the install inside `$(…)`,
+/// `` `…` ``, or `( … )` never becomes an intent. Note it instead of reading
+/// the command as "nothing to install".
+fn note_unparsed_subshells(command: &str, outcome: &mut ParseOutcome) {
+    for body in subshell_bodies(command) {
+        if !is_install_like(&body) {
+            continue;
+        }
+        let note = format!("subshell: install not parsed: {}", body.trim());
+        if !outcome.notes.contains(&note) {
+            outcome.notes.push(note);
+        }
+    }
+}
+
+fn is_install_like(segment: &str) -> bool {
+    let tokens = words(segment);
+    let manager = tokens
+        .iter()
+        .any(|token| MANAGERS.contains(&basename(token.trim_matches('('))));
+    let verb = tokens
+        .iter()
+        .any(|token| VERBS.contains(&token.trim_matches(')')));
+    manager && verb
+}
+
+/// Bodies of `$(…)`, backtick, and `( … )` constructs, outermost first.
+fn subshell_bodies(command: &str) -> Vec<String> {
+    let mut bodies = Vec::new();
+    let bytes = command.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'$' if bytes.get(index + 1) == Some(&b'(') => {
+                if let Some(end) = closing_paren(command, index + 2) {
+                    bodies.push(command[index + 2..end].to_string());
+                    index = end + 1;
+                    continue;
+                }
+            }
+            b'`' => {
+                if let Some(offset) = command[index + 1..].find('`') {
+                    let end = index + 1 + offset;
+                    bodies.push(command[index + 1..end].to_string());
+                    index = end + 1;
+                    continue;
+                }
+            }
+            b'(' => {
+                if let Some(end) = closing_paren(command, index + 1) {
+                    bodies.push(command[index + 1..end].to_string());
+                    index = end + 1;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    bodies
+}
+
+fn closing_paren(command: &str, from: usize) -> Option<usize> {
+    let mut depth = 1;
+    for (offset, byte) in command[from..].bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(from + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn handle_segment(segment: &str, depth: u8, outcome: &mut ParseOutcome) {
@@ -597,8 +682,10 @@ fn handle_segment(segment: &str, depth: u8, outcome: &mut ParseOutcome) {
         return;
     }
 
+    let invoked = tokens[0].clone();
+    let program = basename(&invoked);
     if depth < MAX_DEPTH
-        && matches!(tokens[0].as_str(), "bash" | "sh" | "zsh")
+        && matches!(program, "bash" | "sh" | "zsh")
         && tokens
             .get(1)
             .is_some_and(|flag| flag == "-c" || flag == "-lc")
@@ -613,7 +700,7 @@ fn handle_segment(segment: &str, depth: u8, outcome: &mut ParseOutcome) {
 
     let produced = outcome.intents.len();
     let rest = &tokens[1..];
-    match tokens[0].as_str() {
+    match program {
         "npm" => match rest.first().map(String::as_str) {
             Some("install" | "i" | "add") => npm_like(
                 outcome,
@@ -839,6 +926,11 @@ fn handle_segment(segment: &str, depth: u8, outcome: &mut ParseOutcome) {
         }
         _ => {}
     }
+    if outcome.intents.len() > produced && invoked.as_str() != program {
+        outcome
+            .notes
+            .push(format!("path-qualified binary: {invoked}"));
+    }
     if outcome.intents.len() == produced {
         unparsed_install_like(outcome, segment, &tokens);
     }
@@ -869,6 +961,7 @@ fn parse_depth(command: &str, depth: u8) -> ParseOutcome {
         ));
     }
     let command = command.replace("\\\n", " ").replace("\r\n", "\n");
+    note_unparsed_subshells(&command, &mut outcome);
     for segment in segments(&command) {
         handle_segment(&segment, depth, &mut outcome);
     }

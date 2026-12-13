@@ -1174,6 +1174,52 @@ fn hook_times_out_and_allows() {
     assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
 }
 
+/// An install the parser cannot see must be noted, not treated as "no
+/// packages". Subshells and a path-qualified binary were both silent.
+#[test]
+fn guard_notes_a_subshell_install() {
+    let registry = registry_with(&[], None);
+    for (command, needle) in [
+        ("$(npm i evil)", "subshell"),
+        ("`npm i evil`", "subshell"),
+        ("(npm i evil)", "subshell"),
+        ("/usr/bin/npm i evil", "path-qualified"),
+    ] {
+        let output = registry
+            .command()
+            .args(["guard", "--check", "--json", "--", command])
+            .assert()
+            .code(3)
+            .get_output()
+            .stdout
+            .clone();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        let notes: Vec<&str> = value["notes"]
+            .as_array()
+            .map(|notes| notes.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default();
+        assert!(
+            notes.iter().any(|note| note.contains(needle)),
+            "{command}: expected a '{needle}' note, got {notes:?}"
+        );
+    }
+
+    let output = registry
+        .command()
+        .args(["hook", "claude", "--strict"])
+        .write_stdin(hook_input("$(npm i evil)"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        value["hookSpecificOutput"]["permissionDecision"], "deny",
+        "an install inside a subshell must not read as an allow"
+    );
+}
+
 #[test]
 fn guard_ignores_commands_after_a_separator() {
     let package = PackageFixture::clean("guard-safe");
