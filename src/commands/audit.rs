@@ -241,7 +241,12 @@ pub fn diff_lockfile(
     let ecosystem = format.ecosystem();
     let current = lockfile::read(path)?;
     let base_contents = lockfile::at_ref(path, base)?;
-    let added = lockfile::added(&current.packages, &base_contents.packages);
+    let added = lockfile::added_with_sources(
+        &current.packages,
+        &current.sources,
+        &base_contents.packages,
+        &base_contents.sources,
+    );
     let local: Vec<String> = if ecosystem == Ecosystem::Npm {
         base_contents
             .packages
@@ -523,6 +528,7 @@ mod tests {
                 .map(|(entry, reason)| (entry.to_string(), reason.to_string()))
                 .collect(),
             notes: Vec::new(),
+            sources: Default::default(),
         }
     }
 

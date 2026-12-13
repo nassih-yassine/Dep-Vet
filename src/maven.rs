@@ -120,24 +120,14 @@ impl MavenClient {
             .min()
     }
 
-    /// The artifact's oldest release, read from an unfiltered query. A pinned
-    /// search returns only the pinned row, so its timestamp is that release,
-    /// not when the artifact was first seen.
-    fn unfiltered_oldest(&self, name: &str) -> Option<i64> {
+    /// The artifact's full release history, read from an unfiltered query. A
+    /// pinned search returns only the pinned row, so its rows are not the
+    /// project's history.
+    fn unfiltered_history(&self, name: &str) -> Option<SearchBody> {
         let url = self.search_url(name, None)?;
         let body = self.http.get(&url).ok()?;
         let response: SearchResponse = serde_json::from_str(&body).ok()?;
-        let truncated = response.response.doc_count() > response.response.docs.len();
-        if truncated {
-            self.oldest_at(name, response.response.num_found.saturating_sub(1))
-        } else {
-            response
-                .response
-                .docs
-                .iter()
-                .filter_map(|doc| doc.timestamp)
-                .min()
-        }
+        Some(response.response)
     }
 
     pub fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, MavenError> {
@@ -179,18 +169,33 @@ impl MavenClient {
         // A truncated page means "first seen" would be the oldest row we saw,
         // not the oldest release. Ask for the last row instead of guessing.
         let truncated = response.response.doc_count() > response.response.docs.len();
-        let oldest = if spec.version.is_none() {
-            truncated
-                .then(|| self.oldest_at(&spec.name, response.response.num_found.saturating_sub(1)))
-                .flatten()
+        let (oldest, history) = if spec.version.is_none() {
+            (
+                truncated
+                    .then(|| {
+                        self.oldest_at(&spec.name, response.response.num_found.saturating_sub(1))
+                    })
+                    .flatten(),
+                Vec::new(),
+            )
         } else {
             // The pinned query only contains the pinned release. Fetch the
-            // unfiltered artifact history for first-seen instead of reporting
-            // the pinned release's own date as the project's first release.
-            self.unfiltered_oldest(&spec.name)
+            // unfiltered artifact history for first-seen and every other
+            // project-level fact instead of reporting the pinned row alone.
+            match self.unfiltered_history(&spec.name) {
+                Some(history) => {
+                    let oldest = if history.doc_count() > history.docs.len() {
+                        self.oldest_at(&spec.name, history.num_found.saturating_sub(1))
+                    } else {
+                        history.docs.iter().filter_map(|doc| doc.timestamp).min()
+                    };
+                    (oldest, history.docs)
+                }
+                None => (None, Vec::new()),
+            }
         };
 
-        parse_search(spec, &response.response, oldest, &url)
+        parse_search(spec, &response.response, oldest, &history, &url)
     }
 }
 
@@ -198,6 +203,7 @@ fn parse_search(
     spec: &PackageSpec,
     response: &SearchBody,
     oldest: Option<i64>,
+    history: &[Doc],
     url: &str,
 ) -> Result<PackageMeta, MavenError> {
     let docs = &response.docs;
@@ -226,11 +232,14 @@ fn parse_search(
             .unwrap_or(&docs[0]),
     };
 
-    let latest_version = docs
+    // Project-level facts come from the artifact's history when the caller
+    // fetched it; a pinned response is one row, not the project.
+    let facts: &[Doc] = if history.is_empty() { docs } else { history };
+    let latest_version = facts
         .iter()
         .filter(|doc| !is_prerelease(&doc.v))
         .max_by_key(|doc| doc.timestamp.unwrap_or(0))
-        .or_else(|| docs.iter().max_by_key(|doc| doc.timestamp.unwrap_or(0)))
+        .or_else(|| facts.iter().max_by_key(|doc| doc.timestamp.unwrap_or(0)))
         .map(|doc| doc.v.clone());
 
     let seconds = |millis: i64| millis / 1000;
@@ -241,13 +250,13 @@ fn parse_search(
             .min()
     });
     let recent_releases = crate::registry::count_recent(
-        docs.iter().map(|doc| doc.timestamp.map(seconds)),
+        facts.iter().map(|doc| doc.timestamp.map(seconds)),
         crate::cache::now_seconds(),
         crate::registry::HISTORY_WINDOW_DAYS,
     );
     let published_at = release.timestamp.map(seconds);
     let previous = {
-        let entries: Vec<(&str, Option<i64>)> = docs
+        let entries: Vec<(&str, Option<i64>)> = facts
             .iter()
             .map(|doc| (doc.v.as_str(), doc.timestamp.map(seconds)))
             .collect();
@@ -456,6 +465,7 @@ mod tests {
             &spec("org.slf4j:slf4j-api", version),
             &response.response,
             oldest,
+            &[],
             "https://maven.test/search",
         )
     }
@@ -470,6 +480,53 @@ mod tests {
             ]
         }
     }"#;
+
+    /// A pinned search returns one row. Project-level facts (latest release,
+    /// the previous release) must come from the artifact's full history, or an
+    /// old artifact looks like it only ever published the pinned version.
+    #[test]
+    fn a_pinned_release_reports_project_level_history() {
+        let pinned = |version: &str| {
+            format!(
+                r#"{{ "response": {{ "numFound": 1, "docs": [ {{ "v": "{version}", "timestamp": 1740501794416 }} ] }} }}"#
+            )
+        };
+        let history: SearchResponse = serde_json::from_str(
+            r#"{ "response": { "numFound": 3, "docs": [
+                { "v": "3.0.0", "timestamp": 1740501794416 },
+                { "v": "2.0.0", "timestamp": 1723281308316 },
+                { "v": "1.0.0", "timestamp": 1635900000000 }
+            ] } }"#,
+        )
+        .unwrap();
+
+        let newest: SearchResponse = serde_json::from_str(&pinned("3.0.0")).unwrap();
+        let meta = parse_search(
+            &spec("org.slf4j:slf4j-api", Some("3.0.0")),
+            &newest.response,
+            Some(1635900000000),
+            &history.response.docs,
+            "https://maven.test/search",
+        )
+        .unwrap();
+        assert_eq!(meta.release.previous_version.as_deref(), Some("2.0.0"));
+
+        let oldest: SearchResponse = serde_json::from_str(&pinned("1.0.0")).unwrap();
+        let meta = parse_search(
+            &spec("org.slf4j:slf4j-api", Some("1.0.0")),
+            &oldest.response,
+            Some(1635900000000),
+            &history.response.docs,
+            "https://maven.test/search",
+        )
+        .unwrap();
+        assert_eq!(meta.version, "1.0.0");
+        assert_eq!(
+            meta.latest_version.as_deref(),
+            Some("3.0.0"),
+            "latest is project-wide, not the pinned release"
+        );
+    }
 
     #[test]
     fn resolves_the_newest_version() {

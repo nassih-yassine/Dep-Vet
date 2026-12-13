@@ -1449,6 +1449,24 @@ fn an_unreachable_osv_is_never_a_clean_run() {
 }
 
 #[test]
+fn an_ecosystem_without_coverage_gets_its_own_finding_id() {
+    let report = report(meta(), Ecosystem::Jsr, None, None, &[], Profile::JSR, NOW);
+    let coverage = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "advisory-coverage-missing")
+        .expect("a coverage gap must not reuse the outage id");
+    assert_eq!(coverage.severity, Severity::Info);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.id != "advisory-check-unavailable"),
+        "an ecosystem gap is not an outage"
+    );
+}
+
+#[test]
 fn a_kev_listing_is_its_own_warning() {
     let mut item = advisory("GHSA-aaaa", Severity::High);
     item.epss = Some(crate::exploit::EpssScore {

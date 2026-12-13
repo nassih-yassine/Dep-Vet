@@ -727,6 +727,11 @@ impl HttpClient {
                     && let Ok(cache) = cache.lock()
                     && let Ok(Some((body, age_seconds))) = cache.stale_with_age(key, now)
                 {
+                    // The negative entry is an answer, not data. It may not be
+                    // served as a stale body once its own TTL has passed.
+                    if marker_status(&body).is_some() {
+                        return Err(error);
+                    }
                     if advisory && age_seconds > ADVISORY_MAX_STALE_SECONDS {
                         return Err(error);
                     }
@@ -1414,6 +1419,30 @@ mod tests {
             "cached 404 must not become a successful body: {second:?}"
         );
         assert_eq!(attempts, 1, "the negative answer must skip the network");
+    }
+
+    /// The 404 marker lives in the same cache as real bodies. Once the
+    /// negative TTL expired, a transient failure handed the marker back as
+    /// "stale data" and the caller treated it as a body.
+    #[test]
+    fn a_cached_404_is_not_served_as_stale_data() {
+        let (_directory, cache) = cache(60);
+        let http = HttpClient::with_cache(Some(cache));
+        let key = "https://example.invalid/missing";
+        let first = http.cached_with_ttl_attempts(key, None, 1, 1_000, || {
+            Err(HttpError::Status {
+                status: 404,
+                url: key.to_string(),
+                retry_after: None,
+            })
+        });
+        assert!(matches!(first, Err(HttpError::Status { status: 404, .. })));
+        // 400 s later the negative entry has expired and the refresh fails.
+        let second = http.cached_with_ttl_attempts(key, None, 1, 1_400, || Err(network_error()));
+        assert!(
+            second.is_err(),
+            "a cached 404 must never return as stale data: {second:?}"
+        );
     }
 
     #[test]

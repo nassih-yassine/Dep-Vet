@@ -647,6 +647,7 @@ mod tests {
             jsr: Vec::new(),
             skipped: Vec::new(),
             notes: Vec::new(),
+            sources: Default::default(),
         };
         let graph = crate::graph::npm_from_package_lock(
             r#"{"lockfileVersion":3,"packages":{
@@ -679,6 +680,7 @@ mod tests {
             jsr: Vec::new(),
             skipped: vec![("git-dep".to_string(), "not in a registry".to_string())],
             notes: Vec::new(),
+            sources: Default::default(),
         };
         let inventory = inventory(
             Ecosystem::Npm,

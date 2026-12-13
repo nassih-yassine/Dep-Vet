@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- **Workspace links resolve to the package they point at.** `tree` no longer
+  reports a workspace dependency as "not in the lockfile" or leaves its real
+  entry orphaned.
+- **A `plan` tree prints each package once.** The root is no longer counted as
+  its own direct dependency, so direct subtrees are not repeated and the
+  `direct` count excludes the root.
+- **`plan` reads npm range syntax.** Space-separated comparators, hyphen
+  ranges, `x` wildcards, and a bare `1.2` (1.2.x, not `^1.2`) resolve instead of
+  failing or selecting the wrong line.
+- **A pinned Maven version no longer rewrites the project's history.** The
+  latest release, previous release, and recent-release count come from the
+  artifact's unfiltered history; first-published already did.
+- **Coverage gaps and outages are different findings.** `advisory-coverage-missing`
+  says OSV does not cover the ecosystem; `advisory-check-unavailable` means OSV
+  could not be reached. An allowlist entry for one no longer silences the other.
+- **A remembered 404 is never served as stale data.** After the 300 s negative
+  TTL expired, a transient network failure could hand the cache marker back as
+  a body.
+- **An MCP summary cuts on a character boundary.** A multibyte advisory summary
+  longer than 20 KB used to panic the server instead of answering the client.
+
+- **A same-version tarball swap is a new dependency.** The lockfile diff now
+  compares the resolved URL and integrity as well as `name@version`, so
+  re-published bytes are audited again. An npm entry whose `name` disagrees
+  with the package in its `resolved` tarball is reported as not audited
+  instead of being vetted under the wrong name.
+
 - **The hook passes the CA bundle and explains a fail-open.**
   `DEPVET_CA_BUNDLE` reaches the child audit, and a non-strict allow after
   exit 3 carries a `systemMessage` saying it could not check.
@@ -21,6 +48,7 @@
 - **An oversized hook request is not an allow.** stdin past the 1 MiB cap is
   treated as could-not-check: denied under `--strict` instead of reading as
   "nothing to install".
+
 
 - **The README leads with install and a 30-second quickstart** instead of
   burying them under the explanation, exit codes are a top-level section,

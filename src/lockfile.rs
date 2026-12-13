@@ -31,6 +31,9 @@ pub struct LockContents {
     pub skipped: Vec<(String, String)>,
     /// Things that were intentionally not audited but must not fail the run.
     pub notes: Vec<String>,
+    /// Where a package's bytes came from (tarball + integrity), keyed by
+    /// name and version. A same-version tarball swap is a new dependency.
+    pub sources: BTreeMap<(String, String), String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +264,7 @@ pub fn parse_npm(body: &str) -> Result<LockContents, LockError> {
     let mut packages: Vec<LockedPackage> = Vec::new();
     let mut skipped = Vec::new();
     let mut notes = Vec::new();
+    let mut sources = BTreeMap::new();
     for (path, entry) in lockfile.packages {
         if !path.contains("node_modules/") || entry.link {
             continue;
@@ -294,22 +298,73 @@ pub fn parse_npm(body: &str) -> Result<LockContents, LockError> {
             skipped.push((path.clone(), "lock entry has no package name".to_string()));
             continue;
         }
+        // `name` is metadata; the tarball URL is what npm installs. When they
+        // disagree, auditing `name` would vet a package the lockfile does not
+        // install.
+        if let Some(tarball) = tarball_name(resolved, &version) {
+            let short = name.rsplit('/').next().unwrap_or(&name);
+            if tarball != short {
+                skipped.push((
+                    path.clone(),
+                    format!("resolved tarball names '{tarball}', not '{name}'"),
+                ));
+                continue;
+            }
+        }
+        let integrity = entry.integrity.as_deref().unwrap_or_default();
+        sources.insert(
+            (name.clone(), version.clone()),
+            format!("{resolved}\n{integrity}"),
+        );
         packages.push(LockedPackage { name, version });
     }
     packages.sort();
     packages.dedup();
-    Ok(finish_with_notes(packages, skipped, notes))
+    let mut contents = finish_with_notes(packages, skipped, notes);
+    contents.sources = sources;
+    Ok(contents)
+}
+
+/// The package name in an npm tarball URL, `.../@scope/name/-/name-1.2.3.tgz`.
+/// `None` when the URL is not a tarball this parser can name.
+fn tarball_name(resolved: &str, version: &str) -> Option<String> {
+    let path = resolved.split(['?', '#']).next()?;
+    let file = path.rsplit('/').next()?;
+    let stem = file.strip_suffix(".tgz")?;
+    stem.strip_suffix(&format!("-{version}"))
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
 }
 
 /// Packages present now that the base revision did not have. A version bump
 /// counts as new: the new tarball has not been reviewed.
 pub fn added(current: &[LockedPackage], base: &[LockedPackage]) -> Vec<LockedPackage> {
+    added_with_sources(current, &BTreeMap::new(), base, &BTreeMap::new())
+}
+
+/// `added` plus tarball provenance: a same-version entry whose resolved URL or
+/// integrity changed is new bytes and must be reviewed again.
+pub fn added_with_sources(
+    current: &[LockedPackage],
+    current_sources: &BTreeMap<(String, String), String>,
+    base: &[LockedPackage],
+    base_sources: &BTreeMap<(String, String), String>,
+) -> Vec<LockedPackage> {
     // `contains` on a Vec made this O(n*m); a lock diff over two thousand
     // packages is quadratic for no reason.
     let known: std::collections::HashSet<&LockedPackage> = base.iter().collect();
     let mut added: Vec<LockedPackage> = current
         .iter()
-        .filter(|package| !known.contains(*package))
+        .filter(|package| {
+            if !known.contains(*package) {
+                return true;
+            }
+            let key = (package.name.clone(), package.version.clone());
+            match (current_sources.get(&key), base_sources.get(&key)) {
+                (Some(current), Some(base)) => current != base,
+                _ => false,
+            }
+        })
         .cloned()
         .collect();
     added.sort();
@@ -525,6 +580,8 @@ struct Entry {
     link: bool,
     #[serde(default)]
     resolved: Option<String>,
+    #[serde(default)]
+    integrity: Option<String>,
 }
 
 fn parse_bun(body: &str) -> Result<LockContents, LockError> {
@@ -1656,6 +1713,7 @@ fn finish(mut packages: Vec<LockedPackage>, skipped: Vec<(String, String)>) -> L
         jsr: Vec::new(),
         skipped,
         notes: Vec::new(),
+        sources: BTreeMap::new(),
     }
 }
 
@@ -2187,6 +2245,63 @@ DEPENDENCIES
             ]
         );
         assert!(contents.skipped.is_empty());
+    }
+
+    /// The `name` field is what gets audited, the tarball URL is what gets
+    /// installed. An entry that names one package and resolves another must
+    /// not be vetted under the wrong name.
+    #[test]
+    fn an_entry_name_that_disagrees_with_the_resolved_tarball_is_skipped() {
+        let npm = r#"{
+            "lockfileVersion": 3,
+            "packages": {
+                "": { "name": "app" },
+                "node_modules/express": {
+                    "version": "4.18.2",
+                    "name": "express",
+                    "resolved": "https://registry.npmjs.org/evil/-/evil-4.18.2.tgz"
+                }
+            }
+        }"#;
+        let contents = parse(Format::Npm, npm).unwrap();
+        assert!(contents.packages.is_empty(), "{:?}", contents.packages);
+        assert_eq!(contents.skipped.len(), 1, "{:?}", contents.skipped);
+        assert!(
+            contents.skipped[0].1.contains("resolved"),
+            "{:?}",
+            contents.skipped
+        );
+    }
+
+    /// A same-version swap keeps name@version equal, so a flat comparison
+    /// called it unchanged and never audited the new tarball.
+    #[test]
+    fn a_same_version_tarball_swap_counts_as_added() {
+        let lock = |integrity: &str| {
+            format!(
+                r#"{{
+                "lockfileVersion": 3,
+                "packages": {{
+                    "": {{ "name": "app" }},
+                    "node_modules/pkg": {{
+                        "version": "1.0.0",
+                        "resolved": "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+                        "integrity": "sha512-{integrity}"
+                    }}
+                }}
+            }}"#
+            )
+        };
+        let base = parse_npm(&lock("aaaa")).unwrap();
+        let current = parse_npm(&lock("bbbb")).unwrap();
+        assert_eq!(base.packages, current.packages, "name and version match");
+        let added = added_with_sources(
+            &current.packages,
+            &current.sources,
+            &base.packages,
+            &base.sources,
+        );
+        assert_eq!(added, vec![package("pkg", "1.0.0")]);
     }
 
     #[test]

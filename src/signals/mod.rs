@@ -757,7 +757,7 @@ fn threat_data_unavailable(error: &str) -> Finding {
 
 fn advisory_coverage_missing(ecosystem: Ecosystem) -> Finding {
     Finding {
-        id: "advisory-check-unavailable",
+        id: "advisory-coverage-missing",
         severity: Severity::Info,
         title: "advisory coverage unavailable".to_string(),
         detail: format!(
