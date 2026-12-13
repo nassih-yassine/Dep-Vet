@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A pinned Maven version no longer rewrites the project's history.** The
+  latest release, previous release, and recent-release count come from the
+  artifact's unfiltered history; first-published already did.
 - **Coverage gaps and outages are different findings.** `advisory-coverage-missing`
   says OSV does not cover the ecosystem; `advisory-check-unavailable` means OSV
   could not be reached. An allowlist entry for one no longer silences the other.
