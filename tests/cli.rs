@@ -2444,9 +2444,20 @@ fn audit_emits_sarif_for_github_code_scanning() {
     let rules = value["runs"][0]["tool"]["driver"]["rules"]
         .as_array()
         .unwrap();
+    let rule = rules
+        .iter()
+        .find(|rule| rule["id"] == "install-scripts")
+        .unwrap_or_else(|| panic!("no install-scripts rule: {value}"));
+    assert_eq!(rule["defaultConfiguration"]["level"], "warning");
+    // GitHub code scanning buckets an alert by this score, not by `level`.
+    let score: f64 = rule["properties"]["security-severity"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no security-severity on the rule: {rule}"))
+        .parse()
+        .unwrap();
     assert!(
-        rules.iter().any(|rule| rule["id"] == "install-scripts"),
-        "{value}"
+        (4.0..7.0).contains(&score),
+        "a WARN finding must land in GitHub's medium band, got {score}"
     );
 }
 

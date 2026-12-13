@@ -6,10 +6,27 @@
 
 use serde_json::{Value, json};
 
-use crate::model::{AuditReport, Severity};
+use crate::model::{AuditReport, Confidence, Severity};
 
 const SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 const INFORMATION_URI: &str = "https://github.com/nassih-yassine/Dep-Vet";
+
+/// GitHub code scanning buckets an alert by this score, not by `level`: below
+/// 7.0 a HIGH finding is displayed as "Medium". Confidence moves the score
+/// inside the band without ever crossing into another one.
+fn security_severity(severity: Severity, confidence: Confidence) -> f64 {
+    let base = match severity {
+        Severity::High => 7.0,
+        Severity::Warn => 4.0,
+        Severity::Info => 0.5,
+    };
+    let bump = match confidence {
+        Confidence::High => 1.0,
+        Confidence::Medium => 0.5,
+        Confidence::Low => 0.0,
+    };
+    base + bump
+}
 
 /// SARIF level for a finding severity. Allowed findings arrive as `Info`, so
 /// they become notes rather than errors.
@@ -60,6 +77,13 @@ pub fn render_with(report: &AuditReport, fail_on: Severity) -> Result<String, se
                     "id": finding.id,
                     "name": finding.id,
                     "shortDescription": { "text": finding.title },
+                    "defaultConfiguration": { "level": level(finding.severity) },
+                    "properties": {
+                        "security-severity": format!(
+                            "{:.1}",
+                            security_severity(finding.severity, finding.confidence())
+                        ),
+                    },
                 });
                 if let Some(url) = finding
                     .evidence
@@ -169,6 +193,28 @@ mod tests {
         assert_eq!(level(Severity::Info), "note");
         assert_eq!(kind(Severity::High), "fail");
         assert_eq!(kind(Severity::Info), "informational");
+    }
+
+    #[test]
+    fn security_severity_lands_in_githubs_bands() {
+        use Confidence::{High, Low, Medium};
+        for (severity, low, most) in [
+            (Severity::High, 7.0, 9.0),
+            (Severity::Warn, 4.0, 7.0),
+            (Severity::Info, 0.1, 4.0),
+        ] {
+            for confidence in [Low, Medium, High] {
+                let score = security_severity(severity, confidence);
+                assert!(
+                    score >= low && score < most,
+                    "{severity:?}/{confidence:?} maps to {score}, outside {low}..{most}"
+                );
+            }
+            assert!(
+                security_severity(severity, High) > security_severity(severity, Low),
+                "confidence must nudge the score inside the band"
+            );
+        }
     }
 
     #[test]
