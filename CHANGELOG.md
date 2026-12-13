@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A remembered 404 is never served as stale data.** After the 300 s negative
+  TTL expired, a transient network failure could hand the cache marker back as
+  a body.
 - **An MCP summary cuts on a character boundary.** A multibyte advisory summary
   longer than 20 KB used to panic the server instead of answering the client.
 
