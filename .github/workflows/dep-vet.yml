@@ -13,6 +13,11 @@ name: dep-vet
 # attestation (falling back to a locked source build), vets every package the lockfile change adds against the PR base, and
 # keeps one sticky PR comment. The report always lands in the job log and the
 # step summary, so a read-only token only loses the comment.
+#
+# Set `upload_sarif: true` and grant `security-events: write` to also upload a
+# SARIF report of the whole lockfile to code scanning, so findings annotate the
+# PR and stay visible after merge. It is opt-in because the full-tree audit
+# costs more than the diff.
 
 on:
   workflow_call:
@@ -29,6 +34,10 @@ on:
         description: Dep-Vet release tag or branch (a tag is what makes `uses:` pinning meaningful)
         type: string
         default: v1.5.0
+      upload_sarif:
+        description: Upload SARIF to GitHub code scanning (needs `security-events: write` from the caller)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -78,6 +87,27 @@ jobs:
           else
             cargo install --git "https://github.com/$repo.git" --branch "$REF" --locked
           fi
+
+      - name: Write a SARIF report
+        if: ${{ inputs.upload_sarif }}
+        env:
+          LOCKFILE: ${{ inputs.lockfile }}
+        run: |
+          # The diff above decides the job's exit code; this report is for
+          # code scanning, so a finding here must not fail the step early.
+          set +e
+          dep-vet audit "$LOCKFILE" --format sarif -o dep-vet.sarif --no-color
+          echo "sarif exit: $?"
+          set -e
+          test -s dep-vet.sarif
+
+      - name: Upload SARIF to code scanning
+        if: ${{ inputs.upload_sarif }}
+        # Pinned to v3.39.6's commit: this repo's workflow scan requires a sha.
+        uses: github/codeql-action/upload-sarif@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
+        with:
+          sarif_file: dep-vet.sarif
+          category: dep-vet
 
       - name: Vet new dependencies
         env:

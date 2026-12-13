@@ -418,6 +418,17 @@ pub enum Command {
         action: CacheAction,
     },
 
+    /// Adopt dep-vet here: config, CI caller, and agent instructions
+    Init {
+        /// Create the files; without this, everything is printed
+        #[arg(long)]
+        write: bool,
+
+        /// Overwrite files that already exist
+        #[arg(long)]
+        force: bool,
+    },
+
     /// Report the latest release and how to update this install
     Update {
         /// Exit 1 when a newer release exists, 0 when current, 3 on failure
@@ -539,6 +550,7 @@ impl Cli {
             | Command::Completions { .. }
             | Command::Man { .. }
             | Command::Cache { .. }
+            | Command::Init { .. }
             | Command::Update { .. } => false,
         }
     }

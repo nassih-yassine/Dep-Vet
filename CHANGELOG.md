@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **SARIF reaches GitHub code scanning with the right severity.** Rules now carry
+  `security-severity`, so a HIGH finding annotates as High instead of Medium, and
+  the reusable workflow uploads the report when the caller sets
+  `upload_sarif: true` and grants `security-events: write`. Opt-in, because the
+  full-tree audit costs more than the lockfile diff.
+
+- **`dep-vet init` adopts the tool in one command.** It prints a starter
+  `.depvet.toml`, the pinned reusable-workflow caller, and a short agent
+  instruction block; `--write` creates the first two and refuses to overwrite an
+  existing file without `--force`. The agent block is printed rather than
+  appended, because `AGENTS.md` and `CLAUDE.md` belong to the repository.
+
 - **`vet_fix` answers an agent's next question.** The MCP server had a verdict
   and no remediation: an agent that honoured a HIGH finding had to guess the
   command. `vet_fix` takes the same package arguments as `vet_package` and

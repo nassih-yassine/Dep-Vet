@@ -9538,3 +9538,60 @@ fn mcp_vet_fix_returns_the_exact_pin_command() {
     drop(stdin);
     let _ = child.wait();
 }
+
+#[test]
+fn init_prints_without_writing_anything() {
+    let repo = Repo::new();
+    let output = dep_vet()
+        .current_dir(repo.path())
+        .arg("init")
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains(".depvet.toml"), "{text}");
+    assert!(text.contains("AGENTS.md"), "{text}");
+    assert!(!repo.path().join(".depvet.toml").exists());
+    assert!(!repo.path().join(".github").exists());
+}
+
+#[test]
+fn init_write_creates_the_files_and_refuses_to_clobber_them() {
+    let repo = Repo::new();
+    dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write"])
+        .assert()
+        .code(0);
+    let config = repo.path().join(".depvet.toml");
+    let workflow = repo.path().join(".github/workflows/dep-vet.yml");
+    assert!(config.exists());
+    let body = std::fs::read_to_string(&workflow).unwrap();
+    assert!(body.contains("dep-vet.yml@v"), "{body}");
+    assert!(body.contains("pull_request"), "{body}");
+
+    // A second run must not silently replace a file the user may have edited.
+    dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("--force"));
+
+    dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write", "--force"])
+        .assert()
+        .code(0);
+}
+
+#[test]
+fn init_keeps_its_own_exit_code() {
+    dep_vet()
+        .args(["init", "--fail-on", "warn"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("--fail-on"));
+}

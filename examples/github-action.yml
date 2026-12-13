@@ -23,3 +23,6 @@ jobs:
       # base: origin/main
       # Pin the binary to a reviewed release tag, not a moving branch.
       ref: v1.5.0
+      # Uncomment both lines to annotate the PR through code scanning.
+      # The job needs `security-events: write` for this.
+      # upload_sarif: true

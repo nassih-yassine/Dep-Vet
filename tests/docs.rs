@@ -374,3 +374,17 @@ fn jobs_of(workflow: &str) -> Vec<(String, String)> {
     }
     jobs
 }
+
+/// `init` generates a workflow that pins a release. That copy drifts silently
+/// unless something compares it with the workflow's own default.
+#[test]
+fn init_generates_the_workflow_default_ref() {
+    let source = read("src/commands/init.rs");
+    let marker = "pub const WORKFLOW_REF: &str = \"";
+    let start = source
+        .find(marker)
+        .unwrap_or_else(|| panic!("no WORKFLOW_REF"))
+        + marker.len();
+    let end = start + source[start..].find('"').expect("unterminated literal");
+    assert_eq!(&source[start..end], workflow_default_ref());
+}
