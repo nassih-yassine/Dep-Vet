@@ -67,7 +67,7 @@ declined.
 
 ## Style
 
-- Keep `signals.rs` pure: `PackageMeta` plus `now` in, findings out.
+- Keep `src/signals/` pure: `PackageMeta` plus `now` in, findings out.
 - Small modules with one job, matching the existing layout.
 - No new dependency without a stated reason in the PR, and ledger entries in
   `Cargo.lock` are reviewed like code.

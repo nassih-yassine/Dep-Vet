@@ -225,3 +225,152 @@ fn ci_dogfood_uses_the_base_revision_policy_on_pull_requests() {
         "removing the path first stops a committed symlink from redirecting the write"
     );
 }
+
+/// Paths in a layout table are instructions: a reader who follows `src/x.rs`
+/// to a file that is not there has been told something false. `docs/` is
+/// local-only and never scanned.
+/// Paths a fresh clone does not have: gitignored, or installed by another tool.
+const LOCAL_ONLY_PREFIXES: &[&str] = &[".agents/", "docs/", "dist-npm/", "test-projects/"];
+
+#[test]
+fn path_tokens_in_layout_tables_exist() {
+    for document in ["README.md", "AGENTS.md"] {
+        let body = read(document);
+        let mut checked = 0;
+        for line in body.lines() {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with('|') {
+                continue;
+            }
+            for token in backticked_tokens(trimmed) {
+                let path = token.trim_end_matches('/');
+                let looks_like_path = path.contains('/')
+                    && !path.starts_with("http")
+                    && !path.starts_with('~')
+                    && !path.contains(" *")
+                    && !path.chars().any(char::is_whitespace);
+                if !looks_like_path
+                    || LOCAL_ONLY_PREFIXES
+                        .iter()
+                        .any(|prefix| path.starts_with(prefix))
+                {
+                    continue;
+                }
+                let relative = path.trim_start_matches("./");
+                assert!(
+                    repo_root().join(relative).exists(),
+                    "{document} layout table names {relative}, which does not exist"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "{document} has no layout table to check");
+    }
+}
+
+/// Every `` `...` `` span in one line of markdown.
+fn backticked_tokens(line: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut rest = line;
+    while let Some(start) = rest.find('`') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('`') else { break };
+        tokens.push(&after[..end]);
+        rest = &after[end + 1..];
+    }
+    tokens
+}
+
+/// `release.yml` is generated, then hand-edited for least-privilege job
+/// permissions. Those edits are the security boundary, so they are checked
+/// rather than trusted: a regenerate that drops them must fail here.
+#[test]
+fn release_workflow_keeps_its_least_privilege_edits() {
+    let body = read(".github/workflows/release.yml");
+    assert!(
+        !body.contains("write-all"),
+        "release.yml must not grant write-all"
+    );
+    let workflow_permissions: Vec<&str> = body
+        .lines()
+        .skip_while(|line| *line != "permissions:")
+        .skip(1)
+        .take_while(|line| line.starts_with(' ') && !line.trim().is_empty())
+        .collect();
+    assert_eq!(
+        workflow_permissions,
+        ["  \"contents\": \"read\""],
+        "the workflow-level block must be read-only, so an inherited job cannot write"
+    );
+
+    let jobs = jobs_of(&body);
+    assert_eq!(
+        jobs.len(),
+        5,
+        "expected five jobs, found {:?}",
+        jobs.iter().map(|(name, _)| name).collect::<Vec<_>>()
+    );
+
+    for (name, block) in &jobs {
+        for line in block.lines() {
+            let trimmed = line.trim();
+            let Some(reference) = trimmed
+                .strip_prefix("- uses: ")
+                .or_else(|| trimmed.strip_prefix("uses: "))
+            else {
+                continue;
+            };
+            let reference = reference.split_whitespace().next().unwrap_or_default();
+            let sha = reference
+                .rsplit_once('@')
+                .map(|(_, sha)| sha)
+                .unwrap_or_default();
+            assert!(
+                sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+                "{name} uses {reference}, which is not pinned to a commit sha"
+            );
+        }
+    }
+
+    let writers: Vec<&str> = jobs
+        .iter()
+        .filter(|(_, block)| block.contains("\"contents\": \"write\""))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        writers,
+        ["host"],
+        "only the publishing job may write contents, got {writers:?}"
+    );
+}
+
+/// The top-level `jobs:` block, split into `(name, body)` pairs.
+fn jobs_of(workflow: &str) -> Vec<(String, String)> {
+    let mut jobs: Vec<(String, String)> = Vec::new();
+    let mut in_jobs = false;
+    for line in workflow.lines() {
+        if line == "jobs:" {
+            in_jobs = true;
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        if !line.starts_with(' ') && !line.is_empty() {
+            break;
+        }
+        let is_job_name = line
+            .strip_prefix("  ")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .is_some_and(|name| !name.is_empty() && !name.contains(' ') && !name.starts_with(' '));
+        if is_job_name {
+            jobs.push((line.trim().trim_end_matches(':').to_string(), String::new()));
+            continue;
+        }
+        if let Some((_, body)) = jobs.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    jobs
+}

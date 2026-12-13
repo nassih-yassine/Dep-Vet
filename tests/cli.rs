@@ -254,35 +254,64 @@ impl MockRegistry {
         self.command_with(&[])
     }
 
+    /// Every base override the binary reads, so a test can never fall through
+    /// to the real registry. `every_base_override_read_in_src_is_set_by_the_mock_helpers`
+    /// keeps this list in step with `src/`.
+    fn base_env(base: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("DEPVET_REGISTRY_BASE", base.to_string()),
+            ("DEPVET_DOWNLOADS_BASE", format!("{base}/downloads")),
+            ("DEPVET_OSV_BASE", base.to_string()),
+            ("DEPVET_PYPI_BASE", base.to_string()),
+            ("DEPVET_CRATES_BASE", base.to_string()),
+            ("DEPVET_JSR_BASE", base.to_string()),
+            ("DEPVET_RUBYGEMS_BASE", base.to_string()),
+            ("DEPVET_NUGET_BASE", base.to_string()),
+            ("DEPVET_MAVEN_BASE", base.to_string()),
+            ("DEPVET_MAVEN_REPO_BASE", base.to_string()),
+            ("DEPVET_GOOGLE_MAVEN_BASE", base.to_string()),
+            ("DEPVET_COMPOSER_BASE", base.to_string()),
+            ("DEPVET_PACKAGIST_BASE", base.to_string()),
+            ("DEPVET_PUB_BASE", base.to_string()),
+            ("DEPVET_GO_BASE", base.to_string()),
+            ("DEPVET_GOPROXY_BASE", base.to_string()),
+            ("DEPVET_PUBLIC_REGISTRY_BASE", base.to_string()),
+            ("DEPVET_EPSS_BASE", base.to_string()),
+            ("DEPVET_KEV_BASE", format!("{base}/kev.json")),
+            ("DEPVET_SCORECARD_BASE", base.to_string()),
+            ("DEPVET_HOOK_TEST_BASE", base.to_string()),
+        ]
+    }
+
+    /// Applies `base_env` plus the suite's environment neutralisation, through
+    /// one setter so both `assert_cmd` and `std::process` invocations agree.
+    fn apply_env(base: &str, mut set: impl FnMut(&str, Option<String>)) {
+        set("DEPVET_ALLOW_INSECURE_BASES", Some("1".to_string()));
+        set("DEPVET_NO_CACHE", Some("1".to_string()));
+        // A developer's own DEPVET_JOBS, npmrc, or CA bundle must not change
+        // the suite: a bad bundle on the box would make every test exit 3.
+        set("DEPVET_JOBS", None);
+        set("DEPVET_CA_BUNDLE", None);
+        set("SSL_CERT_FILE", None);
+        set("SSL_CERT_DIR", None);
+        set("DEPVET_NO_NPMRC", Some("1".to_string()));
+        set("DEPVET_NO_PIP_CONFIG", Some("1".to_string()));
+        set("NO_COLOR", Some("1".to_string()));
+        for (key, value) in Self::base_env(base) {
+            set(key, Some(value));
+        }
+    }
+
     fn command_with(&self, extra: &[(&str, &str)]) -> Command {
         let mut command = dep_vet();
-        command
-            .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-            .env("DEPVET_REGISTRY_BASE", &self.base)
-            .env("DEPVET_DOWNLOADS_BASE", format!("{}/downloads", self.base))
-            .env("DEPVET_OSV_BASE", &self.base)
-            .env("DEPVET_PYPI_BASE", &self.base)
-            .env("DEPVET_CRATES_BASE", &self.base)
-            .env("DEPVET_JSR_BASE", &self.base)
-            .env("DEPVET_RUBYGEMS_BASE", &self.base)
-            .env("DEPVET_NUGET_BASE", &self.base)
-            .env("DEPVET_MAVEN_BASE", &self.base)
-            .env("DEPVET_MAVEN_REPO_BASE", &self.base)
-            .env("DEPVET_GOOGLE_MAVEN_BASE", &self.base)
-            .env("DEPVET_COMPOSER_BASE", &self.base)
-            .env("DEPVET_PACKAGIST_BASE", &self.base)
-            .env("DEPVET_PUB_BASE", &self.base)
-            .env("DEPVET_GO_BASE", &self.base)
-            .env("DEPVET_EPSS_BASE", &self.base)
-            .env("DEPVET_KEV_BASE", format!("{}/kev.json", self.base))
-            .env("DEPVET_SCORECARD_BASE", &self.base)
-            .env("DEPVET_NO_CACHE", "1")
-            .env("DEPVET_HOOK_TEST_BASE", &self.base)
-            // A developer's own DEPVET_JOBS or npmrc must not change the suite.
-            .env_remove("DEPVET_JOBS")
-            .env("DEPVET_NO_NPMRC", "1")
-            .env("DEPVET_NO_PIP_CONFIG", "1")
-            .env("NO_COLOR", "1");
+        Self::apply_env(&self.base, |key, value| match value {
+            Some(value) => {
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        });
         for (key, value) in extra {
             command.env(key, value);
         }
@@ -1060,14 +1089,15 @@ fn hook_times_out_and_allows() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut command = dep_vet();
+    MockRegistry::apply_env(&base, |key, value| match value {
+        Some(value) => {
+            command.env(key, value);
+        }
+        None => {
+            command.env_remove(key);
+        }
+    });
     command
-        .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-        .env("DEPVET_REGISTRY_BASE", &base)
-        .env("DEPVET_DOWNLOADS_BASE", format!("{base}/downloads"))
-        .env("DEPVET_OSV_BASE", &base)
-        .env("DEPVET_NO_CACHE", "1")
-        .env("DEPVET_HOOK_TEST_BASE", &base)
-        .env("NO_COLOR", "1")
         .args(["hook", "claude"])
         .write_stdin(hook_input("npm i stalled-package"));
     let started = std::time::Instant::now();
@@ -1081,14 +1111,15 @@ fn hook_times_out_and_allows() {
     drop(listener);
 
     let mut strict = dep_vet();
+    MockRegistry::apply_env(&base, |key, value| match value {
+        Some(value) => {
+            strict.env(key, value);
+        }
+        None => {
+            strict.env_remove(key);
+        }
+    });
     strict
-        .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-        .env("DEPVET_REGISTRY_BASE", &base)
-        .env("DEPVET_DOWNLOADS_BASE", format!("{base}/downloads"))
-        .env("DEPVET_OSV_BASE", &base)
-        .env("DEPVET_NO_CACHE", "1")
-        .env("DEPVET_HOOK_TEST_BASE", &base)
-        .env("NO_COLOR", "1")
         .args(["hook", "claude", "--strict"])
         .write_stdin(hook_input("npm i stalled-package"));
     let output = strict.assert().code(0).get_output().stdout.clone();
@@ -1134,18 +1165,16 @@ fn mcp_session_in(
 ) {
     use std::process::{Command as Process, Stdio};
     let mut child = Process::new(assert_cmd::cargo::cargo_bin("dep-vet"));
+    child.arg("mcp");
+    MockRegistry::apply_env(&registry.base, |key, value| match value {
+        Some(value) => {
+            child.env(key, value);
+        }
+        None => {
+            child.env_remove(key);
+        }
+    });
     child
-        .arg("mcp")
-        .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-        .env("DEPVET_REGISTRY_BASE", &registry.base)
-        .env(
-            "DEPVET_DOWNLOADS_BASE",
-            format!("{}/downloads", registry.base),
-        )
-        .env("DEPVET_OSV_BASE", &registry.base)
-        .env("DEPVET_NO_CACHE", "1")
-        .env_remove("DEPVET_JOBS")
-        .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -7816,19 +7845,20 @@ fn watch_reruns_after_the_lockfile_changes() {
     std::fs::write(&lockfile, lockfile_json(&[("clean-pkg", "1.0.0")])).unwrap();
 
     let registry = registry_with(&[PackageFixture::clean("clean-pkg")], None);
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"))
+    let mut watcher = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"));
+    watcher
         .current_dir(directory.path())
-        .args(["watch", "package-lock.json"])
-        .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-        .env("DEPVET_REGISTRY_BASE", &registry.base)
-        .env(
-            "DEPVET_DOWNLOADS_BASE",
-            format!("{}/downloads", registry.base),
-        )
-        .env("DEPVET_OSV_BASE", &registry.base)
-        .env("DEPVET_NO_CACHE", "1")
-        .env_remove("DEPVET_JOBS")
-        .env("NO_COLOR", "1")
+        .arg("watch")
+        .arg("package-lock.json");
+    MockRegistry::apply_env(&registry.base, |key, value| match value {
+        Some(value) => {
+            watcher.env(key, value);
+        }
+        None => {
+            watcher.env_remove(key);
+        }
+    });
+    let mut child = watcher
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -9376,4 +9406,90 @@ fn maven_plan_refuses_an_oversized_fetched_pom() {
             .any(|entry| entry["reason"].as_str().unwrap().contains("4 MiB")),
         "{unresolved:?}"
     );
+}
+
+/// Overrides a suite-wide mock cannot forward: the release updater owns its own
+/// base and its own tests, and pointing it at the mock would hide a regression
+/// in `DEPVET_UPDATE_BASE` handling.
+const UNMOCKED_BASE_OVERRIDES: &[&str] = &["DEPVET_UPDATE_BASE"];
+
+/// Every `DEPVET_*_BASE` the binary reads must be forwarded to the mock, or a
+/// test silently asks the real registry. This walks `src/` so a newly added
+/// override cannot be forgotten in the helpers.
+fn base_overrides_read_by_src() -> Vec<String> {
+    fn walk(directory: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(directory).expect("read src") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path).expect("read source");
+                for (index, _) in source.match_indices("\"DEPVET_") {
+                    let rest = &source[index + 1..];
+                    let Some(end) = rest.find('"') else { continue };
+                    let name = &rest[..end];
+                    if name.ends_with("_BASE") && !found.iter().any(|seen| seen == name) {
+                        found.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
+    found.sort();
+    found
+}
+
+#[test]
+fn every_base_override_read_in_src_is_set_by_the_mock_helpers() {
+    let forwarded: Vec<String> = MockRegistry::base_env("http://127.0.0.1:1")
+        .into_iter()
+        .map(|(key, _)| key.to_string())
+        .collect();
+    let missing: Vec<String> = base_overrides_read_by_src()
+        .into_iter()
+        .filter(|name| {
+            !forwarded.contains(name) && !UNMOCKED_BASE_OVERRIDES.contains(&name.as_str())
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "these overrides are read by src/ but not forwarded to the mock registry: {missing:?}"
+    );
+
+    // A developer with a broken bundle on the box must not turn the whole
+    // suite into exit 3.
+    let mut removed = Vec::new();
+    MockRegistry::apply_env("http://127.0.0.1:1", |key, value| {
+        if value.is_none() {
+            removed.push(key.to_string());
+        }
+    });
+    for name in ["DEPVET_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        assert!(
+            removed.iter().any(|key| key == name),
+            "{name} is inherited by every test invocation"
+        );
+    }
+}
+
+/// A CA bundle that cannot be read is a tool error, not a silent fallback to
+/// the bundled roots: trusting the wrong roots is what `DEPVET_CA_BUNDLE`
+/// exists to fix.
+#[test]
+fn unreadable_ca_bundle_is_a_tool_error_not_a_verdict() {
+    let directory = tempfile::tempdir().unwrap();
+    let bundle = directory.path().join("bundle.pem");
+    std::fs::write(&bundle, "no certificate here").unwrap();
+    let registry = MockRegistry::start(HashMap::new());
+    registry
+        .command_with(&[("DEPVET_CA_BUNDLE", bundle.to_str().unwrap())])
+        .args(["npm", "chalk@5.3.0"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("DEPVET_CA_BUNDLE"));
 }

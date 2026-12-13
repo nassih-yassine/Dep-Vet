@@ -634,6 +634,16 @@ before connecting. The full rules are in
 [SECURITY.md](SECURITY.md#outbound-url-policy). Development overrides require
 `DEPVET_ALLOW_INSECURE_BASES=1` or `--dev-registry`.
 
+TLS verification follows the machine instead of a frozen root list: the OS trust
+store by default, so a corporate TLS-inspecting proxy works without flags.
+`DEPVET_CA_BUNDLE` names a PEM bundle to trust instead, and `SSL_CERT_FILE` is
+honoured when it is unset. A specific bundle **replaces** the store rather than
+extending it, so include the public roots the machine needs. A bundle that
+cannot be read or holds no certificate fails the check (exit `3`) and never
+falls back to the bundled roots; `mcp` reports it as a tool error, `watch` keeps
+running, and the agent hook fails open unless `--strict`. Verification cannot
+be disabled.
+
 ## Install
 
 **npm**
@@ -799,7 +809,7 @@ workflow, and scans the MCP configs on every push. The generated
 |---|---|
 | `src/cli.rs` | clap surface |
 | `src/model.rs` | specs, severity, findings, reports |
-| `src/signals.rs` | the pure rule set: metadata in, findings out |
+| `src/signals/` | the pure rule set: metadata in, findings out |
 | `src/lockfile.rs` | lockfile parsing, git-ref diff, Maven tree text |
 | `src/plan.rs`, `src/maven_plan.rs` | npm and Maven tree resolution |
 | `src/registry.rs`, `src/pypi.rs`, `src/crates.rs` | npm, PyPI, crates.io clients |

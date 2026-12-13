@@ -87,6 +87,29 @@ require executing untrusted package code, which dep-vet deliberately never does.
 - It does not verify Sigstore signatures during an audit; `inspect npm` verifies
   them offline, and its report says exactly what was checked.
 
+## TLS trust roots
+
+Certificate verification follows the machine, not a frozen bundle. Roots are
+picked in this order:
+
+1. `DEPVET_CA_BUNDLE`: a PEM bundle to trust instead. Highest priority, so one
+   tool can be pointed at a private CA without touching the machine.
+2. `SSL_CERT_FILE`: the OpenSSL-compatible location, honoured when the explicit
+   bundle is unset or empty.
+3. The OS trust store, via `rustls-platform-verifier`, which is where a
+   corporate TLS-inspecting proxy installs its CA.
+
+A specific bundle replaces the store rather than adding to it: the bundle must
+also carry the public roots the machine needs, or public registry handshakes
+fail.
+
+Verification is never disabled: there is no flag, variable, or build feature
+that accepts an invalid certificate. A bundle that cannot be read, or that
+holds no `CERTIFICATE` section, fails the check and leaves the client trusting
+nothing; it never falls back to the bundled roots. `audit`, `lock`, and the
+single-package commands exit `3`, `mcp` returns a tool error, `watch` keeps
+running, and the agent hook fails open unless `--strict` is set.
+
 ## Outbound URL policy
 
 Registry JSON is untrusted input. Before dep-vet fetches an archive or a
