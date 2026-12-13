@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **An advisory outage is `not checked`, not a finding.** OSV unreachable, or
+  exploit data missing, now appears under `not checked` with the reason in the
+  JSON `notes` array; the run still exits 1.
 - **Each message prints once and lines fit 80 columns.** The stderr copy of
   the unofficial-registry banner is gone, two advisories fixed in the same
   release produce one action, and finding detail wraps at 80 columns.

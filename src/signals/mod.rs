@@ -86,6 +86,8 @@ pub fn report_with_policy(
     if established {
         findings.retain(|finding| finding.id != "typosquat");
     }
+    let mut not_checked = profile.not_checked();
+    let mut notes: Vec<String> = Vec::new();
     match advisories {
         Some(list) => {
             findings.extend(advisory_findings(&list.advisories));
@@ -93,7 +95,8 @@ pub fn report_with_policy(
                 findings.push(advisories_hidden(list.hidden));
             }
             if let Some(error) = &list.threat_error {
-                findings.push(threat_data_unavailable(error));
+                not_checked.push("exploit data (source unavailable)");
+                notes.push(format!("exploit data unavailable: {error}"));
             }
             if let Some(age) = list.stale_seconds {
                 findings.push(Finding {
@@ -115,7 +118,13 @@ pub fn report_with_policy(
             }
         }
         None if !profile.advisories => findings.push(advisory_coverage_missing(ecosystem)),
-        None => findings.push(advisory_check_unavailable()),
+        None => {
+            not_checked.push("advisories (source unavailable)");
+            notes.push(
+                "OSV could not be reached, so this report says nothing about known vulnerabilities"
+                    .to_string(),
+            );
+        }
     }
     // A low score alone is not evidence about this release: it describes the
     // repository. Pair it with a publisher change, which is what makes the
@@ -144,7 +153,6 @@ pub fn report_with_policy(
 
     // A registry that reports no publish date cannot support the freshness
     // rules; say so instead of letting silence read as "freshness checked".
-    let mut not_checked = profile.not_checked();
     if profile.freshness && meta.published_at.is_none() && !not_checked.contains(&"freshness") {
         not_checked.push("freshness");
     }
@@ -184,6 +192,7 @@ pub fn report_with_policy(
         upgrades,
         dependency_paths: Vec::new(),
         findings,
+        notes,
     }
 }
 
@@ -737,24 +746,6 @@ fn policy_findings(
     findings
 }
 
-fn threat_data_unavailable(error: &str) -> Finding {
-    Finding {
-        id: "threat-data-unavailable",
-        severity: Severity::Info,
-        title: "exploit data unavailable".to_string(),
-        detail: format!(
-            "{error}; the advisories are still reported, but exploit data is incomplete"
-        ),
-        allowed: false,
-        baselined: false,
-        evidence: vec![Evidence {
-            label: "CISA KEV catalog".to_string(),
-            value: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog".to_string(),
-            url: Some("https://www.cisa.gov/known-exploited-vulnerabilities-catalog".to_string()),
-        }],
-    }
-}
-
 fn advisory_coverage_missing(ecosystem: Ecosystem) -> Finding {
     Finding {
         id: "advisory-coverage-missing",
@@ -808,26 +799,6 @@ pub fn advisories_hidden(hidden: usize) -> Finding {
                 "{hidden} additional advisories were not fetched; dep-vet shows at most {MAX_ADVISORIES} per package. Review OSV before installing"
             )
         },
-        allowed: false,
-        baselined: false,
-        evidence: vec![Evidence {
-            label: "OSV".to_string(),
-            value: "https://osv.dev".to_string(),
-            url: Some("https://osv.dev".to_string()),
-        }],
-    }
-}
-
-/// OSV unreachable: say so instead of implying the package is advisory-free.
-pub fn advisory_check_unavailable() -> Finding {
-    Finding {
-        id: "advisory-check-unavailable",
-        // Not a clean run: the report says nothing about known vulnerabilities.
-        // WARN makes it visible and fails the default `--fail-on warn` gate.
-        severity: Severity::Warn,
-        title: "advisory check unavailable".to_string(),
-        detail: "OSV could not be reached, so this report says nothing about known vulnerabilities"
-            .to_string(),
         allowed: false,
         baselined: false,
         evidence: vec![Evidence {

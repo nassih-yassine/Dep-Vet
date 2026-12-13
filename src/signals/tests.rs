@@ -856,27 +856,38 @@ fn a_profile_can_switch_a_signal_off_and_say_so() {
     assert!(!findings.iter().any(|finding| finding.id == "typosquat"));
 
     let report = report(meta, Ecosystem::Npm, None, None, &[], partial, NOW);
-    assert_eq!(
-        report.not_checked,
-        vec!["typosquat", "scorecard", "license"]
-    );
+    for expected in [
+        "typosquat",
+        "scorecard",
+        "license",
+        "advisories (source unavailable)",
+    ] {
+        assert!(
+            report.not_checked.contains(&expected),
+            "{:?}",
+            report.not_checked
+        );
+    }
 }
 
 #[test]
 fn go_reports_its_missing_signals_and_suppresses_repository_noise() {
     let report = report(meta(), Ecosystem::Go, None, None, &[], Profile::GO, NOW);
-    assert_eq!(
-        report.not_checked,
-        vec![
-            "execution",
-            "maintainers",
-            "repository",
-            "downloads",
-            "dependency history",
-            "scorecard",
-            "license"
-        ]
-    );
+    for expected in [
+        "execution",
+        "maintainers",
+        "repository",
+        "downloads",
+        "dependency history",
+        "scorecard",
+        "license",
+    ] {
+        assert!(
+            report.not_checked.contains(&expected),
+            "{expected}: {:?}",
+            report.not_checked
+        );
+    }
     assert!(
         !report
             .findings
@@ -923,10 +934,13 @@ fn an_sdist_only_pypi_release_is_a_build_warning() {
 #[test]
 fn pypi_reports_its_missing_signals() {
     let report = report(meta(), Ecosystem::Pypi, None, None, &[], Profile::PYPI, NOW);
-    assert_eq!(
-        report.not_checked,
-        vec!["maintainers", "downloads", "scorecard", "license"]
-    );
+    for expected in ["maintainers", "downloads", "scorecard", "license"] {
+        assert!(
+            report.not_checked.contains(&expected),
+            "{expected}: {:?}",
+            report.not_checked
+        );
+    }
     assert_eq!(report.ecosystem, Ecosystem::Pypi);
 }
 
@@ -1435,17 +1449,36 @@ fn a_low_advisory_is_informational() {
     assert_eq!(report.exit_code(), 0);
 }
 
+/// An outage is missing information, not a finding: it belongs in
+/// `not_checked`, and the run still exits 1.
 #[test]
-fn an_unreachable_osv_is_never_a_clean_run() {
+fn an_advisory_outage_is_not_a_finding() {
     let report = report(meta(), Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
     assert_eq!(
         report.exit_code(),
         1,
         "a report without advisories is not clean"
     );
-    assert_eq!(report.findings.len(), 1);
-    assert_eq!(report.findings[0].id, "advisory-check-unavailable");
-    assert_eq!(report.findings[0].severity, Severity::Warn);
+    assert!(
+        report.findings.is_empty(),
+        "an outage is not evidence about the package: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .not_checked
+            .contains(&"advisories (source unavailable)"),
+        "{:?}",
+        report.not_checked
+    );
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("nothing about known vulnerabilities")),
+        "{:?}",
+        report.notes
+    );
 }
 
 #[test]
@@ -1543,13 +1576,21 @@ fn failed_exploit_lookup_is_info_and_does_not_fail_the_run() {
         NOW,
     );
     assert_eq!(report.exit_code(), 2, "the advisory still decides the exit");
-    let note = report
-        .findings
-        .iter()
-        .find(|finding| finding.id == "threat-data-unavailable")
-        .expect("a failed lookup must be disclosed");
-    assert_eq!(note.severity, Severity::Info);
-    assert!(note.detail.contains("CISA KEV: boom"));
+    assert!(
+        report
+            .not_checked
+            .contains(&"exploit data (source unavailable)"),
+        "{:?}",
+        report.not_checked
+    );
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("CISA KEV: boom")),
+        "a failed lookup must be disclosed: {:?}",
+        report.notes
+    );
 }
 
 #[test]

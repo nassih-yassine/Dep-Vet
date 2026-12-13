@@ -4118,7 +4118,9 @@ fn a_failed_exploit_lookup_is_disclosed_without_hiding_the_advisory() {
         .stdout(predicate::str::contains(
             "GHSA-test-0001 affects this version",
         ))
-        .stdout(predicate::str::contains("exploit data unavailable"))
+        .stdout(predicate::str::contains(
+            "exploit data (source unavailable)",
+        ))
         .stdout(predicate::str::contains("is exploited in the wild").not());
 }
 
@@ -4354,8 +4356,8 @@ fn advisory_failure_is_reported_and_fails_the_default_gate() {
         .args(["npm", "offline-osv-pkg"])
         .assert()
         .code(1)
-        .stdout(predicate::str::contains("advisory check unavailable"))
-        .stdout(predicate::str::contains("says nothing about"));
+        .stdout(predicate::str::contains("no findings"))
+        .stdout(predicate::str::contains("advisories (source unavailable)"));
 }
 
 #[test]
@@ -5951,12 +5953,19 @@ fn a_failed_osv_batch_marks_every_package_incomplete() {
     let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
     for package in value["packages"].as_array().unwrap() {
         assert!(
-            package["findings"]
+            package["not_checked"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|finding| finding["id"] == "advisory-check-unavailable"),
+                .any(|entry| entry == "advisories (source unavailable)"),
             "{} must say the check did not run: {package}",
+            package["name"]
+        );
+        assert!(
+            package["notes"].as_array().unwrap().iter().any(|note| note
+                .as_str()
+                .is_some_and(|note| note.contains("nothing about known vulnerabilities"))),
+            "{} must keep the reason: {package}",
             package["name"]
         );
     }

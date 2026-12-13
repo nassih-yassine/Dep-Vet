@@ -1365,6 +1365,8 @@ mod tests {
             findings,
             scorecard: None,
             license: None,
+
+            notes: Vec::new(),
         }
     }
 
