@@ -1510,16 +1510,36 @@ fn mcp_vet_lockfile_change_audits_added_packages() {
     let _ = child.wait();
 }
 
+/// Repo-pointer variables a surrounding git process (a hook exports
+/// `GIT_DIR`) would otherwise let override discovery from the temp repo,
+/// mutating the hook's repository instead. Mirrors `GIT_ENV_TO_CLEAR`
+/// in src/lockfile.rs.
+const GIT_ENV_TO_CLEAR: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_WORK_TREE",
+];
+
+fn git_command(directory: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.current_dir(directory);
+    for variable in GIT_ENV_TO_CLEAR {
+        command.env_remove(variable);
+    }
+    command
+}
+
 fn git_lock_repo(name: &str, base: &str, working: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let lock = directory.path().join(name);
     std::fs::write(&lock, base).unwrap();
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .args(args)
-            .current_dir(directory.path())
-            .status()
-            .unwrap();
+        let status = git_command(directory.path()).args(args).status().unwrap();
         assert!(status.success(), "git {args:?}");
     };
     git(&["init", "-q"]);
@@ -4220,9 +4240,8 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) {
-        let output = std::process::Command::new("git")
+        let output = git_command(self.path())
             .args(args)
-            .current_dir(self.path())
             .output()
             .expect("git runs");
         assert!(
@@ -8083,16 +8102,19 @@ fn run_pre_commit(
         stub_dir.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    std::process::Command::new("sh")
+    let mut command = std::process::Command::new("sh");
+    command
         .arg(format!(
             "{}/.githooks/pre-commit",
             env!("CARGO_MANIFEST_DIR")
         ))
         .current_dir(repo.path())
         .env("PATH", path)
-        .env("LOG", log)
-        .output()
-        .unwrap()
+        .env("LOG", log);
+    for variable in GIT_ENV_TO_CLEAR {
+        command.env_remove(variable);
+    }
+    command.output().unwrap()
 }
 
 #[cfg(unix)]

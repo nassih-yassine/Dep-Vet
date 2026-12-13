@@ -12,6 +12,13 @@ fi
 
 cd "$(git rev-parse --show-toplevel)"
 
+# Git exports GIT_DIR and friends to hooks; the test suite spawns git in
+# temp repos, where those variables would point discovery (and commits)
+# at this repository instead. The hook itself no longer needs them.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+    GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    GIT_PREFIX GIT_NAMESPACE
+
 echo "dep-vet pre-push: cargo fmt --check"
 cargo fmt --all -- --check
 
