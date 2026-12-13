@@ -89,11 +89,23 @@ pub fn package_summary(report: &PackageReport) -> String {
     }
     lines.push("Direct packages only; transitive dependencies were not checked.".to_string());
     let mut text = lines.join("\n");
-    if text.len() > 20_000 {
-        text.truncate(20_000);
-        text.push_str("\n_truncated_");
-    }
+    clip_summary(&mut text);
     text
+}
+
+/// MCP clients get a bounded summary. The cut must land on a char boundary: a
+/// multibyte advisory summary must not panic the server.
+fn clip_summary(text: &mut String) {
+    const LIMIT: usize = 20_000;
+    if text.len() <= LIMIT {
+        return;
+    }
+    let mut end = LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str("\n_truncated_");
 }
 
 /// Parses the ecosystem/name/version arguments shared by `vet_package` and
@@ -307,4 +319,24 @@ pub fn run_mcp_lockfile(
         result["isError"] = serde_json::json!(true);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An advisory summary can be multibyte. Byte 20,000 landed inside `é`
+    /// and `String::truncate` panicked instead of answering the client.
+    #[test]
+    fn mcp_truncation_respects_a_char_boundary() {
+        let mut text = "a".repeat(19_999);
+        text.push_str(&"é".repeat(10));
+        clip_summary(&mut text);
+        assert!(text.ends_with("_truncated_"), "{text:?}");
+        assert_eq!(
+            text.len() - "\n_truncated_".len(),
+            19_999,
+            "the cut must not split a character"
+        );
+    }
 }

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **An MCP summary cuts on a character boundary.** A multibyte advisory summary
+  longer than 20 KB used to panic the server instead of answering the client.
+
 - **A same-version tarball swap is a new dependency.** The lockfile diff now
   compares the resolved URL and integrity as well as `name@version`, so
   re-published bytes are audited again. An npm entry whose `name` disagrees
