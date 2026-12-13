@@ -207,6 +207,15 @@ pub fn run(strict: bool) -> anyhow::Result<u8> {
     let mut stdin = std::io::stdin().take(dep_vet::hook::MAX_STDIN_BYTES + 1);
     let mut body = String::new();
     let _ = stdin.read_to_string(&mut body);
+    // The request was cut before its JSON ended, so no command was read and
+    // no install was vetted. That is exit 3, never "nothing to install".
+    if body.len() as u64 > dep_vet::hook::MAX_STDIN_BYTES {
+        let decision = dep_vet::hook::decide(3, None, strict);
+        if let Some(output) = dep_vet::hook::render(&decision) {
+            println!("{output}");
+        }
+        return Ok(0);
+    }
     let Some(command) = dep_vet::hook::read_command(&body) else {
         return Ok(0);
     };
