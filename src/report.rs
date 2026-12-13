@@ -221,7 +221,7 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
                 paint(&label, label_color, color),
                 finding.title
             ));
-            for line in wrap(&finding.detail, 92) {
+            for line in wrap(&finding.detail, 72) {
                 out.push_str(&format!("        {line}\n"));
             }
             for evidence in &finding.evidence {
@@ -318,9 +318,15 @@ fn render_advice(
 ) -> String {
     let mut out = String::from("  what to do\n");
     let current = leading_number(version);
+    // Several advisories can name the same release; the user needs the action
+    // once, not once per advisory.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for upgrade in upgrades {
         if let Some(replacement) = &upgrade.replace_with {
+            if !seen.insert(format!("replace:{replacement}")) {
+                continue;
+            }
             out.push_str(&format!("    use {replacement} instead\n"));
             if let Some(command) = replace_command(ecosystem, name, replacement) {
                 out.push_str(&format!("      {command}\n"));
@@ -332,6 +338,9 @@ fn render_advice(
             // The version to act on is the one that closes every advisory, not
             // the first one OSV listed.
             let target = upgrade.target().unwrap_or_default();
+            if !seen.insert(format!("fixed:{target}")) {
+                continue;
+            }
             let others: Vec<&str> = upgrade
                 .fixed
                 .iter()
@@ -1419,6 +1428,38 @@ mod tests {
             replace_with: None,
             recommended: None,
         }
+    }
+
+    #[test]
+    fn human_report_lines_fit_80_columns() {
+        let mut report = report_with_upgrades(vec![upgrade(&["2.0.1"], None)], "1.0.0");
+        report.name = "crossenv".to_string();
+        report.version = "0.0.2-security".to_string();
+        report.findings = vec![finding(Severity::High)];
+        let out = render_human(&report, false);
+        let long: Vec<&str> = out
+            .lines()
+            .filter(|line| line.chars().count() > 80)
+            .collect();
+        assert!(long.is_empty(), "lines over 80 columns: {long:#?}\n{out}");
+    }
+
+    /// Two advisories fixed in the same release are one action, not two
+    /// copies of the same command.
+    #[test]
+    fn the_fix_advice_prints_once_per_target() {
+        let report = report_with_upgrades(
+            vec![upgrade(&["1.0.5"], None), upgrade(&["1.0.5"], None)],
+            "1.0.0",
+        );
+        let out = render_human(&report, false);
+        assert_eq!(out.matches("what to do").count(), 1, "{out}");
+        assert_eq!(out.matches("fixed in 1.0.5").count(), 1, "{out}");
+        assert_eq!(
+            out.matches("npm install evil-pkg@1.0.5").count(),
+            1,
+            "{out}"
+        );
     }
 
     #[test]

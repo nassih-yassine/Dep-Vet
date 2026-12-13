@@ -591,6 +591,32 @@ fn guard_audits_named_packages() {
     );
 }
 
+/// The report carries the banner; a second copy on stderr is noise that
+/// duplicates a fact the user already sees.
+#[test]
+fn the_unofficial_registry_banner_prints_once() {
+    let package = PackageFixture::clean("banner-target");
+    let registry = registry_with(&[package], None);
+    let output = registry
+        .command()
+        .args(["npm", "banner-target"])
+        .assert()
+        .code(0)
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.matches("UNOFFICIAL REGISTRY").count(),
+        1,
+        "the report must carry exactly one banner:\n{stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.to_ascii_lowercase().contains("unofficial registry"),
+        "stderr must not repeat the banner: {stderr}"
+    );
+}
+
 #[test]
 fn guard_blocks_typosquats() {
     let package = PackageFixture::clean("expresss");
@@ -4329,9 +4355,7 @@ fn advisory_failure_is_reported_and_fails_the_default_gate() {
         .assert()
         .code(1)
         .stdout(predicate::str::contains("advisory check unavailable"))
-        .stdout(predicate::str::contains(
-            "says nothing about known vulnerabilities",
-        ));
+        .stdout(predicate::str::contains("says nothing about"));
 }
 
 #[test]
@@ -4856,10 +4880,8 @@ fn lock_flags_a_typosquat_of_an_existing_dependency() {
         .args(["lock", "package-lock.json", "--base", "HEAD"])
         .assert()
         .code(2)
-        .stdout(predicate::str::contains(
-            "name is close to a package you already use",
-        ))
-        .stdout(predicate::str::contains("already in your lockfile"));
+        .stdout(predicate::str::contains("name is close to a package"))
+        .stdout(predicate::str::contains("lockfile"));
 }
 
 #[test]
@@ -4908,10 +4930,8 @@ fn npm_uses_the_nearest_lockfile_for_typosquat_context() {
         .args(["npm", "crossenv"])
         .assert()
         .code(2)
-        .stdout(predicate::str::contains(
-            "name is close to a package you already use",
-        ))
-        .stdout(predicate::str::contains("already in your lockfile"));
+        .stdout(predicate::str::contains("name is close to a package"))
+        .stdout(predicate::str::contains("lockfile"));
 }
 
 #[test]
@@ -4937,7 +4957,7 @@ fn no_local_flag_falls_back_to_the_seed_list() {
         .stdout(predicate::str::contains(
             "name is close to a popular package",
         ))
-        .stdout(predicate::str::contains("already in your lockfile").not());
+        .stdout(predicate::str::contains("lockfile").not());
 }
 
 const PYPI_WHEEL: &str = r#"{
@@ -7110,13 +7130,12 @@ fn dev_overrides_require_the_gate_and_are_marked_in_reports() {
         .args(["npm", "pkg-a", "--json"])
         .assert()
         .code(0)
-        .stderr(predicate::str::contains("unofficial registry"))
         .get_output()
         .stdout
         .clone();
     let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(value["unofficial_registry"], true);
-    let stderr = String::from_utf8(
+    let stdout = String::from_utf8(
         registry
             .command()
             .env("DEPVET_ALLOW_INSECURE_BASES", "1")
@@ -7124,11 +7143,11 @@ fn dev_overrides_require_the_gate_and_are_marked_in_reports() {
             .assert()
             .code(0)
             .get_output()
-            .stderr
+            .stdout
             .clone(),
     )
     .unwrap();
-    assert_eq!(stderr.matches("unofficial registry").count(), 1, "{stderr}");
+    assert_eq!(stdout.matches("UNOFFICIAL REGISTRY").count(), 1, "{stdout}");
 
     registry
         .command()

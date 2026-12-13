@@ -49,7 +49,6 @@ fn main() -> ExitCode {
         eprintln!("dep-vet could not start the check; this is not a verdict (exit {TOOL_ERROR}).");
         return ExitCode::from(TOOL_ERROR);
     }
-    dep_vet::netpolicy::warn_once();
     match execute(&cli) {
         Ok(code) => {
             dep_vet::update::maybe_hint(&cli, code);
