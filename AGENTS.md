@@ -192,8 +192,19 @@ pre-push hook plus CI on every push.
 
 - `cargo-dist` owns `.github/workflows/release.yml`, `dist-workspace.toml`, and
   the `[profile.dist]` section of `Cargo.toml`. Change config in
-  `dist-workspace.toml`, then run `dist generate`; never hand-edit the generated
-  workflow. Validate with `dist plan`.
+  `dist-workspace.toml` (including the action pins under
+  `[dist.github-action-commits]`), then run `dist generate`. Validate with
+  `dist plan`.
+- `release.yml` is generated **and then hand-edited**: `allow-dirty = ["ci"]` in
+  `dist-workspace.toml` exists for exactly that. Only these edits are allowed:
+  the workflow-level and per-job `permissions:` blocks (workflow-level
+  `contents: read`; write only where a job publishes or attests) and the
+  comments above them. Re-apply them after every `dist generate`; a regenerate
+  that drops them is a regression, not a merge blocker to argue about. Do not
+  hand-edit the action pins — they come from `[dist.github-action-commits]`.
+  `tests/docs.rs::release_workflow_keeps_its_least_privilege_edits` enforces
+  the result: no `write-all`, every `uses:` on a 40-hex sha, and
+  `contents: write` only in `host`.
 - A release is a tag `vX.Y.Z` matching the version in `Cargo.toml`. The workflow
   builds archives plus shell and PowerShell installers and publishes them.
 - Tagging publishes publicly and cannot be quietly undone: ask before tagging.

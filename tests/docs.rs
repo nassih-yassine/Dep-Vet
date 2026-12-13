@@ -280,3 +280,90 @@ fn backticked_tokens(line: &str) -> Vec<&str> {
     }
     tokens
 }
+
+/// `release.yml` is generated, then hand-edited for least-privilege job
+/// permissions. Those edits are the security boundary, so they are checked
+/// rather than trusted: a regenerate that drops them must fail here.
+#[test]
+fn release_workflow_keeps_its_least_privilege_edits() {
+    let body = read(".github/workflows/release.yml");
+    assert!(
+        !body.contains("write-all"),
+        "release.yml must not grant write-all"
+    );
+    assert!(
+        body.lines().any(|line| line == "permissions:"),
+        "release.yml has no workflow-level permissions block"
+    );
+
+    let jobs = jobs_of(&body);
+    assert_eq!(
+        jobs.len(),
+        5,
+        "expected five jobs, found {:?}",
+        jobs.iter().map(|(name, _)| name).collect::<Vec<_>>()
+    );
+
+    for (name, block) in &jobs {
+        for line in block.lines() {
+            let trimmed = line.trim();
+            let Some(reference) = trimmed
+                .strip_prefix("- uses: ")
+                .or_else(|| trimmed.strip_prefix("uses: "))
+            else {
+                continue;
+            };
+            let reference = reference.split_whitespace().next().unwrap_or_default();
+            let sha = reference
+                .rsplit_once('@')
+                .map(|(_, sha)| sha)
+                .unwrap_or_default();
+            assert!(
+                sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+                "{name} uses {reference}, which is not pinned to a commit sha"
+            );
+        }
+    }
+
+    let writers: Vec<&str> = jobs
+        .iter()
+        .filter(|(_, block)| block.contains("\"contents\": \"write\""))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        writers,
+        ["host"],
+        "only the publishing job may write contents, got {writers:?}"
+    );
+}
+
+/// The top-level `jobs:` block, split into `(name, body)` pairs.
+fn jobs_of(workflow: &str) -> Vec<(String, String)> {
+    let mut jobs: Vec<(String, String)> = Vec::new();
+    let mut in_jobs = false;
+    for line in workflow.lines() {
+        if line == "jobs:" {
+            in_jobs = true;
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        if !line.starts_with(' ') && !line.is_empty() {
+            break;
+        }
+        let is_job_name = line
+            .strip_prefix("  ")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .is_some_and(|name| !name.is_empty() && !name.contains(' ') && !name.starts_with(' '));
+        if is_job_name {
+            jobs.push((line.trim().trim_end_matches(':').to_string(), String::new()));
+            continue;
+        }
+        if let Some((_, body)) = jobs.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    jobs
+}
