@@ -1633,6 +1633,37 @@ mod tests {
     }
 
     #[test]
+    fn an_attestation_url_on_a_non_npm_host_is_not_fetched() {
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                counter.fetch_add(1, Ordering::SeqCst);
+                use std::io::Write as _;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+
+        let http = HttpClient::for_test(None);
+        let attestations = Attestations {
+            url: Some(format!("https://127.0.0.1:{port}/attestation")),
+            provenance: None,
+        };
+        let inspection = inspect_attestations(Some(&http), Some(&attestations), None);
+        assert!(inspection.claims.is_none());
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "a registry-supplied host outside npm's allowlist was contacted"
+        );
+    }
+
+    #[test]
     fn the_parse_limit_bounds_concurrent_packument_work() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let limit = Arc::new(ParseLimit::new());

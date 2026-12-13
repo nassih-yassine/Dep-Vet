@@ -79,13 +79,7 @@ impl NugetClient {
             .http
             .get(&self.registration_url(&id))
             .ok()
-            .map(|body| {
-                parse_registration(&body, |url| {
-                    self.http
-                        .get_trusted(crate::model::Ecosystem::NuGet, url)
-                        .ok()
-                })
-            })
+            .map(|body| parse_registration(&body, |url| registration_page(&self.http, url)))
             .unwrap_or_default();
 
         parse_versions(spec, &body, &registration, &flat_url)
@@ -214,6 +208,12 @@ fn parse_versions(
         scorecard: None,
         license: release.and_then(|release| release.license.clone()),
     })
+}
+
+/// A registration page is a registry-supplied URL, so it goes through the same
+/// host/address/redirect policy as an archive. A failure stays best effort.
+fn registration_page(http: &HttpClient, url: &str) -> Option<String> {
+    http.get_trusted(crate::model::Ecosystem::NuGet, url).ok()
 }
 
 #[derive(Debug, Default)]
@@ -479,6 +479,35 @@ mod tests {
         assert_eq!(
             meta.first_published_at,
             date::parse_timestamp("2020-01-01T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn a_registration_page_on_a_non_nuget_host_is_not_fetched() {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                counter.fetch_add(1, Ordering::SeqCst);
+                use std::io::Write as _;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+
+        let http = HttpClient::for_test(None);
+        let page = registration_page(&http, &format!("https://127.0.0.1:{port}/page"));
+        assert!(page.is_none());
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "a registration page outside api.nuget.org was contacted"
         );
     }
 

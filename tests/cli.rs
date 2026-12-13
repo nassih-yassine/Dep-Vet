@@ -2952,6 +2952,9 @@ fn proxy_environment_variables_cannot_bypass_the_dns_filter() {
             ("HTTPS_PROXY", "http://127.0.0.1:1"),
             ("ALL_PROXY", "http://127.0.0.1:1"),
         ])
+        // A host's NO_PROXY often contains 127.0.0.1 and would hide the bug.
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
         .args(["npm", "plain-pkg"])
         .assert()
         .code(0);
