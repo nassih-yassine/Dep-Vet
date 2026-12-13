@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`plan` reads npm range syntax.** Space-separated comparators, hyphen
+  ranges, `x` wildcards, and a bare `1.2` (1.2.x, not `^1.2`) resolve instead of
+  failing or selecting the wrong line.
 - **A pinned Maven version no longer rewrites the project's history.** The
   latest release, previous release, and recent-release count come from the
   artifact's unfiltered history; first-published already did.

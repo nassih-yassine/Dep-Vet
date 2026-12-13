@@ -122,7 +122,87 @@ fn range_matches(range: &str, version: &Version) -> bool {
         .split("||")
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .any(|part| VersionReq::parse(part).is_ok_and(|req| req.matches(version)))
+        .any(|part| {
+            npm_requirement(part)
+                .and_then(|requirement| VersionReq::parse(&requirement).ok())
+                .is_some_and(|requirement| requirement.matches(version))
+        })
+}
+
+/// Translate npm range syntax into Cargo's: space-separated comparators,
+/// hyphen ranges, and partial bare versions (`1.2` means 1.2.x, not `^1.2`).
+fn npm_requirement(part: &str) -> Option<String> {
+    let tokens: Vec<&str> = part.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    if tokens.len() == 3 && tokens[1] == "-" {
+        return Some(format!(
+            ">={}, <={}",
+            npm_version(">=", tokens[0])?,
+            npm_version("<=", tokens[2])?
+        ));
+    }
+
+    let mut comparators: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let (operator, rest) = split_operator(tokens[index]);
+        let version = if rest.is_empty() {
+            index += 1;
+            *tokens.get(index)?
+        } else {
+            rest
+        };
+        comparators.push(format!("{operator}{}", npm_version(operator, version)?));
+        index += 1;
+    }
+    Some(comparators.join(", "))
+}
+
+fn split_operator(token: &str) -> (&str, &str) {
+    for operator in [">=", "<=", ">", "<", "=", "~", "^"] {
+        if let Some(rest) = token.strip_prefix(operator) {
+            return (operator, rest);
+        }
+    }
+    ("", token)
+}
+
+fn npm_version(operator: &str, raw: &str) -> Option<String> {
+    let raw = raw.strip_prefix('v').unwrap_or(raw);
+    if raw.is_empty() {
+        return None;
+    }
+    let raw = raw.replace(['x', 'X'], "*");
+    let (core, suffix) = match raw.find(['-', '+']) {
+        Some(index) => (&raw[..index], &raw[index..]),
+        None => (raw.as_str(), ""),
+    };
+    let segments: Vec<&str> = core.split('.').collect();
+    if segments.is_empty() || segments.len() > 3 || segments.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    let wildcard = segments.iter().position(|segment| *segment == "*");
+    let version = match wildcard {
+        Some(index) => {
+            if segments[index..].iter().any(|segment| *segment != "*") {
+                return None;
+            }
+            let mut prefix = segments[..index].to_vec();
+            prefix.push("*");
+            prefix.join(".")
+        }
+        None if operator.is_empty() || operator == "=" => {
+            if segments.len() < 3 {
+                format!("{core}.*")
+            } else {
+                core.to_string()
+            }
+        }
+        None => core.to_string(),
+    };
+    Some(format!("{version}{suffix}"))
 }
 
 fn parsed_versions(packument: &PlanPackument) -> Vec<(Version, &String)> {
@@ -543,5 +623,26 @@ mod tests {
             "git+https://example.test/repo.git",
             &version
         ));
+    }
+
+    /// npm range grammar is not Cargo's: comparators are space-separated,
+    /// hyphen ranges exist, and a partial version means a wildcard.
+    #[test]
+    fn npm_range_syntax_is_translated_before_parsing() {
+        let v = |text: &str| Version::parse(text).unwrap();
+        assert!(range_matches(">=1.0.0 <2.0.0", &v("1.5.0")));
+        assert!(!range_matches(">=1.0.0 <2.0.0", &v("2.0.0")));
+
+        assert!(range_matches("1.2.3 - 2.3.4", &v("2.0.0")));
+        assert!(!range_matches("1.2.3 - 2.3.4", &v("2.3.5")));
+
+        // `1.2` is 1.2.x in npm; Cargo would read it as `^1.2`.
+        assert!(range_matches("1.2", &v("1.2.9")));
+        assert!(!range_matches("1.2", &v("1.3.0")));
+
+        // A bare major is 1.x, and `x` is a wildcard.
+        assert!(range_matches("1", &v("1.9.0")));
+        assert!(range_matches("1.x", &v("1.9.0")));
+        assert!(!range_matches("1.x", &v("2.0.0")));
     }
 }
