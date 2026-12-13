@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A same-version tarball swap is a new dependency.** The lockfile diff now
+  compares the resolved URL and integrity as well as `name@version`, so
+  re-published bytes are audited again. An npm entry whose `name` disagrees
+  with the package in its `resolved` tarball is reported as not audited
+  instead of being vetted under the wrong name.
+
 - **The README leads with install and a 30-second quickstart** instead of
   burying them under the explanation, exit codes are a top-level section,
   and SECURITY.md's outbound-host list is complete (pub.dev was missing)
