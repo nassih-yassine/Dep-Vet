@@ -1004,6 +1004,30 @@ fn hook_denies_when_the_command_is_padded_past_the_pipe_buffer() {
     );
 }
 
+/// stdin past the hook's cap is "could not check", not "nothing to
+/// install": the command JSON was never read, so no install was vetted.
+#[test]
+fn hook_denies_oversized_stdin_under_strict() {
+    let package = PackageFixture::clean("expresss");
+    let registry = registry_with(&[package], None);
+    let command = format!("npm i expresss {}", "x".repeat(1_100_000));
+    let output = registry
+        .command()
+        .args(["hook", "claude", "--strict"])
+        .write_stdin(hook_input(&command))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value =
+        serde_json::from_slice(&output).expect("an oversized request must still get a decision");
+    assert_eq!(
+        value["hookSpecificOutput"]["permissionDecision"], "deny",
+        "a request the hook could not read must not read as an allow"
+    );
+}
+
 #[test]
 fn hook_ignores_agent_registry_overrides() {
     let package = PackageFixture::clean("expresss");
@@ -1148,6 +1172,52 @@ fn hook_times_out_and_allows() {
     let output = strict.assert().code(0).get_output().stdout.clone();
     let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+}
+
+/// An install the parser cannot see must be noted, not treated as "no
+/// packages". Subshells and a path-qualified binary were both silent.
+#[test]
+fn guard_notes_a_subshell_install() {
+    let registry = registry_with(&[], None);
+    for (command, needle) in [
+        ("$(npm i evil)", "subshell"),
+        ("`npm i evil`", "subshell"),
+        ("(npm i evil)", "subshell"),
+        ("/usr/bin/npm i evil", "path-qualified"),
+    ] {
+        let output = registry
+            .command()
+            .args(["guard", "--check", "--json", "--", command])
+            .assert()
+            .code(3)
+            .get_output()
+            .stdout
+            .clone();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        let notes: Vec<&str> = value["notes"]
+            .as_array()
+            .map(|notes| notes.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default();
+        assert!(
+            notes.iter().any(|note| note.contains(needle)),
+            "{command}: expected a '{needle}' note, got {notes:?}"
+        );
+    }
+
+    let output = registry
+        .command()
+        .args(["hook", "claude", "--strict"])
+        .write_stdin(hook_input("$(npm i evil)"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        value["hookSpecificOutput"]["permissionDecision"], "deny",
+        "an install inside a subshell must not read as an allow"
+    );
 }
 
 #[test]
