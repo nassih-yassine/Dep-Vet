@@ -68,6 +68,24 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
         .as_object()
         .ok_or_else(|| "package-lock.json has no `packages` map".to_string())?;
 
+    // npm records a workspace as a link entry at `node_modules/<name>` that
+    // points at the directory holding the real package. The link has no
+    // version; the target does. Resolve edges through this map so the target
+    // is reachable instead of being reported missing and orphaned.
+    let mut links: HashMap<String, String> = HashMap::new();
+    for (path, entry) in packages {
+        if path.is_empty() || entry["link"].as_bool() != Some(true) {
+            continue;
+        }
+        let Some(target) = entry["resolved"].as_str() else {
+            continue;
+        };
+        let target = link_target(path, target);
+        if packages.contains_key(&target) {
+            links.insert(path.clone(), target);
+        }
+    }
+
     let mut nodes: BTreeMap<String, DependencyNode> = BTreeMap::new();
     let mut unresolved = Vec::new();
     for (path, entry) in packages {
@@ -116,7 +134,7 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
                 continue;
             };
             for name in dependencies.keys() {
-                match resolve(packages, from, name) {
+                match resolve(packages, from, name, &links) {
                     Some(to) if nodes.contains_key(&to) => {
                         if from.is_empty() {
                             roots.push(to.clone());
@@ -177,6 +195,7 @@ fn resolve(
     packages: &serde_json::Map<String, serde_json::Value>,
     from: &str,
     name: &str,
+    links: &HashMap<String, String>,
 ) -> Option<String> {
     let mut base = from;
     loop {
@@ -186,7 +205,12 @@ fn resolve(
             format!("{base}/node_modules/{name}")
         };
         if packages.contains_key(&candidate) {
-            return Some(candidate);
+            return Some(
+                links
+                    .get(&candidate)
+                    .cloned()
+                    .unwrap_or_else(|| candidate.clone()),
+            );
         }
         if base.is_empty() {
             return None;
@@ -196,6 +220,29 @@ fn resolve(
             None => "",
         };
     }
+}
+
+/// The lockfile path a link points at. npm writes a repository-relative path
+/// (`packages/x`); a path starting with `..` is relative to the link's parent.
+fn link_target(link_path: &str, resolved: &str) -> String {
+    if !resolved.starts_with('.') {
+        return resolved.trim_start_matches("./").to_string();
+    }
+    let base = link_path
+        .rsplit_once('/')
+        .map(|(directory, _)| directory)
+        .unwrap_or("");
+    let mut parts: Vec<&str> = base.split('/').filter(|part| !part.is_empty()).collect();
+    for part in resolved.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
 }
 
 /// Build the graph for a `Cargo.lock` (v3/v4).
@@ -1423,5 +1470,40 @@ version = "2.0.0"
         assert!(rendered.contains("a@1"));
         assert!(rendered.contains("b@1"));
         assert!(rendered.contains("cycle"));
+    }
+
+    /// npm records a workspace as a `link` entry pointing at the directory
+    /// that holds the real package. Dropping the link turned the dependency
+    /// into "not in the lockfile" and left the real entry orphaned.
+    #[test]
+    fn a_workspace_link_resolves_to_its_entry() {
+        let body = r#"{
+            "lockfileVersion": 3,
+            "packages": {
+                "": {
+                    "name": "app",
+                    "version": "1.0.0",
+                    "workspaces": ["packages/x"],
+                    "dependencies": { "x": "*" }
+                },
+                "node_modules/x": { "resolved": "packages/x", "link": true },
+                "packages/x": {
+                    "name": "x",
+                    "version": "2.0.0",
+                    "dependencies": { "left-pad": "^1.0.0" }
+                },
+                "node_modules/left-pad": { "version": "1.3.0" }
+            }
+        }"#;
+        let graph = npm_from_package_lock(body).unwrap();
+        assert!(
+            graph.unresolved.is_empty(),
+            "a workspace link must resolve: {:?}",
+            graph.unresolved
+        );
+        let rendered = render_tree(&graph, "package-lock.json");
+        assert!(!rendered.contains("not in the lockfile"), "{rendered}");
+        assert!(rendered.contains("x@2.0.0"), "{rendered}");
+        assert!(rendered.contains("left-pad@1.3.0"), "{rendered}");
     }
 }

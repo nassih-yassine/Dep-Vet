@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Workspace links resolve to the package they point at.** `tree` no longer
+  reports a workspace dependency as "not in the lockfile" or leaves its real
+  entry orphaned.
 - **A `plan` tree prints each package once.** The root is no longer counted as
   its own direct dependency, so direct subtrees are not repeated and the
   `direct` count excludes the root.
