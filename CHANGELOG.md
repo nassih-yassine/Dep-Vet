@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The MCP scan sees a secret in a command line, a header, or a URL.**
+  `--token` inside a single `command` string, `--header "X-Api-Key: …"`, and
+  credentials in a URL now raise `mcp-plaintext-secret`, with the value
+  redacted.
 - **A project `.depvet.toml` cannot silence, disable, or route.** `[[allow]]`
   entries must name a finding, and `[inspect] disabled_rules` plus
   `[[registries]]` are honoured only from `--config` or

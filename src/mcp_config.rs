@@ -479,8 +479,42 @@ fn scan_text(path: &str, body: &str) -> Result<(usize, Vec<Finding>), McpConfigE
             ));
         }
 
+        if let Some(command) = &server.command
+            && let Some(flag) = argument_secret(command)
+        {
+            findings.push(finding(
+                "mcp-plaintext-secret",
+                Severity::High,
+                path,
+                name,
+                "command",
+                "secret is passed on the command line",
+                &format!(
+                    "command line '{flag}' carries a literal secret; pass it through the environment"
+                ),
+                SECRET_REFERENCE,
+                "[redacted]",
+            ));
+        }
+
         for (field, value) in &strings {
             if let Some(url) = urls(value).first() {
+                if url.password().is_some() {
+                    findings.push(finding(
+                        "mcp-plaintext-secret",
+                        Severity::High,
+                        path,
+                        name,
+                        field,
+                        "secret is in the URL",
+                        &format!(
+                            "the URL for {} carries credentials; userinfo is logged and cached",
+                            redact_url(url)
+                        ),
+                        SECRET_REFERENCE,
+                        "[redacted]",
+                    ));
+                }
                 if let Some(parameter) = query_secret(url) {
                     findings.push(finding(
                         "mcp-plaintext-secret",
@@ -569,6 +603,8 @@ fn scan_text(path: &str, body: &str) -> Result<(usize, Vec<Finding>), McpConfigE
     Ok((raw.len(), findings))
 }
 
+const HEADER_FLAGS: &[&str] = &["header", "http-header", "h"];
+
 const SECRET_FLAGS: &[&str] = &[
     "token",
     "api-key",
@@ -604,13 +640,28 @@ fn argument_secret(value: &str) -> Option<String> {
     {
         return Some("authorization".to_string());
     }
-    let tokens: Vec<&str> = value.split_whitespace().collect();
+    let tokens = shell_words(value);
     for (index, token) in tokens.iter().enumerate() {
         let (flag, inline) = match token.split_once('=') {
             Some((flag, inline)) => (flag, Some(inline)),
-            None => (*token, None),
+            None => (token.as_str(), None),
         };
         let flag = flag.trim_start_matches('-').to_ascii_lowercase();
+        // `--header "X-Api-Key: value"`: the secret is the header's value,
+        // named by the second token.
+        if HEADER_FLAGS.contains(&flag.as_str()) {
+            let Some(header) = inline
+                .map(str::to_string)
+                .or_else(|| tokens.get(index + 1).cloned())
+            else {
+                continue;
+            };
+            let name = header.split(':').next().unwrap_or(&header);
+            if looks_secret_key(&name.replace('-', "_")) {
+                return Some("header".to_string());
+            }
+            continue;
+        }
         if !SECRET_FLAGS.contains(&flag.as_str()) {
             continue;
         }
@@ -625,6 +676,36 @@ fn argument_secret(value: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Split a command line into words, honouring single and double quotes so a
+/// quoted header or token stays one value.
+fn shell_words(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for character in value.chars() {
+        match quote {
+            Some(open) => {
+                if character == open {
+                    quote = None;
+                } else {
+                    current.push(character);
+                }
+            }
+            None if character == '"' || character == '\'' => quote = Some(character),
+            None if character.is_whitespace() => {
+                if !current.is_empty() {
+                    out.push(std::mem::take(&mut current));
+                }
+            }
+            None => current.push(character),
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 fn query_secret(url: &url::Url) -> Option<String> {
@@ -1311,6 +1392,53 @@ mod tests {
         let text = format!("{findings:?}");
         assert!(text.contains("\\u{202E}"), "{text}");
         assert!(!text.contains('\u{202e}'), "{text}");
+    }
+
+    /// A whole CLI line in one `command` string is a second way to pass a
+    /// secret; only `args` was inspected.
+    #[test]
+    fn a_token_inside_one_command_string_is_flagged() {
+        let body = r#"{"mcpServers":{"s":{"command":"server --token abc123"}}}"#;
+        let (_, findings) = scan_json(body);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.id == "mcp-plaintext-secret"),
+            "{:?}",
+            ids(&findings)
+        );
+        assert!(!format!("{findings:?}").contains("abc123"));
+    }
+
+    /// `--header "X-Api-Key: ..."` keeps the secret in the second token.
+    #[test]
+    fn an_api_key_header_argument_is_flagged() {
+        let body =
+            r#"{"mcpServers":{"s":{"command":"server","args":["--header","X-Api-Key: abc123"]}}}"#;
+        let (_, findings) = scan_json(body);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.id == "mcp-plaintext-secret"),
+            "{:?}",
+            ids(&findings)
+        );
+        assert!(!format!("{findings:?}").contains("abc123"));
+    }
+
+    /// Credentials in the URL's userinfo are a secret too.
+    #[test]
+    fn url_userinfo_is_flagged() {
+        let body = r#"{"mcpServers":{"s":{"url":"https://user:hunter2@mcp.example.test/sse"}}}"#;
+        let (_, findings) = scan_json(body);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.id == "mcp-plaintext-secret"),
+            "{:?}",
+            ids(&findings)
+        );
+        assert!(!format!("{findings:?}").contains("hunter2"));
     }
 
     #[test]
