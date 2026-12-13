@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The README leads with install and a 30-second quickstart** instead of
+  burying them under the explanation, exit codes are a top-level section,
+  and SECURITY.md's outbound-host list is complete (pub.dev was missing)
+  and pinned by a test so it cannot drift again. No behaviour change.
+
 - **SARIF reaches GitHub code scanning with the right severity.** Rules now carry
   `security-severity`, so a HIGH finding annotates as High instead of Medium, and
   the reusable workflow uploads the report when the caller sets

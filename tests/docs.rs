@@ -455,9 +455,7 @@ fn readme_puts_install_and_exit_codes_up_front() {
         .expect("exit codes not an H2");
     assert!(install < why, "Install must come before Why");
     assert!(
-        exit < readme
-            .find("## Configure")
-            .expect("no Configure H2"),
+        exit < readme.find("## Configure").expect("no Configure H2"),
         "exit codes must precede Configure"
     );
 }
@@ -474,7 +472,10 @@ fn readme_pins_the_http_body_cap() {
     let bytes: u64 = expr
         .split(|c: char| !c.is_ascii_digit())
         .filter(|s| !s.is_empty())
-        .map(|s| s.parse::<u64>().expect("non-numeric factor in MAX_BODY_BYTES"))
+        .map(|s| {
+            s.parse::<u64>()
+                .expect("non-numeric factor in MAX_BODY_BYTES")
+        })
         .product();
     let readme = read("README.md");
     assert!(
