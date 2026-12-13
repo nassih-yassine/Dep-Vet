@@ -465,6 +465,7 @@ mod tests {
             title: "title".to_string(),
             detail: "detail".to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "e".to_string(),
                 value: "v".to_string(),

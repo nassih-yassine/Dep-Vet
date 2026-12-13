@@ -498,7 +498,10 @@ dep-vet audit package-lock.json --format sarif -o results.sarif
 SARIF is audit-only (`--format sarif`, which conflicts with `--json`); `sbom
 --format` takes `cyclonedx` or `spdx`. `-o` writes the file but never changes the
 exit code. SARIF maps High to `error`, Warn to `warning`, and
-Info to `note`.
+Info to `note`, and each rule carries GitHub's `security-severity` score, so code
+scanning buckets a HIGH as High instead of Medium. The reusable workflow uploads
+that report when the caller sets `upload_sarif: true` and grants
+`security-events: write`.
 
 The JSON shape is documented in
 [`schema/report.schema.json`](schema/report.schema.json) and pinned by
@@ -543,6 +546,7 @@ a shell: `$(...)`, `eval`, nested shells, URLs, VCS/path specs, and bare
 `npm install` are noted, not silently passed.
 
 ```sh
+dep-vet init --write                   # .depvet.toml + pinned CI caller
 dep-vet hook install claude --write     # Claude Code PreToolUse hook
 dep-vet hook uninstall claude           # remove it again
 dep-vet mcp                             # stdio JSON-RPC MCP server
@@ -554,7 +558,9 @@ because Claude treats exit `2` as BLOCK while dep-vet uses it for HIGH. HIGH
 denies, WARN asks (deny with `--strict`), clean allows, and an audit that cannot
 run is allowed unless `--strict`.
 
-The MCP server exposes `vet_package`, `vet_command`, and `vet_lockfile_change`.
+The MCP server exposes `vet_package`, `vet_command`, `vet_fix`, and
+`vet_lockfile_change`. `vet_fix` turns a verdict into the exact-pin command that
+closes it (build scripts off), so an agent that gets blocked also gets the fix.
 It is listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`, and in the
 [Glama MCP directory](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet).

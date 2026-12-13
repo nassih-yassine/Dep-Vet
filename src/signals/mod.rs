@@ -105,6 +105,7 @@ pub fn report_with_policy(
                         human_age(age)
                     ),
                     allowed: false,
+                    baselined: false,
                     evidence: vec![Evidence {
                         label: "advisory source".to_string(),
                         value: meta.registry_url.clone(),
@@ -206,6 +207,7 @@ fn confusion_finding(meta: &PackageMeta, ecosystem: Ecosystem) -> Option<Finding
                          copy failed, so a squatter is not ruled out"
                     .to_string(),
                 allowed: false,
+                baselined: false,
                 evidence: vec![Evidence {
                     label: "private registry".to_string(),
                     value: meta.registry_url.clone(),
@@ -262,6 +264,7 @@ fn confusion_finding(meta: &PackageMeta, ecosystem: Ecosystem) -> Option<Finding
         title: "this private name also exists on the public registry".to_string(),
         detail,
         allowed: false,
+        baselined: false,
         evidence: vec![
             Evidence {
                 label: "private registry".to_string(),
@@ -479,6 +482,7 @@ pub fn advisory_findings(advisories: &[Advisory]) -> Vec<Finding> {
             title: advisory.display_title(),
             detail: advisory.summary.clone(),
             allowed: false,
+            baselined: false,
             evidence,
         });
 
@@ -507,6 +511,7 @@ pub fn advisory_findings(advisories: &[Advisory]) -> Vec<Finding> {
                 title: format!("{} is exploited in the wild", kev.cve),
                 detail,
                 allowed: false,
+                baselined: false,
                 evidence: vec![
                     kev_evidence(kev),
                     Evidence {
@@ -586,6 +591,7 @@ fn low_scorecard(scorecard: &crate::scorecard::Scorecard, repository: Option<&st
         title: "repository scores low on OpenSSF Scorecard".to_string(),
         detail,
         allowed: false,
+        baselined: false,
         evidence: vec![Evidence {
             label: "scorecard".to_string(),
             value: if scorecard.date.is_empty() {
@@ -627,6 +633,7 @@ fn policy_findings(
             title: "younger than the policy allows".to_string(),
             detail: format!("first published {age} days ago; the policy requires at least {days}"),
             allowed: false,
+            baselined: false,
             evidence: vec![registry()],
         });
     }
@@ -641,6 +648,7 @@ fn policy_findings(
             title: "downloads below the policy floor".to_string(),
             detail: format!("{actual} weekly downloads; the policy requires at least {minimum}"),
             allowed: false,
+            baselined: false,
             evidence: vec![registry()],
         });
     }
@@ -654,6 +662,7 @@ fn policy_findings(
             title: "provenance required by policy".to_string(),
             detail: "the registry publishes no provenance attestation for this version".to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![registry()],
         });
     }
@@ -677,6 +686,7 @@ fn policy_findings(
                         advisory.severity.label().to_ascii_lowercase()
                     ),
                     allowed: false,
+                    baselined: false,
                     evidence: vec![Evidence {
                         label: "advisory".to_string(),
                         value: advisory.id.clone(),
@@ -695,6 +705,7 @@ fn policy_findings(
                 title: "license denied by policy".to_string(),
                 detail: format!("license '{license}' is on the denied list"),
                 allowed: false,
+                baselined: false,
                 evidence: vec![Evidence {
                     label: "license".to_string(),
                     value: license.to_string(),
@@ -713,6 +724,7 @@ fn policy_findings(
                     policy.allowed_licenses.join(", ")
                 ),
                 allowed: false,
+                baselined: false,
                 evidence: vec![Evidence {
                     label: "license".to_string(),
                     value: license.to_string(),
@@ -734,6 +746,7 @@ fn threat_data_unavailable(error: &str) -> Finding {
             "{error}; the advisories are still reported, but exploit data is incomplete"
         ),
         allowed: false,
+        baselined: false,
         evidence: vec![Evidence {
             label: "CISA KEV catalog".to_string(),
             value: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog".to_string(),
@@ -751,6 +764,7 @@ fn advisory_coverage_missing(ecosystem: Ecosystem) -> Finding {
             "OSV does not publish advisories for {ecosystem}; this report covers metadata only"
         ),
         allowed: false,
+        baselined: false,
         evidence: vec![Evidence {
             label: "OSV ecosystems".to_string(),
             value: "https://osv.dev/#use".to_string(),
@@ -770,6 +784,7 @@ pub fn advisory_coverage_partial() -> Finding {
                  advisories filed only against Google Maven may be missing"
             .to_string(),
         allowed: false,
+        baselined: false,
         evidence: vec![Evidence {
             label: "OSV ecosystems".to_string(),
             value: "https://osv.dev/#use".to_string(),
@@ -794,6 +809,7 @@ pub fn advisories_hidden(hidden: usize) -> Finding {
             )
         },
         allowed: false,
+        baselined: false,
         evidence: vec![Evidence {
             label: "OSV".to_string(),
             value: "https://osv.dev".to_string(),
@@ -813,6 +829,7 @@ pub fn advisory_check_unavailable() -> Finding {
         detail: "OSV could not be reached, so this report says nothing about known vulnerabilities"
             .to_string(),
         allowed: false,
+        baselined: false,
         evidence: vec![Evidence {
             label: "OSV".to_string(),
             value: "https://osv.dev".to_string(),
@@ -918,6 +935,7 @@ pub fn assess_with(
                 meta.release.recent_releases, HISTORY_WINDOW_DAYS
             ),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "release history".to_string(),
                 value: meta.registry_url.clone(),
@@ -935,6 +953,7 @@ pub fn assess_with(
             title: "the source repository changed".to_string(),
             detail: format!("previous release: {previous}; this release: {current}"),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "repository".to_string(),
                 value: current.clone(),
@@ -952,6 +971,7 @@ pub fn assess_with(
                      tarball is not the one that was attested"
                 .to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "registry metadata".to_string(),
                 value: meta.registry_url.clone(),
@@ -970,6 +990,7 @@ pub fn assess_with(
             title: "the attestation names a different source repository".to_string(),
             detail: format!("attested: {claimed}; package metadata: {declared}"),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "attestation".to_string(),
                 value: claimed.clone(),
@@ -987,6 +1008,7 @@ pub fn assess_with(
             title: "this version no longer publishes provenance".to_string(),
             detail: "the previous release carried an attestation; this one does not".to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "registry metadata".to_string(),
                 value: meta.registry_url.clone(),
@@ -1039,6 +1061,7 @@ pub fn assess_with(
                     .collect::<Vec<_>>()
                     .join("; "),
                 allowed: false,
+                baselined: false,
                 evidence: vec![Evidence {
                     label: "version metadata".to_string(),
                     value: meta.registry_url.clone(),
@@ -1095,6 +1118,7 @@ pub fn assess_with(
                         .join(", ")
                 ),
                 allowed: false,
+                baselined: false,
                 evidence: vec![Evidence {
                     label: "version metadata".to_string(),
                     value: meta.registry_url.clone(),
@@ -1121,6 +1145,7 @@ pub fn assess_with(
                 date::format_date(published)
             ),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "version publish time".to_string(),
                 value: meta.registry_url.clone(),
@@ -1158,6 +1183,7 @@ pub fn assess_with(
                     },
                     detail,
                     allowed: false,
+                    baselined: false,
                     evidence: vec![
                         Evidence {
                             label: "this package".to_string(),
@@ -1196,6 +1222,7 @@ pub fn assess_with(
                 "first published {days} day(s) ago; there is no track record to review"
             ),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "first publish".to_string(),
                 value: meta
@@ -1224,6 +1251,7 @@ pub fn assess_with(
                 "the package has history, but this exact version was published in the last week"
                     .to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "version publish".to_string(),
                 value: meta.published_at.map(date::format_date).unwrap_or_default(),
@@ -1240,6 +1268,7 @@ pub fn assess_with(
             detail: "the registry did not return an owner list, so publisher and maintainer agreement could not be checked"
                 .to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "registry metadata".to_string(),
                 value: meta.name.clone(),
@@ -1285,6 +1314,7 @@ pub fn assess_with(
                 ),
             },
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "maintainers".to_string(),
                 value: meta.maintainers.join(", "),
@@ -1335,6 +1365,7 @@ pub fn assess_with(
                 )
             },
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "maintainers".to_string(),
                 value: meta.maintainers.join(", "),
@@ -1377,6 +1408,7 @@ pub fn assess_with(
                     .to_string()
             },
             allowed: false,
+            baselined: false,
             evidence,
         });
     }
@@ -1389,6 +1421,7 @@ pub fn assess_with(
             detail: "no wheel is published for this version, so pip runs the project's build backend, which executes code with your permissions during install"
                 .to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![
                 Evidence {
                     label: "files for this version".to_string(),
@@ -1413,6 +1446,7 @@ pub fn assess_with(
             title: "version is deprecated".to_string(),
             detail: message.clone(),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "registry deprecation notice".to_string(),
                 value: message.clone(),
@@ -1429,6 +1463,7 @@ pub fn assess_with(
             detail: "the publisher did not declare a source repository, so the tarball cannot be traced to source"
                 .to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "package metadata".to_string(),
                 value: meta.name.clone(),

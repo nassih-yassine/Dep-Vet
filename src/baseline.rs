@@ -174,6 +174,7 @@ impl Baseline {
                 continue;
             }
             finding.severity = Severity::Info;
+            finding.baselined = true;
             finding.detail = format!("{DETAIL_PREFIX}: {}", finding.detail);
             known += 1;
         }
@@ -239,6 +240,7 @@ mod tests {
             title: "title".to_string(),
             detail: "detail".to_string(),
             allowed: false,
+            baselined: false,
             evidence: vec![Evidence {
                 label: "advisory".to_string(),
                 value: "RUSTSEC-1".to_string(),

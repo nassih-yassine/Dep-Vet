@@ -268,6 +268,30 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "vet_fix",
+            "description": "Turn a vet_package verdict into the command that closes it. Takes the same ecosystem, name and version as vet_package and returns the target version, the lockfile-only command to run (with build scripts off), or the advice that no exact-pin command exists. Read-only: nothing is run. Call vet_package first; this repeats the audit so the answer matches the current registry state.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ecosystem", "name"],
+                "properties": {
+                    "ecosystem": {
+                        "type": "string",
+                        "description": "Registry to query. Required; there is no default.",
+                        "enum": ["npm", "pypi", "crates", "go", "jsr", "rubygems", "nuget", "maven", "composer", "pub"]
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Package name as the registry spells it."
+                    },
+                    "version": {
+                        "type": "string",
+                        "description": "Exact version or dist-tag. Omit to audit the latest published release."
+                    }
+                }
+            }
+        },
+        {
             "name": "vet_lockfile_change",
             "description": "Audit only the packages a lockfile change adds, comparing the working file against a git ref. Returns one verdict per added package plus an aggregate exit code; an incomplete audit reports 3, never a pass.",
             "inputSchema": {
@@ -517,10 +541,23 @@ mod tests {
     }
 
     #[test]
-    fn tools_are_three_strict_schemas() {
+    fn tools_are_four_strict_schemas() {
         let tools = tools();
         let list = tools["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 4);
+        for expected in [
+            "vet_package",
+            "vet_command",
+            "vet_fix",
+            "vet_lockfile_change",
+        ] {
+            assert!(
+                list.iter().any(|tool| tool["name"] == expected),
+                "{expected} is missing"
+            );
+        }
+        let fix = list.iter().find(|tool| tool["name"] == "vet_fix").unwrap();
+        assert_eq!(fix["inputSchema"]["required"], json!(["ecosystem", "name"]));
         for tool in list {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);

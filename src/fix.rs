@@ -6,6 +6,7 @@
 use std::cmp::Ordering;
 
 use crate::lockfile::Format;
+use crate::model::Ecosystem;
 use crate::model::PackageReport;
 use crate::version::{compare_versions, leading_number};
 
@@ -208,6 +209,19 @@ fn safe_version(value: &str) -> bool {
         .next()
         .is_some_and(|first| first.is_ascii_digit())
         && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~'))
+}
+
+/// The lockfile format whose update command applies to a package from this
+/// registry. `None` where no lockfile-only command honours an exact pin, so a
+/// caller prints advice instead of inventing one.
+pub fn format_for(ecosystem: Ecosystem) -> Option<Format> {
+    match ecosystem {
+        Ecosystem::Npm => Some(Format::Npm),
+        Ecosystem::CratesIo => Some(Format::Cargo),
+        Ecosystem::Go => Some(Format::Go),
+        Ecosystem::Composer => Some(Format::Composer),
+        _ => None,
+    }
 }
 
 /// The argv for one package under a format that has an exact-pin update

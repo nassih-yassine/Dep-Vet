@@ -366,6 +366,7 @@ mod tests {
                 title: "name is close to a popular package".to_string(),
                 detail: "allowed by .depvet.toml".to_string(),
                 allowed: true,
+                baselined: false,
                 evidence: Vec::new(),
             }],
             scorecard: None,

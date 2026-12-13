@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **SARIF reaches GitHub code scanning with the right severity.** Rules now carry
+  `security-severity`, so a HIGH finding annotates as High instead of Medium, and
+  the reusable workflow uploads the report when the caller sets
+  `upload_sarif: true` and grants `security-events: write`. Opt-in, because the
+  full-tree audit costs more than the lockfile diff.
+
+- **`dep-vet init` adopts the tool in one command.** It prints a starter
+  `.depvet.toml`, the pinned reusable-workflow caller, and a short agent
+  instruction block; `--write` creates the first two and refuses to overwrite an
+  existing file without `--force`. The agent block is printed rather than
+  appended, because `AGENTS.md` and `CLAUDE.md` belong to the repository.
+
+- **`vet_fix` answers an agent's next question.** The MCP server had a verdict
+  and no remediation: an agent that honoured a HIGH finding had to guess the
+  command. `vet_fix` takes the same package arguments as `vet_package` and
+  returns the target version plus the exact-pin update command, or says plainly
+  that no lockfile-only command exists for that ecosystem.
+
+- **A finding is baselined only when the baseline accepted it.** The verdict used
+  to trust a detail string, so an advisory summary beginning "known from
+  baseline" silenced its own HIGH finding and exited `0`.
+- **A padded `.gem` cannot hide its own code.** More outer entries than the cap
+  now discloses a partial scan, and a gem whose `data.tar.gz` was never reached
+  says so instead of reporting clean.
+- **A regex literal cannot blank a JavaScript file.** `/` after a control
+  statement's `)` is read as a regex, and an unterminated block comment no longer
+  hides the rest of the file.
+
 - **The README leads with what it checks.** A five-row table answers "is this
   worth running" before the long explanation, the supported-lockfile table names
   every accepted file, and the claims that had drifted are corrected: no C

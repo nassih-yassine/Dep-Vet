@@ -1285,7 +1285,7 @@ fn mcp_sends_no_response_for_notifications_and_rejects_bad_lines() {
 }
 
 #[test]
-fn mcp_lists_three_strict_tools() {
+fn mcp_lists_four_strict_tools() {
     let registry = registry_with(&[], None);
     let (mut child, mut stdin, mut reader) = mcp_session(&registry);
     mcp_initialize(&mut stdin, &mut reader);
@@ -1296,7 +1296,7 @@ fn mcp_lists_three_strict_tools() {
     );
     let response = mcp_read(&mut reader);
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3);
+    assert_eq!(tools.len(), 4);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -2444,9 +2444,20 @@ fn audit_emits_sarif_for_github_code_scanning() {
     let rules = value["runs"][0]["tool"]["driver"]["rules"]
         .as_array()
         .unwrap();
+    let rule = rules
+        .iter()
+        .find(|rule| rule["id"] == "install-scripts")
+        .unwrap_or_else(|| panic!("no install-scripts rule: {value}"));
+    assert_eq!(rule["defaultConfiguration"]["level"], "warning");
+    // GitHub code scanning buckets an alert by this score, not by `level`.
+    let score: f64 = rule["properties"]["security-severity"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no security-severity on the rule: {rule}"))
+        .parse()
+        .unwrap();
     assert!(
-        rules.iter().any(|rule| rule["id"] == "install-scripts"),
-        "{value}"
+        (4.0..7.0).contains(&score),
+        "a WARN finding must land in GitHub's medium band, got {score}"
     );
 }
 
@@ -9492,4 +9503,95 @@ fn unreadable_ca_bundle_is_a_tool_error_not_a_verdict() {
         .assert()
         .code(3)
         .stderr(predicate::str::contains("DEPVET_CA_BUNDLE"));
+}
+
+/// An agent that gets a HIGH verdict needs the next step, not just the verdict.
+#[test]
+fn mcp_vet_fix_returns_the_exact_pin_command() {
+    let package = PackageFixture::clean("advised-pkg");
+    let registry = registry_and_osv(
+        &[package],
+        None,
+        200,
+        HIGH_ADVISORY,
+        Some(("GHSA-test-0001", HIGH_ADVISORY_DETAIL)),
+    );
+    let (mut child, mut stdin, mut reader) = mcp_session(&registry);
+    mcp_initialize(&mut stdin, &mut reader);
+    let response = mcp_call(
+        &mut stdin,
+        &mut reader,
+        2,
+        "vet_fix",
+        serde_json::json!({"ecosystem": "npm", "name": "advised-pkg"}),
+    );
+    let fix = &response["result"]["structuredContent"]["fix"];
+    assert_eq!(fix["target_version"], "2.0.0", "{response}");
+    let command = fix["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{response}"));
+    assert!(
+        command.starts_with("npm install advised-pkg@2.0.0"),
+        "{command}"
+    );
+    assert!(command.contains("--ignore-scripts"), "{command}");
+    drop(stdin);
+    let _ = child.wait();
+}
+
+#[test]
+fn init_prints_without_writing_anything() {
+    let repo = Repo::new();
+    let output = dep_vet()
+        .current_dir(repo.path())
+        .arg("init")
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains(".depvet.toml"), "{text}");
+    assert!(text.contains("AGENTS.md"), "{text}");
+    assert!(!repo.path().join(".depvet.toml").exists());
+    assert!(!repo.path().join(".github").exists());
+}
+
+#[test]
+fn init_write_creates_the_files_and_refuses_to_clobber_them() {
+    let repo = Repo::new();
+    dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write"])
+        .assert()
+        .code(0);
+    let config = repo.path().join(".depvet.toml");
+    let workflow = repo.path().join(".github/workflows/dep-vet.yml");
+    assert!(config.exists());
+    let body = std::fs::read_to_string(&workflow).unwrap();
+    assert!(body.contains("dep-vet.yml@v"), "{body}");
+    assert!(body.contains("pull_request"), "{body}");
+
+    // A second run must not silently replace a file the user may have edited.
+    dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("--force"));
+
+    dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write", "--force"])
+        .assert()
+        .code(0);
+}
+
+#[test]
+fn init_keeps_its_own_exit_code() {
+    dep_vet()
+        .args(["init", "--fail-on", "warn"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("--fail-on"));
 }
