@@ -21,10 +21,18 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy();
         if key.starts_with("DEPVET_")
-            && !matches!(key.as_ref(), "DEPVET_CACHE_DIR" | "DEPVET_DEBUG")
+            && !matches!(
+                key.as_ref(),
+                "DEPVET_CACHE_DIR" | "DEPVET_DEBUG" | "DEPVET_CA_BUNDLE"
+            )
         {
             child.env_remove(key.as_ref());
         }
+    }
+    // Unless the user opts in, the hook reads only a user-level config: a
+    // checkout must not silence its own install.
+    if std::env::var_os("DEPVET_HOOK_TRUST_PROJECT_CONFIG").is_none() {
+        child.env("DEPVET_IGNORE_PROJECT_CONFIG", "1");
     }
     // Test seam: debug builds only. The hook otherwise ignores agent-settable
     // registry overrides, so `tests/cli.rs` must be able to point the child at
@@ -228,6 +236,11 @@ pub fn run(strict: bool) -> anyhow::Result<u8> {
     let decision = dep_vet::hook::decide(exit_code, guard_json.as_deref(), strict);
     if let Some(output) = dep_vet::hook::render(&decision) {
         // A closed stdout must not turn an allow into a panic.
+        let _ = crate::commands::output::write_stdout(&output);
+    } else if exit_code == 3 {
+        // Fail-open, but not silently: an empty stdout reads as a clean allow.
+        let note = dep_vet::hook::unchecked_reason(guard_json.as_deref(), exit_code);
+        let output = serde_json::json!({ "systemMessage": note }).to_string();
         let _ = crate::commands::output::write_stdout(&output);
     }
     Ok(0)
