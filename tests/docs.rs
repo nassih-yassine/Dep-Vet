@@ -392,7 +392,36 @@ fn init_generates_the_workflow_default_ref() {
 /// Hosts dep-vet contacts by default: `allowed_hosts` in
 /// `src/netpolicy.rs` plus every metadata base constant in `src/`.
 /// Keep in step with both or SECURITY.md's "whole list" claim is false.
-const DEFAULT_HOSTS: &[&str] = &["pub.dev", "packagist.org", "api.npmjs.org"];
+const DEFAULT_HOSTS: &[&str] = &[
+    "api.deps.dev",
+    "api.first.org",
+    "api.github.com",
+    "api.npmjs.org",
+    "api.nuget.org",
+    "api.osv.dev",
+    "bitbucket.org",
+    "codeload.github.com",
+    "crates.io",
+    "dist.packagist.org",
+    "dl.google.com",
+    "files.pythonhosted.org",
+    "github.com",
+    "gitlab.com",
+    "globalcdn.nuget.org",
+    "jsr.io",
+    "packagist.org",
+    "proxy.golang.org",
+    "pub.dev",
+    "pypi.org",
+    "registry.npmjs.org",
+    "repo.maven.apache.org",
+    "repo.packagist.org",
+    "repo1.maven.org",
+    "rubygems.org",
+    "search.maven.org",
+    "static.crates.io",
+    "www.cisa.gov",
+];
 
 #[test]
 fn security_md_names_every_default_host() {

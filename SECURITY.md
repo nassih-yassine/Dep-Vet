@@ -19,10 +19,13 @@ credits you unless you ask otherwise.
 Dep-Vet runs as one local binary. It makes these outbound requests:
 
 - Registries and package hosts named in the outbound URL policy
-  (`registry.npmjs.org`, `pypi.org`/`files.pythonhosted.org`, `crates.io`,
-  `proxy.golang.org`, `jsr.io`, `rubygems.org`, `api.nuget.org`,
-  `search.maven.org`/`dl.google.com`, `repo.packagist.org`) with the package
-  names and versions being checked.
+  (`registry.npmjs.org` and `api.npmjs.org` for downloads counts,
+  `pypi.org`/`files.pythonhosted.org`, `crates.io`/`static.crates.io`,
+  `proxy.golang.org`, `jsr.io`, `rubygems.org`,
+  `api.nuget.org`/`globalcdn.nuget.org`,
+  `search.maven.org`/`repo.maven.apache.org`/`repo1.maven.org`/`dl.google.com`,
+  `repo.packagist.org`/`dist.packagist.org`/`packagist.org`, `pub.dev`) with
+  the package names and versions being checked.
 - Advisory and repository services: `api.osv.dev`, `api.first.org` (EPSS),
   `www.cisa.gov` (KEV), and `api.deps.dev` (OpenSSF Scorecard).
 - The passive update check: one unauthenticated `GET` to
@@ -127,8 +130,9 @@ provenance document, the URL must pass `src/netpolicy.rs`:
   | Go | `proxy.golang.org` |
   | RubyGems | `rubygems.org` |
   | NuGet | `api.nuget.org`, `globalcdn.nuget.org` |
-  | Maven | `repo.maven.apache.org`, `dl.google.com` |
+  | Maven | `repo.maven.apache.org`, `repo1.maven.org`, `dl.google.com` |
   | Composer | `repo.packagist.org`, `dist.packagist.org`, plus `github.com`/`api.github.com`/`codeload.github.com`, `gitlab.com`, or `bitbucket.org` only when `source.url` names the same provider; GitHub URLs must name the same owner/repo |
+  | Pub | `pub.dev` |
   | JSR | no archive URL is supported |
 
 - Composer code hosts are source-bound. The origin is read only from
