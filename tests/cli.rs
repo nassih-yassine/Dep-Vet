@@ -901,6 +901,8 @@ fn hook_install_supports_the_user_location() {
     let home = tempfile::tempdir().unwrap();
     dep_vet()
         .env("HOME", home.path())
+        // Windows trusts USERPROFILE over HOME; drop it so the temp home wins.
+        .env_remove("USERPROFILE")
         .current_dir(home.path())
         .args(["hook", "install", "claude", "--user", "--write"])
         .assert()
