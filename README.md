@@ -24,12 +24,27 @@ npx @nassihyas/dep-vet audit package-lock.json
 npx @nassihyas/dep-vet guard --check -- npm i express
 ```
 
-One Rust binary. No account, no API key, no telemetry, no score out of 100. It
-never installs or executes the package it checks.
+One Rust binary. No account, no API key, no telemetry, no score out of 100. The
+checks never install or execute the package under review; only `fix --apply`
+runs your package manager, and it prints each command before running it.
 
 <p align="center">
   <img alt="Dep-Vet flagging the crossenv typosquat, then verifying an archive" src="assets/demo.gif" width="760">
 </p>
+
+## What it checks
+
+| Question | Signal |
+|---|---|
+| Is this version known-bad? | OSV advisories for the exact version, EPSS probability, CISA KEV listing |
+| Is the name a trap? | typosquat distance to popular names and to your own lockfile |
+| Will install run code? | npm `preinstall`/`install`/`postinstall` hooks, PyPI sdist-only releases |
+| Who published it? | publisher vs maintainer list, publisher history, Sigstore provenance |
+| What ships inside? | network and credential access, `eval` payloads, shell pipes, binaries, prompt-injection text |
+
+Ten ecosystems, four exit codes, one static binary. Per-ecosystem gaps are below
+in [Supported ecosystems](#supported-ecosystems); the full rule list is
+[What gets checked](#what-gets-checked).
 
 ---
 
@@ -133,13 +148,13 @@ exit `0`.
 table above. `--fail-on high` reports warnings but exits `0` unless a HIGH
 finding exists; `--fail-on info` fails on any finding, including an
 informational one (that exits `1`, never `2`). JSON and SARIF carry the same
-effective `exit_code`, so a script reading the field cannot disagree with the
-process. The flag applies to `audit`, `lock`, and the single-package checks (`npm`,
+effective exit status under their own field names (`exit_code` and `exitCode`),
+so a script reading either cannot disagree with the process. The flag applies to `audit`, `lock`, and the single-package checks (`npm`,
 `pypi`, `crates`, `go`, `jsr`, `gem`, `nuget`, `maven`, `composer`, `pub`). Commands
 that own their exit code (`guard`, `hook`, `update`, `plan`, `tree`, `sbom`,
-`watch`, `inspect`, `diff`, `workflows`, `mcp-config`, `mcp`) refuse it with
-exit `3` rather than ignoring it, including an explicit `--fail-on warn`;
-`guard` in particular keeps the hook contract. `3` is never folded into `0`, `1`, or `2`.
+`watch`, `inspect`, `diff`, `workflows`, `mcp-config`, `mcp`, `fix`, `cache`,
+`completions`, `man`) refuse it with exit `3` rather than ignoring it, including
+an explicit `--fail-on warn`; `guard` in particular keeps the hook contract. `3` is never folded into `0`, `1`, or `2`.
 
 A reproducible run on a real project, with captured output and why one audit
 honestly exits `3`, lives in
@@ -174,15 +189,15 @@ inputs:
 |---|---|---|
 | `package-lock.json` v2/v3 | npm | v1 lockfile (upgrade with `npm install`) |
 | `bun.lock`, `pnpm-lock.yaml` (v5/v6/v9), `yarn.lock` (classic/Berry) | npm | unreadable entries |
-| `requirements*.txt`, `Pipfile.lock`, `poetry.lock`, `uv.lock` | PyPI | unpinned lines, git/path/URL sources, `*` versions |
+| `requirements*.txt`, `*-requirements.txt`, `Pipfile.lock`, `poetry.lock`, `uv.lock` | PyPI | unpinned lines, git/path/URL sources, `*` versions |
 | `Cargo.lock` | crates.io | git dependencies |
 | `go.mod` | Go | unreadable require lines (`replace` is ignored) |
 | `Gemfile.lock` | RubyGems | `PATH`/`GIT` sections |
 | `packages.lock.json`, `packages.config` | NuGet | unresolved entries, project references |
 | `composer.lock` | Composer | path/git/URL sources |
 | `pubspec.lock` | Pub | `git`/`path`/`sdk` entries, private hosted registries |
-| `gradle.lockfile` | Maven | unlocked configurations |
-| `maven-tree.txt` | Maven | a malformed line or an empty tree |
+| `gradle.lockfile`, `buildscript-gradle.lockfile`, `settings-gradle.lockfile` | Maven | unlocked configurations |
+| `maven-tree.txt`, `dependency-tree.txt`, `mvn-dependency-tree.txt` | Maven | a malformed line or an empty tree |
 | `deno.lock` | npm + JSR | JSR advisories do not exist |
 
 For Maven, generate the input with Maven itself:
@@ -253,8 +268,9 @@ valid instead of being rewritten by hand. Package-manager scripts stay off:
 npm/pnpm/Bun get `--ignore-scripts`, Composer gets `--no-scripts --no-plugins
 --no-install`, Yarn Classic gets `--ignore-scripts`, and Yarn Berry gets
 `--mode=skip-build`. Yarn Classic is detected by the absence of `.yarnrc.yml`
-and uses `yarn upgrade`; Berry uses `yarn up`. `go get` is the one command that
-writes `go.mod` and downloads modules rather than touching a lockfile alone.
+and uses `yarn upgrade`; Berry uses `yarn up`. `go get` writes `go.mod` and
+downloads modules, and Yarn Berry runs the project install (`yarn up`), so those
+two do more than touch a lockfile.
 
 `--apply` runs the plan in order, stops at the first failing command so the tree
 stays consistent, and then re-audits to prove the finding is gone. Transitive
@@ -282,15 +298,15 @@ automation around your project.
 | Ecosystem | Tier | Checked | Not checked |
 |---|---|---|---|
 | npm | Full | advisories, install scripts, typosquats, maintainers/publisher history, downloads, provenance and attestation verification, repository, deprecation, freshness, license, Scorecard, archive `inspect`, `tree`/`plan` | — |
-| PyPI | Full | advisories, sdist build, provenance presence, yanked releases, dependency history, repository, license, Scorecard, archive `inspect` | maintainers, downloads |
+| PyPI | Full | advisories, typosquats, sdist build, provenance presence, yanked releases, freshness, dependency history, repository, license, Scorecard, archive `inspect` | maintainers, downloads |
 | crates.io | Full | advisories, owners, publisher, yanked releases, repository, typosquats, freshness, dependency history, license, Scorecard | install scripts (no file list), downloads, provenance |
-| Composer | Full | advisories, maintainers, abandoned flag, repository, dependency history, license, Scorecard, archive `inspect` | install scripts, downloads |
+| Composer | Full | advisories, typosquats, maintainers, abandoned flag, repository, freshness, dependency history, license, Scorecard, archive `inspect` | install scripts, downloads |
 | Pub | Basic | advisories, publisher, discontinued flag, repository, dependency history, typosquats, freshness, Scorecard | install scripts, downloads, license, archive `inspect` |
-| RubyGems | Basic | advisories, repository, yanked releases, license, freshness, Scorecard | maintainers, downloads, install scripts, dependency history |
-| NuGet | Basic | advisories, deprecation, dependency history, license | repository, maintainers, downloads, install scripts, scorecard |
+| RubyGems | Basic | advisories, typosquats, yanked releases, repository, license, freshness, Scorecard | maintainers, downloads, install scripts, dependency history |
+| NuGet | Basic | advisories, typosquats, deprecation, freshness, dependency history, license | repository, maintainers, downloads, install scripts, scorecard |
 | JSR | Basic | repository, deprecation, freshness, typosquats, Scorecard | advisories (OSV does not publish JSR), maintainers, downloads, install scripts |
-| Maven / AndroidX | Basic | advisories, versions; `plan maven` reads POM trees (reactor + profiles) | repository, maintainers, downloads, install scripts, deprecation, scorecard |
-| Go | Basic | advisories, versions | repository, maintainers, downloads, install scripts, dependency history, scorecard |
+| Maven / AndroidX | Basic | advisories, typosquats, freshness, versions; `plan maven` reads POM trees (reactor + profiles) | repository, maintainers, downloads, install scripts, deprecation, scorecard |
+| Go | Basic | advisories, typosquats, deprecation, freshness, versions | repository, maintainers, downloads, install scripts, dependency history, scorecard |
 
 "Basic" means the registry does not expose the missing signals; the report lists
 them under `not checked` instead of treating absence as a pass.
@@ -479,8 +495,9 @@ For other CI systems:
 dep-vet audit package-lock.json --format sarif -o results.sarif
 ```
 
-`--format` is audit-only and conflicts with `--json`; `-o` writes the file but
-never changes the exit code. SARIF maps High to `error`, Warn to `warning`, and
+SARIF is audit-only (`--format sarif`, which conflicts with `--json`); `sbom
+--format` takes `cyclonedx` or `spdx`. `-o` writes the file but never changes the
+exit code. SARIF maps High to `error`, Warn to `warning`, and
 Info to `note`.
 
 The JSON shape is documented in
@@ -520,12 +537,14 @@ secrets.
 ## Agents and MCP
 
 `dep-vet guard --check -- npm i foo` parses an install command, audits the named
-packages, and returns the normal verdict codes. It is a best-effort parser, not
+packages, and returns the normal verdict codes; `guard --stdin` reads the command
+from standard input when an agent has it there. It is a best-effort parser, not
 a shell: `$(...)`, `eval`, nested shells, URLs, VCS/path specs, and bare
 `npm install` are noted, not silently passed.
 
 ```sh
 dep-vet hook install claude --write     # Claude Code PreToolUse hook
+dep-vet hook uninstall claude           # remove it again
 dep-vet mcp                             # stdio JSON-RPC MCP server
 dep-vet mcp --print-config              # .mcp.json snippet
 ```
@@ -587,6 +606,7 @@ check is `3`, never `2`.
 ```sh
 dep-vet update
 dep-vet update --check
+dep-vet update --json
 ```
 
 ## Cache and network
@@ -603,8 +623,10 @@ dep-vet cache verify   # SQLite integrity check; exit 3 when corrupt
 dep-vet cache clear    # delete it; the next audit refetches
 ```
 
-The cache is never required: a missing or corrupt database only means every
-request goes to the network, so `cache clear` is always safe.
+`DEPVET_CACHE_DIR` moves the database, `DEPVET_CACHE_TTL_SECONDS` changes the
+metadata TTL, and `DEPVET_NO_CACHE=1` is the same as `--no-cache`. The cache is
+never required: a missing or corrupt database only means every request goes to
+the network, so `cache clear` is always safe.
 
 What that buys, measured on a 1,090-package lockfile (OWASP NodeGoat pinned at
 `c5cb68a`, release build, i7-11800H, 16 threads): 47.21 s cold at `--jobs 8` (the default
@@ -616,13 +638,12 @@ previous 4-at-a-time build took 118.26 s. The script and method are in
 
 `--jobs N` (or `DEPVET_JOBS`) sets how many packages are audited at once. The
 default is the machine's cores capped at 16; the cap is 32, and `0` or a larger
-value is exit `3`. Sixteen is the chosen default: on a 317-package
-tree it took 29.7 s at 8 workers and 7.5 s at 32, so more workers still help on
-a many-threaded machine. Maven trees stay one coordinate at a time because Central answers a
-burst with `403`. The bench script times `--jobs 4` against `--jobs 8` as well.
+value is exit `3`. Sixteen is the chosen default. Maven trees
+stay one coordinate at a time because Central answers a burst with `403`. The
+bench script times `--jobs 4` against `--jobs 8` as well.
 
-Network errors, `429`, and `5xx` retry up to three times with exponential
-backoff; `Retry-After` is honoured up to five seconds. The passive update hint is
+Network errors, `429`, and `5xx` get two retries (three attempts) with
+exponential backoff; `Retry-After` is honoured up to five seconds. The passive update hint is
 the exception: one attempt, two seconds, cached for 24 hours, with a six-hour
 negative cache. Disable it with `DEPVET_NO_UPDATE_CHECK=1` or
 `NO_UPDATE_NOTIFIER=1`.
@@ -698,8 +719,9 @@ dep-vet man --roff     # force the roff source
 ```
 
 **Build requirements.** Rust 1.91 or newer (the `rust-version` in
-`Cargo.toml`), edition 2024. A C toolchain is not needed: TLS is `rustls`, and
-the static Linux builds do not link OpenSSL. Builds are tested and released for:
+`Cargo.toml`), edition 2024, and a working C toolchain: `libsqlite3-sys` builds
+its bundled SQLite with `cc` and `ring` builds its assembly. TLS is `rustls`, so
+OpenSSL is never linked. Builds are tested and released for:
 
 | Target | Released | Notes |
 |---|---|---|
