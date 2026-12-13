@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Each message prints once and lines fit 80 columns.** The stderr copy of
+  the unofficial-registry banner is gone, two advisories fixed in the same
+  release produce one action, and finding detail wraps at 80 columns.
 - **`plan` fetches each frontier in parallel** through the worker pool;
   conflicts still resolve in queue order, so the tree is deterministic.
 - **`audit` reads the lockfile once.** The dependency graph reuses the body

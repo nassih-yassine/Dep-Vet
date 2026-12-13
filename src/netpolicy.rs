@@ -614,19 +614,6 @@ pub fn insecure_active() -> bool {
     insecure_active_with(&Overrides::from_env())
 }
 
-pub fn warn_once() {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    if !insecure_active() {
-        return;
-    }
-    WARNED.call_once(|| {
-        eprintln!(
-            "dep-vet: warning: an unofficial registry override is active; \
-             results are not production registry data"
-        );
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
