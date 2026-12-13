@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Transport errors name a cause.** A refused port reads `connection refused
+  (the host is not listening)` instead of `os error 111`.
 - **An advisory outage is `not checked`, not a finding.** OSV unreachable, or
   exploit data missing, now appears under `not checked` with the reason in the
   JSON `notes` array; the run still exits 1.

@@ -4124,6 +4124,29 @@ fn a_failed_exploit_lookup_is_disclosed_without_hiding_the_advisory() {
         .stdout(predicate::str::contains("is exploited in the wild").not());
 }
 
+/// A transport failure must name the cause, not the kernel's errno.
+#[test]
+fn a_refused_connection_reads_as_a_cause() {
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let output = dep_vet()
+        .env_remove("DEPVET_CA_BUNDLE")
+        .env_remove("SSL_CERT_FILE")
+        .env("DEPVET_ALLOW_INSECURE_BASES", "1")
+        .env("DEPVET_REGISTRY_BASE", format!("http://127.0.0.1:{port}"))
+        .args(["npm", "refused-pkg"])
+        .assert()
+        .code(3)
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("connection refused"), "{stderr}");
+    assert!(!stderr.contains("os error"), "{stderr}");
+}
+
 #[test]
 fn a_denied_license_is_high_risk() {
     let directory = tempfile::tempdir().unwrap();

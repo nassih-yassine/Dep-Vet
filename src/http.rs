@@ -877,10 +877,61 @@ impl Resolver for PublicOnlyResolver {
 }
 
 fn network_error(error: ureq::Error, url: &str) -> HttpError {
+    let raw = error.to_string();
+    let cleaned = without_os_error(&raw);
+    let cause = transport_cause(&error).or_else(|| cause_from_text(&raw));
+    let message = match cause {
+        Some(cause) => format!("{cause}: {cleaned}"),
+        None => cleaned,
+    };
     HttpError::Network {
         url: url.to_string(),
-        message: error.to_string(),
+        message,
     }
+}
+
+/// `(... os error 111)` is an errno, not a cause. Keep the readable part.
+fn without_os_error(raw: &str) -> String {
+    match raw.find(" (os error") {
+        Some(index) => raw[..index].to_string(),
+        None => raw.to_string(),
+    }
+}
+
+/// ureq does not always expose its io error through `source()`; its message
+/// still names the cause.
+fn cause_from_text(raw: &str) -> Option<&'static str> {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("connection refused") {
+        Some("connection refused (the host is not listening)")
+    } else if lower.contains("connection reset") {
+        Some("connection reset")
+    } else if lower.contains("timed out") {
+        Some("connection timed out")
+    } else if lower.contains("dns") || lower.contains("failed to lookup") {
+        Some("host not found")
+    } else {
+        None
+    }
+}
+
+/// Turn the kernel's errno into a cause a user can act on.
+fn transport_cause(error: &ureq::Error) -> Option<&'static str> {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = source {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            return match io.kind() {
+                std::io::ErrorKind::ConnectionRefused => Some("connection refused"),
+                std::io::ErrorKind::ConnectionReset => Some("connection reset"),
+                std::io::ErrorKind::ConnectionAborted => Some("connection aborted"),
+                std::io::ErrorKind::TimedOut => Some("connection timed out"),
+                std::io::ErrorKind::NotFound => Some("host not found"),
+                _ => None,
+            };
+        }
+        source = current.source();
+    }
+    None
 }
 
 fn read_response(
