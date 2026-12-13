@@ -95,7 +95,7 @@ pub fn notes(guard_json: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn unchecked_reason(guard_json: Option<&str>, exit_code: u8) -> String {
+pub fn unchecked_reason(guard_json: Option<&str>, exit_code: u8) -> String {
     let document = guard_json.and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok());
     let mut details = notes(guard_json);
     if let Some(intents) = document

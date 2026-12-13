@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The hook passes the CA bundle and explains a fail-open.**
+  `DEPVET_CA_BUNDLE` reaches the child audit, and a non-strict allow after
+  exit 3 carries a `systemMessage` saying it could not check.
 - **The MCP scan sees a secret in a command line, a header, or a URL.**
   `--token` inside a single `command` string, `--header "X-Api-Key: …"`, and
   credentials in a URL now raise `mcp-plaintext-secret`, with the value
