@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Coverage gaps and outages are different findings.** `advisory-coverage-missing`
+  says OSV does not cover the ecosystem; `advisory-check-unavailable` means OSV
+  could not be reached. An allowlist entry for one no longer silences the other.
 - **A remembered 404 is never served as stale data.** After the 300 s negative
   TTL expired, a transient network failure could hand the cache marker back as
   a body.

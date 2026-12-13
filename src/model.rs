@@ -925,6 +925,7 @@ impl Finding {
             | "build-from-source"
             | "advisories-truncated"
             | "advisory-check-unavailable"
+            | "advisory-coverage-missing"
             | "advisory-coverage-partial"
             | "known-exploited"
             | "threat-data-unavailable"
