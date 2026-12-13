@@ -222,26 +222,9 @@ jobs:
 
 One sticky comment per PR; fails on exit 2/3, warnings pass with findings visible. Details: [CI/CD Integration](#cicd-integration-github-actions).
 
-## What it checks
-
-| Question | Signal |
-|---|---|
-| Is this version known-bad? | OSV advisories for the exact version, EPSS probability, CISA KEV listing |
-| Is the name a trap? | typosquat distance to popular names and to your own lockfile |
-| Will install run code? | npm `preinstall`/`install`/`postinstall` hooks, PyPI sdist-only releases |
-| Who published it? | publisher vs maintainer list, publisher history, Sigstore provenance |
-| What ships inside? | network and credential access, `eval` payloads, shell pipes, binaries, prompt-injection text |
-
-Ten ecosystems, four exit codes, one static binary. Per-ecosystem gaps are below
-in [Supported ecosystems](#supported-ecosystems); the full rule list is
-[What gets checked](#what-gets-checked).
-
----
-
 ## Why vet a dependency before installing it?
 
-Installing a dependency is remote code execution by design. `npm install` runs
-`postinstall` hooks and resolves a tree nobody reads. A Python sdist runs a
+`npm install` can run a `postinstall` hook before any audit runs, and resolves a tree nobody reads. A Python sdist runs a
 build backend. A package can change hands between two releases.
 
 Post-install tools answer a different question after the decision is made:
@@ -261,48 +244,63 @@ package ships. Every finding links to the evidence that produced it.
 a `postinstall` hook — transitive, invisible in `package.json`, and already
 running by the time an audit exists.
 
-## Example output
+## What it checks
 
-A typosquat, and a clean package, from the same command:
+| Question | Signal |
+|---|---|
+| Is this version known-bad? | OSV advisories for the exact version, EPSS probability, CISA KEV listing |
+| Is the name a trap? | typosquat distance to popular names and to your own lockfile |
+| Will install run code? | npm `preinstall`/`install`/`postinstall` hooks, PyPI sdist-only releases |
+| Who published it? | publisher vs maintainer list, publisher history, Sigstore provenance |
+| What ships inside? | network and credential access, `eval` payloads, shell pipes, binaries, prompt-injection text |
 
-```console
-$ npx @nassihyas/dep-vet npm crossenv
-crossenv@0.0.2-security · npm
-HIGH (exit 2) · 2 findings: 2 high
-────────────────────────────────────────────────────────────────────
+Ten ecosystems, four exit codes, one static binary. Per-ecosystem gaps are below
+in [Supported ecosystems](#supported-ecosystems); the full rule list is
+[What gets checked](#what-gets-checked).
 
-  first seen   2017-07-19
-  published    2017-08-02
-  maintainers  npm
-  not checked  license
+---
 
-  2 findings
+## Trust, scope, and limits
 
-  [HIGH]  name is close to a popular package
-        'crossenv' is 1 edit(s) away from the popular package 'cross-env'
-        -> https://www.npmjs.com/package/crossenv/v/0.0.2-security
+- **Exit 0 is not "safe".** It means no findings at WARN or above from the
+  signals that actually ran, for this exact version. Signals that could not
+  run are listed under `not checked`, never treated as a pass; a check that
+  could not finish exits 3.
+- **Every finding cites its evidence** — an OSV record, registry field,
+  EPSS/KEV entry, Scorecard check, or workflow line. No LLM belongs in a
+  verdict, and there is no score out of 100 hiding the evidence.
+- **dep-vet never installs or executes the package under review** during
+  `audit`, `lock`, `guard`, `inspect`, or `diff`. The one exception is
+  `fix --apply`, which runs your package manager and prints each command first.
+- **Accepted risk stays visible.** A `.depvet.toml` `[[allow]]` entry with a
+  reason downgrades a finding; it remains in the report as `[ALLOWED]`.
+- **Outbound requests are enumerated in [SECURITY.md](SECURITY.md#outbound-url-policy),**
+  which is canonical for hosts, TLS, and token handling.
 
-  [HIGH]  GHSA-c2m4-w5hm-vqjw affects this version
-        crossenv is malware
+## Commands at a glance
 
-  what to do
-    use cross-env instead
-      npm uninstall crossenv && npm install cross-env
-```
-
-```console
-$ npx @nassihyas/dep-vet npm express@5.3.0
-express@5.3.0 · npm
-INFO (exit 0) · no findings
-────────────────────────────────────────────────────────────────────
-
-  first seen   2010-12-29
-  maintainers  wesleytodd, jonchurch, ctcpip, ulisesgascon, sheplu
-  repository   https://github.com/expressjs/express.git
-  license      MIT
-
-  no findings: nothing in the registry metadata stands out
-```
+| Command | Does | Try |
+|---|---|---|
+| `npm` · `pypi` · `crates` · `go` · `jsr` · `gem` · `nuget` · `maven` · `composer` · `pub` | Vet one package before adding it | `dep-vet npm express@5.3.0` |
+| `audit` | Audit every package installed by a lockfile | `dep-vet audit package-lock.json` |
+| `lock` | Audit every dependency a lockfile change adds | `dep-vet lock package-lock.json --base origin/main` |
+| `watch` | Re-audit a lockfile every time it changes on disk | `dep-vet watch package-lock.json` |
+| `inspect` | Inspect a release archive without installing it | `dep-vet inspect npm lodash@4.17.20` |
+| `diff` | Compare two releases of the same package by archive contents | `dep-vet diff npm lodash@4.17.20 lodash@4.17.21` |
+| `fix` | Print the update each finding needs, and optionally run it | `dep-vet fix package-lock.json --apply` |
+| `plan` | Resolve a dependency tree without installing it | `dep-vet plan npm express@5` |
+| `tree` | Show the dependency graph a lockfile already resolved | `dep-vet tree package-lock.json` |
+| `guard` | Vet the packages an install command would fetch | `dep-vet guard --check -- npm i express` |
+| `hook` | AI agent hooks | `dep-vet hook install claude --write` |
+| `workflows` | Scan GitHub Actions workflows for supply-chain risks | `dep-vet workflows .github/workflows` |
+| `mcp-config` | Scan MCP server configs without starting the servers | `dep-vet mcp-config --user` |
+| `sbom` | Write a CycloneDX or SPDX inventory from a lockfile | `dep-vet sbom package-lock.json --format cyclonedx` |
+| `cache` | Inspect or clear the on-disk HTTP cache | `dep-vet cache info` |
+| `init` | Adopt dep-vet here: config, CI caller, and agent instructions | `dep-vet init` |
+| `update` | Report the latest release and how to update this install | `dep-vet update` |
+| `completions` | Print a shell completion script to stdout | `dep-vet completions bash` |
+| `man` | Print the manual: readable text on a terminal, roff when piped | `dep-vet man` |
+| `mcp` | Serve the Model Context Protocol over stdio | `dep-vet mcp` |
 
 An audit prints a table, then the detail for anything above INFO; `--verbose`
 shows every package:
@@ -318,11 +316,11 @@ package-lock.json (every installed package)
   lodash@4.17.15           HIGH     5         4.18.0
 ```
 
-### Exit codes are part of the interface
+## Exit codes are part of the interface
 
 | Code | Meaning |
 |---|---|
-| `0` | clean, or informational findings only |
+| `0` | no findings at WARN or above from the signals that ran, or informational findings only |
 | `1` | warnings: review before adding |
 | `2` | high risk: a HIGH finding such as malware-shaped install behavior or a near-identical name |
 | `3` | the check could not run or could not finish (bad input, a registry request that failed, unreadable response, a lockfile package that could not be fetched) |
@@ -487,10 +485,10 @@ automation around your project.
 
 | Ecosystem | Tier | Checked | Not checked |
 |---|---|---|---|
-| npm | Full | advisories, install scripts, typosquats, maintainers/publisher history, downloads, provenance and attestation verification, repository, deprecation, freshness, license, Scorecard, archive `inspect`, `tree`/`plan` | — |
-| PyPI | Full | advisories, typosquats, sdist build, provenance presence, yanked releases, freshness, dependency history, repository, license, Scorecard, archive `inspect` | maintainers, downloads |
-| crates.io | Full | advisories, owners, publisher, yanked releases, repository, typosquats, freshness, dependency history, license, Scorecard | install scripts (no file list), downloads, provenance |
-| Composer | Full | advisories, typosquats, maintainers, abandoned flag, repository, freshness, dependency history, license, Scorecard, archive `inspect` | install scripts, downloads |
+| npm | Expanded | advisories, install scripts, typosquats, maintainers/publisher history, downloads, provenance and attestation verification, repository, deprecation, freshness, license, Scorecard, archive `inspect`, `tree`/`plan` | — |
+| PyPI | Expanded | advisories, typosquats, sdist build, provenance presence, yanked releases, freshness, dependency history, repository, license, Scorecard, archive `inspect` | maintainers, downloads |
+| crates.io | Expanded | advisories, owners, publisher, yanked releases, repository, typosquats, freshness, dependency history, license, Scorecard | install scripts (no file list), downloads, provenance |
+| Composer | Expanded | advisories, typosquats, maintainers, abandoned flag, repository, freshness, dependency history, license, Scorecard, archive `inspect` | install scripts, downloads |
 | Pub | Basic | advisories, publisher, discontinued flag, repository, dependency history, typosquats, freshness, Scorecard | install scripts, downloads, license, archive `inspect` |
 | RubyGems | Basic | advisories, typosquats, yanked releases, repository, license, freshness, Scorecard | maintainers, downloads, install scripts, dependency history |
 | NuGet | Basic | advisories, typosquats, deprecation, freshness, dependency history, license | repository, maintainers, downloads, install scripts, scorecard |
@@ -498,8 +496,10 @@ automation around your project.
 | Maven / AndroidX | Basic | advisories, typosquats, freshness, versions; `plan maven` reads POM trees (reactor + profiles) | repository, maintainers, downloads, install scripts, deprecation, scorecard |
 | Go | Basic | advisories, typosquats, deprecation, freshness, versions | repository, maintainers, downloads, install scripts, dependency history, scorecard |
 
-"Basic" means the registry does not expose the missing signals; the report lists
-them under `not checked` instead of treating absence as a pass.
+"Expanded" means the registry exposes these signals; per-run `not checked` and
+Scope and limits still apply. "Basic" means the registry does not expose the
+missing signals; the report lists them under `not checked` instead of treating
+absence as a pass.
 
 ## What gets checked
 
@@ -514,16 +514,6 @@ them under `not checked` instead of treating absence as a pass.
 | Archive contents | Network + credential access, encoded payloads passed to `eval`, shell pipes, binaries, prompt-injection text and invisible characters |
 | Automation | Unpinned actions, `pull_request_target` checkouts, script injection, `write-all`, pipe-to-shell, secret echo, persisted credentials, artifact downloads, self-hosted PRs, `secrets: inherit`, `$GITHUB_ENV` writes |
 | Agent configs | Network launchers, unpinned MCP packages, literal secrets (redacted), non-https URLs, unknown script hosts, prompt-injection text, unreadable servers |
-
-## How Dep-Vet compares to npm audit and Socket
-
-| | Dep-Vet | `npm audit` | Socket.dev |
-|---|---|---|---|
-| Runs before install | **Yes** — checks a name/version or a lockfile tree before anything executes | No — needs a lockfile or an install, and reports after the fact | **Yes** — analyzes packages before install |
-| Account / API key | None | None for the npm CLI; registry access only | Account and GitHub app or CLI token for private analysis |
-| Speed / runtime | Single static Rust binary; public registry + OSV requests, with a local cache | npm CLI; network per run | Cloud analysis; depends on the service and plan |
-| Evidence transparency | Every finding links to its OSV record, registry field, EPSS/KEV entry, Scorecard, or workflow line | Advisory IDs and severities from the npm advisory database | Proprietary risk signals and scores |
-| CI exit codes | `0` clean, `1` warning, `2` high risk, `3` incomplete | `1` when vulnerabilities are found | CLI exit codes; cloud alerts are the primary channel |
 
 ## Configure it for your project
 
@@ -805,6 +795,16 @@ dep-vet update --check
 dep-vet update --json
 ```
 
+## How Dep-Vet compares to npm audit and Socket
+
+| | Dep-Vet | `npm audit` | Socket.dev |
+|---|---|---|---|
+| Runs before install | **Yes** — checks a name/version or a lockfile tree before anything executes | No — needs a lockfile or an install, and reports after the fact | **Yes** — analyzes packages before install |
+| Account / API key | None | None for the npm CLI; registry access only | Account and GitHub app or CLI token for private analysis |
+| Speed / runtime | Single static Rust binary; public registry + OSV requests, with a local cache | npm CLI; network per run | Cloud analysis; depends on the service and plan |
+| Evidence transparency | Every finding links to its OSV record, registry field, EPSS/KEV entry, Scorecard, or workflow line | Advisory IDs and severities from the npm advisory database | Risk signals and scores are not defined in this repository |
+| CI exit codes | `0` no findings at WARN+, `1` warning, `2` high risk, `3` incomplete | `1` when vulnerabilities are found | CLI exit codes; cloud alerts are the primary channel |
+
 ## Cache and network
 
 Responses are cached in `~/.cache/dep-vet` (platform equivalent elsewhere):
@@ -860,6 +860,7 @@ cannot be read or holds no certificate fails the check (exit `3`) and never
 falls back to the bundled roots; `mcp` reports it as a tool error, `watch` keeps
 running, and the agent hook fails open unless `--strict`. Verification cannot
 be disabled.
+
 ## Verify what you downloaded
 
 No channel asks for blind trust. Each proves something narrower than "safe":
@@ -986,4 +987,3 @@ feature requests go to the
 
 MIT. Dep-Vet is not affiliated with npm, PyPI, crates.io, Go, JSR, RubyGems,
 NuGet, Maven, Composer, pub.dev, OSV, FIRST, CISA, Google, OpenSSF, or Socket.
-
