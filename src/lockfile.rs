@@ -75,38 +75,57 @@ impl Format {
     }
 }
 
-/// File name decides the parser: `package-lock.json`, `Cargo.lock`, `go.mod`,
-/// or a requirements file (`requirements*.txt`, `*-requirements.txt`).
+/// Every file name that selects a parser, in the order the unsupported-format
+/// message lists them. A parser added without a name here would be
+/// undetectable, so the table is the single source of truth for both.
+const LOCKFILES: &[(&str, Format)] = &[
+    ("package-lock.json", Format::Npm),
+    ("bun.lock", Format::Bun),
+    ("pnpm-lock.yaml", Format::Pnpm),
+    ("yarn.lock", Format::Yarn),
+    ("deno.lock", Format::Deno),
+    ("Pipfile.lock", Format::Pipfile),
+    ("poetry.lock", Format::Poetry),
+    ("uv.lock", Format::Uv),
+    ("Cargo.lock", Format::Cargo),
+    ("go.mod", Format::Go),
+    ("Gemfile.lock", Format::Gemfile),
+    ("packages.lock.json", Format::NugetLock),
+    ("packages.config", Format::PackagesConfig),
+    ("composer.lock", Format::Composer),
+    ("pubspec.lock", Format::PubspecLock),
+    ("gradle.lockfile", Format::Gradle),
+    ("buildscript-gradle.lockfile", Format::Gradle),
+    ("settings-gradle.lockfile", Format::Gradle),
+    ("maven-tree.txt", Format::MavenTree),
+    ("dependency-tree.txt", Format::MavenTree),
+    ("mvn-dependency-tree.txt", Format::MavenTree),
+];
+
+/// File name decides the parser: a name in [`LOCKFILES`], or a requirements
+/// file (`requirements*.txt`, `*-requirements.txt`).
 pub fn detect(path: &Path) -> Result<Format, LockError> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| LockError::UnsupportedFormat(path.display().to_string()))?;
-    match name {
-        "package-lock.json" => Ok(Format::Npm),
-        "bun.lock" => Ok(Format::Bun),
-        "pnpm-lock.yaml" => Ok(Format::Pnpm),
-        "yarn.lock" => Ok(Format::Yarn),
-        "deno.lock" => Ok(Format::Deno),
-        "Gemfile.lock" => Ok(Format::Gemfile),
-        "packages.lock.json" => Ok(Format::NugetLock),
-        "composer.lock" => Ok(Format::Composer),
-        "pubspec.lock" => Ok(Format::PubspecLock),
-        "gradle.lockfile" | "buildscript-gradle.lockfile" | "settings-gradle.lockfile" => {
-            Ok(Format::Gradle)
-        }
-        "maven-tree.txt" | "dependency-tree.txt" | "mvn-dependency-tree.txt" => {
-            Ok(Format::MavenTree)
-        }
-        "Pipfile.lock" => Ok(Format::Pipfile),
-        "packages.config" => Ok(Format::PackagesConfig),
-        "Cargo.lock" => Ok(Format::Cargo),
-        "go.mod" => Ok(Format::Go),
-        "poetry.lock" => Ok(Format::Poetry),
-        "uv.lock" => Ok(Format::Uv),
-        other if other.ends_with(".txt") && other.contains("requirement") => Ok(Format::Pip),
-        other => Err(LockError::UnsupportedFormat(other.to_string())),
+    if let Some((_, format)) = LOCKFILES.iter().find(|(candidate, _)| *candidate == name) {
+        return Ok(*format);
     }
+    if name.ends_with(".txt") && name.contains("requirement") {
+        return Ok(Format::Pip);
+    }
+    Err(LockError::UnsupportedFormat(name.to_string()))
+}
+
+/// The text for an unrecognised file name: every supported name, built from
+/// the same table `detect` reads so the two cannot drift apart.
+fn unsupported_format_message(name: &str) -> String {
+    let names: Vec<&str> = LOCKFILES.iter().map(|(candidate, _)| *candidate).collect();
+    format!(
+        "unsupported lockfile '{name}': use {}, or a requirements*.txt",
+        names.join(", ")
+    )
 }
 
 pub fn parse(format: Format, body: &str) -> Result<LockContents, LockError> {
@@ -201,9 +220,7 @@ pub enum LockError {
     Git(String),
     #[error("{0} is not inside a git repository, so there is no base revision to compare against")]
     NotInRepository(String),
-    #[error(
-        "unsupported lockfile '{0}': use package-lock.json, a requirements*.txt, Cargo.lock, or go.mod"
-    )]
+    #[error("{}", unsupported_format_message(.0))]
     UnsupportedFormat(String),
 }
 
@@ -2346,6 +2363,55 @@ empty=annotationProcessor
             parse(Format::Composer, "{ nope"),
             Err(LockError::Malformed(_))
         ));
+    }
+
+    /// The unsupported-format error is the only place a user learns what is
+    /// accepted, so it must name every parser `detect` selects.
+    #[test]
+    fn every_supported_name_appears_in_the_unsupported_format_message() {
+        let names = [
+            "package-lock.json",
+            "bun.lock",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "deno.lock",
+            "Gemfile.lock",
+            "packages.lock.json",
+            "composer.lock",
+            "pubspec.lock",
+            "gradle.lockfile",
+            "buildscript-gradle.lockfile",
+            "settings-gradle.lockfile",
+            "maven-tree.txt",
+            "dependency-tree.txt",
+            "mvn-dependency-tree.txt",
+            "Pipfile.lock",
+            "packages.config",
+            "Cargo.lock",
+            "go.mod",
+            "poetry.lock",
+            "uv.lock",
+        ];
+        let message = LockError::UnsupportedFormat("x".to_string()).to_string();
+        for name in names {
+            assert!(detect(Path::new(name)).is_ok(), "{name} should be detected");
+            assert!(message.contains(name), "{name} missing from: {message}");
+        }
+        for name in [
+            "requirements.txt",
+            "requirements-dev.txt",
+            "dev-requirements.txt",
+        ] {
+            assert!(detect(Path::new(name)).is_ok(), "{name} should be detected");
+        }
+        assert!(
+            message.contains("requirements*.txt"),
+            "the requirement-file rule is missing from: {message}"
+        );
+        assert!(
+            !message.contains("use package-lock.json, a requirements*.txt, Cargo.lock, or go.mod"),
+            "the four-name message is back: {message}"
+        );
     }
 
     #[test]

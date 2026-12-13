@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The unsupported-lockfile error names every format it accepts** instead of
+  four of them, and the list is built from the same table `detect` reads, so a
+  new parser cannot ship unlisted.
+
 - **TLS trust follows the machine.** Fetches verify against the OS trust store,
   so a corporate TLS-inspecting proxy works without flags. `DEPVET_CA_BUNDLE`
   overrides it with a PEM bundle and `SSL_CERT_FILE` is honoured when it is
