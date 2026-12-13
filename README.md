@@ -1,27 +1,28 @@
 <div align="center">
 
-<img alt="Dep-Vet — know what you are trusting before you install it" src="assets/banner.png" width="100%">
+<img alt="Dep-Vet — know what you are trusting before you install it" src="assets/banner.png" width="760">
 
 <h1>Dep-Vet</h1>
 
-**A dependency risk scanner for the moment before trust is granted.**
+**Check a dependency before it enters your lockfile.**
+
+Dep-Vet is a local CLI that checks the package about to be trusted — typosquats, install scripts, advisories, suspicious publishers — with every finding linked to its evidence and exit codes CI can gate on. No account, no API key, no telemetry, no score out of 100.
 
 <p>
-<img alt="ci" src="https://github.com/nassih-yassine/Dep-Vet/actions/workflows/ci.yml/badge.svg">
+<a href="https://github.com/nassih-yassine/Dep-Vet/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/nassih-yassine/Dep-Vet/actions/workflows/ci.yml/badge.svg"></a>
+<a href="https://github.com/nassih-yassine/Dep-Vet/releases"><img alt="latest release" src="https://img.shields.io/github/v/release/nassih-yassine/Dep-Vet"></a>
+<a href="LICENSE"><img alt="license MIT" src="https://img.shields.io/github/license/nassih-yassine/Dep-Vet"></a>
 <a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=dep-vet"><img alt="MCP Registry" src=".github/badges/mcp-registry.svg"></a>
-<img alt="license MIT" src=".github/badges/license.svg">
-<img alt="no runtime" src=".github/badges/runtime.svg">
-<img alt="no telemetry" src=".github/badges/telemetry.svg">
-<img alt="10 ecosystems" src=".github/badges/ecosystems.svg">
-<img alt="platforms" src=".github/badges/platforms.svg">
 </p>
 
 </div>
 
+[Install](#install) • [Quick start](#quick-start) • [Commands at a glance](#commands-at-a-glance) • [Exit codes](#exit-codes-are-part-of-the-interface) • [CI/CD integration](#cicd-integration-github-actions) • [Security](SECURITY.md)
+
+**Try it — no install:**
+
 ```sh
 npx @nassihyas/dep-vet npm express@5.3.0
-npx @nassihyas/dep-vet audit package-lock.json
-npx @nassihyas/dep-vet guard --check -- npm i express
 ```
 
 One Rust binary. No account, no API key, no telemetry, no score out of 100. The
@@ -31,6 +32,195 @@ runs your package manager, and it prints each command before running it.
 <p align="center">
   <img alt="Dep-Vet flagging the crossenv typosquat, then verifying an archive" src="assets/demo.gif" width="760">
 </p>
+
+`crossenv` flagged as a typosquat before install (exit 2); `express@5.3.0` clean (exit 0).
+
+- Never installs or executes the package under review.
+- A missing signal is listed as `not checked`, never treated as clean.
+- Exit 3 means the check could not run — never folded into 0/1/2.
+
+## Install
+
+User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.5.0.
+
+macOS/Linux:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/nassih-yassine/Dep-Vet/releases/latest/download/dep-vet-installer.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nassih-yassine/Dep-Vet/releases/latest/download/dep-vet-installer.ps1 | iex"
+```
+
+Verify it:
+
+```sh
+dep-vet --version
+```
+
+```text
+dep-vet 1.5.0
+```
+
+No install at all — needs Node only:
+
+```sh
+npx @nassihyas/dep-vet npm express@5.3.0
+```
+
+The HTTP response body cap is 64 MB; a larger packument is a tool error (exit 3), not a truncated parse.
+
+<details>
+<summary>All install options</summary>
+
+**npm**
+
+```sh
+npm install --global @nassihyas/dep-vet
+```
+
+**Cargo**
+
+```sh
+cargo install dep-vet --locked
+```
+
+**Homebrew**
+
+```sh
+brew tap nassih-yassine/tap
+brew trust nassih-yassine/tap
+brew install dep-vet
+```
+
+**Windows — Scoop**
+
+```powershell
+scoop bucket add nassih-yassine https://github.com/nassih-yassine/scoop-bucket
+scoop install nassih-yassine/dep-vet
+```
+
+**Docker**
+
+```sh
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:latest audit package-lock.json
+```
+
+**Prebuilt archives and packages:** Linux/macOS shell installer, Windows
+PowerShell installer, `.deb`, `.rpm`, `.apk`, and pacman packages on the
+[releases page](https://github.com/nassih-yassine/Dep-Vet/releases). AUR:
+`packaging/aur/PKGBUILD` builds `dep-vet-bin` from the same static binaries.
+
+**Completions and man page.** The binary can print both, so packaged installs do
+not need a second artifact:
+
+```sh
+dep-vet completions bash > ~/.local/share/bash-completion/completions/dep-vet
+dep-vet completions zsh  > ~/.zfunc/_dep-vet
+dep-vet completions fish > ~/.config/fish/completions/dep-vet.fish
+dep-vet man            # readable on a terminal
+dep-vet man | man -l - # roff through the real paginator
+dep-vet man --roff     # force the roff source
+```
+
+**Build requirements.** Rust 1.91 or newer (the `rust-version` in
+`Cargo.toml`), edition 2024, and a working C toolchain: `libsqlite3-sys` builds
+its bundled SQLite with `cc` and `ring` builds its assembly. TLS is `rustls`, so
+OpenSSL is never linked. Builds are tested and released for:
+
+| Target | Released | Notes |
+|---|---|---|
+| `x86_64-unknown-linux-musl` | yes | static; used by the Docker image and Linux packages |
+| `aarch64-unknown-linux-musl` | yes | static |
+| `x86_64-unknown-linux-gnu` | yes | dynamic glibc |
+| `aarch64-unknown-linux-gnu` | yes | dynamic glibc |
+| `x86_64-apple-darwin` | yes | macOS 11+ |
+| `aarch64-apple-darwin` | yes | Apple Silicon |
+| `x86_64-pc-windows-msvc` | yes | Windows 10+ |
+| other targets | no | `cargo install dep-vet` builds from source |
+
+</details>
+
+## Quick start
+
+Check one package before you add it:
+
+```sh
+dep-vet npm express@5.3.0
+```
+
+```console
+express@5.3.0 · npm
+INFO (exit 0) · no findings
+────────────────────────────────────────────────────────────────────
+
+  first seen   2010-12-29
+  maintainers  wesleytodd, jonchurch, ctcpip, ulisesgascon, sheplu
+  repository   https://github.com/expressjs/express.git
+  license      MIT
+
+  no findings: nothing in the registry metadata stands out
+```
+
+And one you should not add:
+
+```sh
+dep-vet npm crossenv
+```
+
+```console
+crossenv@0.0.2-security · npm
+HIGH (exit 2) · 2 findings: 2 high
+────────────────────────────────────────────────────────────────────
+
+  first seen   2017-07-19
+  published    2017-08-02
+  maintainers  npm
+  not checked  license
+
+  2 findings
+
+  [HIGH]  name is close to a popular package
+        'crossenv' is 1 edit(s) away from the popular package 'cross-env'
+        -> https://www.npmjs.com/package/crossenv/v/0.0.2-security
+
+  [HIGH]  GHSA-c2m4-w5hm-vqjw affects this version
+        crossenv is malware
+
+  what to do
+    use cross-env instead
+      npm uninstall crossenv && npm install cross-env
+```
+
+Exit code is the verdict: 0 = no findings at WARN or above from the signals that ran · 1 = warnings, review before adding · 2 = high risk · 3 = the check could not run or finish. 3 is never folded into the others, so "scanner broke" is distinguishable from "package is risky."
+
+Audit what a change adds, or the whole tree:
+
+```sh
+dep-vet lock package-lock.json --base origin/main   # PRs: only new packages
+dep-vet audit package-lock.json                     # whole installed tree
+```
+
+## Next: on every pull request
+
+```yaml
+name: dependency review
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  dep-vet:
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.5.0
+    with:
+      lockfile: package-lock.json
+      ref: v1.5.0
+```
+
+One sticky comment per PR; fails on exit 2/3, warnings pass with findings visible. Details: [CI/CD Integration](#cicd-integration-github-actions).
 
 ## What it checks
 
@@ -670,76 +860,6 @@ cannot be read or holds no certificate fails the check (exit `3`) and never
 falls back to the bundled roots; `mcp` reports it as a tool error, `watch` keeps
 running, and the agent hook fails open unless `--strict`. Verification cannot
 be disabled.
-
-## Install
-
-**npm**
-
-```sh
-npx @nassihyas/dep-vet npm express@5.3.0
-npm install --global @nassihyas/dep-vet
-```
-
-**Cargo**
-
-```sh
-cargo install dep-vet
-```
-
-**Homebrew**
-
-```sh
-brew tap nassih-yassine/tap
-brew trust nassih-yassine/tap
-brew install dep-vet
-```
-
-**Windows — Scoop**
-
-```powershell
-scoop bucket add nassih-yassine https://github.com/nassih-yassine/scoop-bucket
-scoop install nassih-yassine/dep-vet
-```
-
-**Docker**
-
-```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:latest audit package-lock.json
-```
-
-**Prebuilt archives and packages:** Linux/macOS shell installer, Windows
-PowerShell installer, `.deb`, `.rpm`, `.apk`, and pacman packages on the
-[releases page](https://github.com/nassih-yassine/Dep-Vet/releases). AUR:
-`packaging/aur/PKGBUILD` builds `dep-vet-bin` from the same static binaries.
-
-**Completions and man page.** The binary can print both, so packaged installs do
-not need a second artifact:
-
-```sh
-dep-vet completions bash > ~/.local/share/bash-completion/completions/dep-vet
-dep-vet completions zsh  > ~/.zfunc/_dep-vet
-dep-vet completions fish > ~/.config/fish/completions/dep-vet.fish
-dep-vet man            # readable on a terminal
-dep-vet man | man -l - # roff through the real paginator
-dep-vet man --roff     # force the roff source
-```
-
-**Build requirements.** Rust 1.91 or newer (the `rust-version` in
-`Cargo.toml`), edition 2024, and a working C toolchain: `libsqlite3-sys` builds
-its bundled SQLite with `cc` and `ring` builds its assembly. TLS is `rustls`, so
-OpenSSL is never linked. Builds are tested and released for:
-
-| Target | Released | Notes |
-|---|---|---|
-| `x86_64-unknown-linux-musl` | yes | static; used by the Docker image and Linux packages |
-| `aarch64-unknown-linux-musl` | yes | static |
-| `x86_64-unknown-linux-gnu` | yes | dynamic glibc |
-| `aarch64-unknown-linux-gnu` | yes | dynamic glibc |
-| `x86_64-apple-darwin` | yes | macOS 11+ |
-| `aarch64-apple-darwin` | yes | Apple Silicon |
-| `x86_64-pc-windows-msvc` | yes | Windows 10+ |
-| other targets | no | `cargo install dep-vet` builds from source |
-
 ## Verify what you downloaded
 
 No channel asks for blind trust. Each proves something narrower than "safe":
