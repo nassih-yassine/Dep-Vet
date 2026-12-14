@@ -611,7 +611,7 @@ fn scan_text(path: &str, body: &str) -> Result<(usize, Vec<Finding>), McpConfigE
     Ok((raw.len(), findings))
 }
 
-const HEADER_FLAGS: &[&str] = &["header", "http-header", "h"];
+const HEADER_FLAGS: &[&str] = &["header", "http-header"];
 
 const SECRET_FLAGS: &[&str] = &[
     "token",

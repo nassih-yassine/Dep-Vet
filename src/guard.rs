@@ -135,10 +135,24 @@ impl GuardReport {
                 ));
             }
         }
+        let findings: usize = self
+            .packages
+            .iter()
+            .map(|package| package.findings.len())
+            .sum();
         out.push_str(&format!(
-            "\n  verdict {} (exit {})\n",
-            self.verdict().label(),
-            self.exit_code()
+            "\n  {}\n",
+            crate::report::verdict_line(
+                self.verdict().label(),
+                self.exit_code(),
+                &format!(
+                    " · {} package{}, {} finding{}",
+                    self.packages.len(),
+                    if self.packages.len() == 1 { "" } else { "s" },
+                    findings,
+                    if findings == 1 { "" } else { "s" }
+                )
+            )
         ));
         if self.exit_code() == 3 {
             out.push_str(

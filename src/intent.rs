@@ -564,6 +564,17 @@ fn basename(token: &str) -> &str {
     token.rsplit(['/', '\\']).next().unwrap_or(token)
 }
 
+/// The program name without a directory prefix or a Windows executable suffix.
+fn program_name(token: &str) -> &str {
+    let name = basename(token);
+    for suffix in [".exe", ".cmd", ".bat"] {
+        if let Some(stem) = name.strip_suffix(suffix) {
+            return stem;
+        }
+    }
+    name
+}
+
 /// Subshells are parsed as one segment, so the install inside `$(…)`,
 /// `` `…` ``, or `( … )` never becomes an intent. Note it instead of reading
 /// the command as "nothing to install".
@@ -583,7 +594,7 @@ fn is_install_like(segment: &str) -> bool {
     let tokens = words(segment);
     let manager = tokens
         .iter()
-        .any(|token| MANAGERS.contains(&basename(token.trim_matches('('))));
+        .any(|token| MANAGERS.contains(&program_name(token.trim_matches('('))));
     let verb = tokens
         .iter()
         .any(|token| VERBS.contains(&token.trim_matches(')')));
@@ -683,7 +694,7 @@ fn handle_segment(segment: &str, depth: u8, outcome: &mut ParseOutcome) {
     }
 
     let invoked = tokens[0].clone();
-    let program = basename(&invoked);
+    let program = program_name(&invoked);
     if depth < MAX_DEPTH
         && matches!(program, "bash" | "sh" | "zsh")
         && tokens

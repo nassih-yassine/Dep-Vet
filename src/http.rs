@@ -908,8 +908,7 @@ fn cause_from_text(raw: &str) -> Option<&'static str> {
         Some("connection reset")
     } else if lower.contains("timed out") {
         Some("connection timed out")
-    } else if lower.contains("dns")
-        || lower.contains("failed to lookup")
+    } else if lower.contains("failed to lookup")
         || lower.contains("no such host")
         || lower.contains("unknown host")
     {

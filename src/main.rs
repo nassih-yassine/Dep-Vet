@@ -375,7 +375,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 anyhow::bail!("diff needs exact versions on both sides");
             }
             let http = Arc::new(HttpClient::from_env(cli.no_cache));
-            let limits = allowlist.inspect().limits();
+            let limits = allowlist.inspect_limits();
             let old = dep_vet::inspect::inspect_archive(
                 &http,
                 &router,
@@ -497,7 +497,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let ecosystem = commands::audit::inspect_ecosystem(ecosystem)?;
             let spec = commands::audit::inspect_spec(ecosystem, package)?;
             let http = Arc::new(HttpClient::from_env(cli.no_cache));
-            let limits = allowlist.inspect().limits();
+            let limits = allowlist.inspect_limits();
             let prepared = dep_vet::inspect::inspect_archive(
                 &http,
                 &router,

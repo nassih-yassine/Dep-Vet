@@ -249,14 +249,27 @@ pub fn mcp_call(
                 .as_str()
                 .ok_or((-32602, "lockfile is required".to_string()))?;
             let path = mcp_lockfile_path(lockfile).map_err(|error| (-32602, error))?;
-            let report = crate::commands::audit::audit_report(auditor, allowlist, &path, jobs)
-                .map_err(|error| (-32603, error.to_string()))?;
-            let exit = report.exit_code();
-            let structured: serde_json::Value = serde_json::from_str(
-                &dep_vet::report::render_audit_json(&report)
+            let report = match arguments["base"].as_str() {
+                Some(base) => {
+                    let diff = crate::commands::audit::diff_lockfile(
+                        auditor, allowlist, &path, base, false, jobs,
+                    )
+                    .map_err(|error| (-32603, error.to_string()))?;
+                    dep_vet::model::AuditReport {
+                        lockfile: path.display().to_string(),
+                        packages: diff.new_packages,
+                        errors: diff.errors,
+                        notes: diff.notes,
+                    }
+                }
+                None => crate::commands::audit::audit_report(auditor, allowlist, &path, jobs)
                     .map_err(|error| (-32603, error.to_string()))?,
-            )
-            .unwrap_or_default();
+            };
+            let exit = report.exit_code();
+            let rendered = dep_vet::report::render_audit_json(&report)
+                .map_err(|error| (-32603, error.to_string()))?;
+            let structured: serde_json::Value =
+                serde_json::from_str(&rendered).map_err(|error| (-32603, error.to_string()))?;
             let mut result = tool_result(
                 structured,
                 dep_vet::report::render_audit_human(&report, false),

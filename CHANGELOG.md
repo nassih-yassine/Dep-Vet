@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Review minors.** Dead finding ids left `KNOWN_FINDINGS`; the guard uses the
+  shared verdict line; Windows `.cmd`/`.exe` installs are recognised; `-h` no
+  longer counts as a secret header flag; the `dns` substring no longer
+  mislabels a host; a project file cannot shrink `[inspect]` limits;
+  `vet_lockfile` accepts `base` and fails loudly on a bad envelope.
 - **`plan` bounds the frontier by work, not just by nodes.** It truncates to
   the remaining `MAX_NODES` room before fetching and fetches each name once per
   level, so a wide tree cannot issue thousands of requests or hold every
@@ -67,8 +72,8 @@
   latest release, previous release, and recent-release count come from the
   artifact's unfiltered history; first-published already did.
 - **Coverage gaps and outages are different findings.** `advisory-coverage-missing`
-  says OSV does not cover the ecosystem; `advisory-check-unavailable` means OSV
-  could not be reached. An allowlist entry for one no longer silences the other.
+  says OSV does not cover the ecosystem; an outage is a `not checked` entry, not
+  a finding. An allowlist entry for the coverage gap no longer hides the outage.
 - **A remembered 404 is never served as stale data.** After the 300 s negative
   TTL expired, a transient network failure could hand the cache marker back as
   a body.
