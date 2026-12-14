@@ -170,10 +170,26 @@ done
 exit "$status"
 "#;
 
+fn git_root() -> anyhow::Result<std::path::PathBuf> {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()?;
+    if !output.status.success() {
+        anyhow::bail!("not inside a git repository");
+    }
+    Ok(std::path::PathBuf::from(
+        String::from_utf8_lossy(&output.stdout).trim(),
+    ))
+}
+
 fn install_git(write: bool) -> anyhow::Result<u8> {
-    std::fs::create_dir_all(".githooks")?;
+    let root = git_root()?;
+    let directory = root.join(".githooks");
+    if write {
+        std::fs::create_dir_all(&directory)?;
+    }
     for (name, body) in [("pre-commit", GIT_PRE_COMMIT), ("pre-push", GIT_PRE_PUSH)] {
-        let path = std::path::Path::new(".githooks").join(name);
+        let path = directory.join(name);
         let _ = crate::commands::output::write_stdout(&format!("{}\n{body}", path.display()));
         if write {
             std::fs::write(&path, body)?;
@@ -202,8 +218,9 @@ fn install_git(write: bool) -> anyhow::Result<u8> {
 }
 
 fn uninstall_git(write: bool) -> anyhow::Result<u8> {
+    let root = git_root()?;
     for name in ["pre-commit", "pre-push"] {
-        let path = std::path::Path::new(".githooks").join(name);
+        let path = root.join(".githooks").join(name);
         if !path.exists() {
             continue;
         }

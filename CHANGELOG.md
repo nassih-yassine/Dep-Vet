@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`--fail-on` decides what an advisory outage does.** The missing check is
+  warning-level, not a hard exit: `--fail-on high` passes, the default fails.
+- **`hook install git` writes at the repository root.** It resolves
+  `git rev-parse --show-toplevel`, so running it from a subdirectory installs
+  where git looks, and a dry run creates no directory.
+- **`--help` lists `fix` and the global options** instead of hiding them.
 - **The hook no longer loses an install past the command cap.** A command cut
   at 65,536 bytes is could-not-check (the child cannot see the cut), and
   non-strict fail-open always carries a `systemMessage`.

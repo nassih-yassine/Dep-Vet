@@ -33,7 +33,7 @@ fn grouped_help() -> String {
         ),
         (
             "Lockfiles",
-            &["audit", "lock", "sbom", "tree", "plan", "diff"],
+            &["audit", "lock", "fix", "sbom", "tree", "plan", "diff"],
         ),
         (
             "Automation",
@@ -75,7 +75,26 @@ Usage: dep-vet [OPTIONS] <COMMAND>
     out.push_str(
         "Examples:\n  dep-vet npm express@5.1.0\n  dep-vet audit package-lock.json\n  dep-vet guard --check -- npm install lodash\n\n",
     );
-    out.push_str("Options:\n      --help       Print help\n");
+    out.push_str("Options:\n");
+    for argument in command.get_arguments() {
+        if matches!(argument.get_id().as_str(), "help" | "version" | "command") {
+            continue;
+        }
+        let flag = argument
+            .get_long()
+            .map(|long| format!("--{long}"))
+            .or_else(|| argument.get_short().map(|short| format!("-{short}")))
+            .unwrap_or_default();
+        if flag.is_empty() {
+            continue;
+        }
+        let help = argument
+            .get_help()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        out.push_str(&format!("      {flag:<20} {help}\n"));
+    }
+    out.push_str("  -h, --help           Print help\n");
     out
 }
 

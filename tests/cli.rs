@@ -632,6 +632,24 @@ fn guard_blocks_typosquats() {
 
 /// An advisory outage is an incomplete check, so the guard must not exit 0
 /// and let the hook read it as a clean allow.
+/// The outage is warning-level, so `--fail-on high` may pass it: the
+/// threshold contract still decides what fails.
+#[test]
+fn an_advisory_outage_respects_fail_on() {
+    let package = PackageFixture::clean("outage-gate");
+    let registry = registry_and_osv(&[package], None, 500, "{}", None);
+    registry
+        .command()
+        .args(["npm", "outage-gate"])
+        .assert()
+        .code(1);
+    registry
+        .command()
+        .args(["npm", "outage-gate", "--fail-on", "high"])
+        .assert()
+        .code(0);
+}
+
 #[test]
 fn guard_exits_three_when_the_advisory_source_is_down() {
     let package = PackageFixture::clean("guard-outage");
@@ -1208,6 +1226,8 @@ fn hook_allows_with_a_note_when_it_cannot_check() {
 #[test]
 fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
     let repo = Repo::new();
+    let sub = repo.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
     let hooks_path = |directory: &std::path::Path| {
         let output = std::process::Command::new("git")
             .current_dir(directory)
@@ -1221,7 +1241,7 @@ fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
     };
     let run = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"))
-            .current_dir(repo.path())
+            .current_dir(&sub)
             .args(args)
             .output()
             .unwrap()
@@ -1234,7 +1254,7 @@ fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
         String::from_utf8_lossy(&dry.stderr)
     );
     assert!(
-        !repo.path().join(".githooks/pre-commit").exists(),
+        !repo.path().join(".githooks").exists() && !sub.join(".githooks").exists(),
         "a dry run must not write"
     );
     assert_eq!(hooks_path(repo.path()), None);

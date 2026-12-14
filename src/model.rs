@@ -686,15 +686,18 @@ fn package_exit_code(package: &PackageReport, fail_on: Severity) -> u8 {
         .filter(|finding| !finding.allowed && !finding.is_baselined())
         .map(|finding| finding.severity)
         .max();
+    // An outage is not a finding, but it is a warning-level gap: `--fail-on`
+    // decides whether it fails, exactly as it would for a WARN finding.
+    let verdict = if package
+        .not_checked
+        .contains(&"advisories (source unavailable)")
+    {
+        Some(verdict.map_or(Severity::Warn, |worst| worst.max(Severity::Warn)))
+    } else {
+        verdict
+    };
     match verdict {
         Some(verdict) if verdict >= fail_on => verdict.exit_code().max(1),
-        _ if package
-            .not_checked
-            .contains(&"advisories (source unavailable)") =>
-        {
-            // An outage is not a finding, but the run is still incomplete.
-            1
-        }
         _ => 0,
     }
 }
