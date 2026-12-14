@@ -9,7 +9,12 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     };
     // The guard caps at the same boundary; do it before argv so a huge hook
     // input cannot hit E2BIG.
-    let (command, _) = dep_vet::intent::cap_command(command);
+    let (command, truncated) = dep_vet::intent::cap_command(command);
+    if truncated {
+        // The child cannot see the cut: it would receive exactly the cap and
+        // read as complete. Answer "could not check" here instead.
+        return (3, None);
+    }
     let mut child = Process::new(executable);
     // Pass the command on stdin: Windows caps a process command line at about
     // 32,767 characters, so a large command cannot be one argv element.
@@ -308,7 +313,11 @@ pub fn run(strict: bool) -> anyhow::Result<u8> {
     if body.len() as u64 > dep_vet::hook::MAX_STDIN_BYTES {
         let decision = dep_vet::hook::decide(3, None, strict);
         if let Some(output) = dep_vet::hook::render(&decision) {
-            println!("{output}");
+            let _ = crate::commands::output::write_stdout(&output);
+        } else {
+            let note = dep_vet::hook::unchecked_reason(None, 3);
+            let output = serde_json::json!({ "systemMessage": note }).to_string();
+            let _ = crate::commands::output::write_stdout(&output);
         }
         return Ok(0);
     }

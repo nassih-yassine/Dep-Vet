@@ -630,6 +630,19 @@ fn guard_blocks_typosquats() {
         .stdout(predicate::str::contains("typosquat"));
 }
 
+/// An advisory outage is an incomplete check, so the guard must not exit 0
+/// and let the hook read it as a clean allow.
+#[test]
+fn guard_exits_three_when_the_advisory_source_is_down() {
+    let package = PackageFixture::clean("guard-outage");
+    let registry = registry_and_osv(&[package], None, 500, "{}", None);
+    registry
+        .command()
+        .args(["guard", "--check", "--json", "--", "npm i guard-outage"])
+        .assert()
+        .code(3);
+}
+
 #[test]
 fn guard_warns_for_install_scripts() {
     let package = PackageFixture {
@@ -1095,11 +1108,12 @@ fn hook_ignores_non_bash_and_malformed_input() {
 fn hook_denies_when_the_command_is_padded_past_the_pipe_buffer() {
     let package = PackageFixture::clean("expresss");
     let registry = registry_with(&[package], None);
-    let command = format!("npm i expresss && echo {}", "x".repeat(70 * 1024));
+    // The install sits *after* the cap, so it is exactly what the cut hides.
+    let command = format!("true {} && npm i expresss", "x".repeat(70 * 1024));
 
     let output = registry
         .command()
-        .args(["hook", "claude"])
+        .args(["hook", "claude", "--strict"])
         .write_stdin(hook_input(&command))
         .assert()
         .code(0)
@@ -1248,6 +1262,29 @@ fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
         hooks_path(repo.path()).as_deref(),
         Some(".githooks"),
         "only --write may set core.hooksPath"
+    );
+}
+
+/// Non-strict fail-open still has to say it could not check.
+#[test]
+fn an_oversized_request_without_strict_carries_a_note() {
+    let registry = registry_with(&[], None);
+    let command = format!("npm i expresss {}", "x".repeat(1_100_000));
+    let output = registry
+        .command()
+        .args(["hook", "claude"])
+        .write_stdin(hook_input(&command))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["systemMessage"]
+            .as_str()
+            .is_some_and(|note| note.contains("could not check")),
+        "{value}"
     );
 }
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The hook no longer loses an install past the command cap.** A command cut
+  at 65,536 bytes is could-not-check (the child cannot see the cut), and
+  non-strict fail-open always carries a `systemMessage`.
+- **`guard` exits 3 when the advisory source is down.** An outage is an
+  incomplete check, not a clean allow; the human report lists `not checked`.
 - **Windows refusals read as refusals.** The transport-cause matcher now
   recognises Windows' "actively refused" wording and DNS "No such host"; the
   CI test uses a fixed privileged port so a mock registry cannot take it.

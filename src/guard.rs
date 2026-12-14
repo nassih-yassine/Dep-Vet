@@ -30,9 +30,16 @@ impl GuardReport {
             } else {
                 3
             }
-        } else if !self.errors.is_empty() || !self.parse.notes.is_empty() {
-            // Any failed audit or unparsed install makes the command
-            // incomplete, not clean.
+        } else if !self.errors.is_empty()
+            || !self.parse.notes.is_empty()
+            || self.packages.iter().any(|package| {
+                package
+                    .not_checked
+                    .contains(&"advisories (source unavailable)")
+            })
+        {
+            // Any failed audit, unparsed install, or advisory outage makes the
+            // command incomplete, not clean.
             3
         } else {
             self.verdict().exit_code()
@@ -119,6 +126,12 @@ impl GuardReport {
                     "    [{}] advisory {}\n",
                     advisory.severity.label(),
                     advisory.id
+                ));
+            }
+            if !package.not_checked.is_empty() {
+                out.push_str(&format!(
+                    "    not checked: {}\n",
+                    package.not_checked.join(", ")
                 ));
             }
         }
