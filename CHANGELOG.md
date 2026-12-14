@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Windows refusals read as refusals.** The transport-cause matcher now
+  recognises Windows' "actively refused" wording and DNS "No such host"; the
+  CI test uses a fixed privileged port so a mock registry cannot take it.
 - **`dep-vet hook install git` writes the repository gate.** It creates
   executable `.githooks/pre-commit` (lock diff against `HEAD`) and `pre-push`
   (full audit) scripts; `--write` also sets `core.hooksPath`, a dry run prints
