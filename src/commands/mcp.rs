@@ -244,6 +244,67 @@ pub fn mcp_call(
             let base = arguments["base"].as_str().unwrap_or("HEAD");
             run_mcp_lockfile(auditor, allowlist, lockfile, base, jobs)
         }
+        "vet_lockfile" => {
+            let lockfile = arguments["lockfile"]
+                .as_str()
+                .ok_or((-32602, "lockfile is required".to_string()))?;
+            let path = mcp_lockfile_path(lockfile).map_err(|error| (-32602, error))?;
+            let report = crate::commands::audit::audit_report(auditor, allowlist, &path, jobs)
+                .map_err(|error| (-32603, error.to_string()))?;
+            let exit = report.exit_code();
+            let structured: serde_json::Value = serde_json::from_str(
+                &dep_vet::report::render_audit_json(&report)
+                    .map_err(|error| (-32603, error.to_string()))?,
+            )
+            .unwrap_or_default();
+            let mut result = tool_result(
+                structured,
+                dep_vet::report::render_audit_human(&report, false),
+            );
+            if exit == 3 {
+                result["isError"] = serde_json::json!(true);
+            }
+            Ok(result)
+        }
+        "scan_workflows" => {
+            let path = arguments["path"]
+                .as_str()
+                .ok_or((-32602, "path is required".to_string()))?;
+            let path = mcp_scan_path(path).map_err(|error| (-32602, error))?;
+            let report =
+                dep_vet::workflows::scan(&path).map_err(|error| (-32603, error.to_string()))?;
+            let structured: serde_json::Value = serde_json::from_str(
+                &dep_vet::report::render_workflows_json(&report)
+                    .map_err(|error| (-32603, error.to_string()))?,
+            )
+            .unwrap_or_default();
+            Ok(tool_result(
+                structured,
+                dep_vet::report::render_workflows_human(&report, false),
+            ))
+        }
+        "scan_mcp_config" => {
+            let user = arguments["user"].as_bool().unwrap_or(false);
+            let path = match arguments["path"].as_str() {
+                Some(path) => Some(mcp_scan_path(path).map_err(|error| (-32602, error))?),
+                None => None,
+            };
+            if !user && path.is_none() {
+                return Err((-32602, "path is required unless user is true".to_string()));
+            }
+            let report =
+                dep_vet::mcp_config::scan_with(dep_vet::mcp_config::ScanOptions { path, user })
+                    .map_err(|error| (-32603, error.to_string()))?;
+            let structured: serde_json::Value = serde_json::from_str(
+                &dep_vet::report::render_mcp_config_json(&report)
+                    .map_err(|error| (-32603, error.to_string()))?,
+            )
+            .unwrap_or_default();
+            Ok(tool_result(
+                structured,
+                dep_vet::report::render_mcp_config_human(&report, false),
+            ))
+        }
         _ => Err((-32602, format!("unknown tool '{name}'"))),
     }
 }
@@ -263,6 +324,24 @@ pub fn mcp_lockfile_path(input: &str) -> Result<std::path::PathBuf, String> {
     }
     if !resolved.is_file() {
         return Err("lockfile is not a regular file".to_string());
+    }
+    Ok(resolved)
+}
+
+/// A path the agent asked to scan: inside the working directory, and it must
+/// exist. A directory is fine (workflow and MCP scans walk it).
+fn mcp_scan_path(input: &str) -> Result<std::path::PathBuf, String> {
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    let cwd = cwd.canonicalize().map_err(|error| error.to_string())?;
+    let candidate = std::path::Path::new(input);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        cwd.join(candidate)
+    };
+    let resolved = joined.canonicalize().map_err(|error| error.to_string())?;
+    if !resolved.starts_with(&cwd) {
+        return Err("path is outside the working directory".to_string());
     }
     Ok(resolved)
 }

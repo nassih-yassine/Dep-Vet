@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Three more MCP tools.** `vet_lockfile` audits a whole lockfile with the
+  `audit` envelope; `scan_workflows` and `scan_mcp_config` run the two scanners.
+  Paths must stay inside the working directory (except `scan_mcp_config` with
+  `user: true`). An incomplete check sets `isError`.
 - **One verdict line and one JSON envelope.** Every human report ends with
   `<VERDICT> (exit N) · counts`, and every JSON report has a `kind`
   (`package`, `audit`, or `lock`); a single package is also exposed as a
