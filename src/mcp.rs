@@ -309,6 +309,54 @@ pub fn tools() -> Value {
                     }
                 }
             }
+        },
+        {
+            "name": "vet_lockfile",
+            "description": "Audit every package a lockfile installs, with the same verdicts and exit code as `dep-vet audit --json`. The path must be inside the working directory. Read-only: nothing is installed or executed. An incomplete check reports 3 and sets isError.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["lockfile"],
+                "properties": {
+                    "lockfile": {
+                        "type": "string",
+                        "description": "Lockfile path, relative to the working directory and inside it."
+                    }
+                }
+            }
+        },
+        {
+            "name": "scan_workflows",
+            "description": "Scan GitHub Actions workflow files for supply-chain risks: unpinned actions, script injection, curl-pipe-shell, secrets in logs. The path must be inside the working directory.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Workflow file or directory, relative to the working directory."
+                    }
+                }
+            }
+        },
+        {
+            "name": "scan_mcp_config",
+            "description": "Scan MCP server configs for unpinned packages, plaintext secrets, insecure URLs, and remote launches. Pass a path inside the working directory, or user=true for the known per-user locations.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Config file or directory, relative to the working directory."
+                    },
+                    "user": {
+                        "type": "boolean",
+                        "description": "Scan the known per-user config locations instead of a path."
+                    }
+                }
+            }
         }
     ]})
 }
@@ -541,15 +589,18 @@ mod tests {
     }
 
     #[test]
-    fn tools_are_four_strict_schemas() {
+    fn tools_are_strict_schemas() {
         let tools = tools();
         let list = tools["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 7);
         for expected in [
             "vet_package",
             "vet_command",
             "vet_fix",
             "vet_lockfile_change",
+            "vet_lockfile",
+            "scan_workflows",
+            "scan_mcp_config",
         ] {
             assert!(
                 list.iter().any(|tool| tool["name"] == expected),

@@ -125,11 +125,64 @@ pub fn run_audit(
     cli: &Cli,
     jobs: usize,
 ) -> anyhow::Result<u8> {
-    auditor.start_deadline(AUDIT_BUDGET);
     let format = output_options.format;
     let destination = output_options.destination;
     let baseline_path = baseline_args.read;
     let write_baseline = baseline_args.write;
+    let mut report = audit_report(auditor, allowlist, path, jobs)?;
+    let now = now_seconds();
+    if let Some(record) = write_baseline {
+        let snapshot = dep_vet::baseline::Baseline::from_reports(&report.packages, now);
+        let target = dep_vet::baseline::resolve(path, record);
+        crate::commands::output::ensure_distinct(path, &target)?;
+        std::fs::write(&target, format!("{}\n", snapshot.to_json()))
+            .with_context(|| format!("writing {}", target.display()))?;
+        report.notes.push(format!(
+            "baseline written to {} ({} finding(s))",
+            target.display(),
+            snapshot.entries.len()
+        ));
+    }
+    if let Some(known) = baseline_path {
+        let target = dep_vet::baseline::resolve(path, known);
+        let baseline = dep_vet::baseline::Baseline::load(&target)?;
+        let mut suppressed = 0;
+        for package in &mut report.packages {
+            suppressed += baseline.apply(package);
+        }
+        if suppressed > 0 {
+            report.notes.push(format!(
+                "{suppressed} finding(s) accepted by {}",
+                target.display()
+            ));
+        }
+    }
+    let fail_on = cli.fail_threshold();
+    let output = match format {
+        OutputFormat::Human => {
+            render_audit_human_full(&report, use_color(cli), fail_on, cli.verbose)
+        }
+        OutputFormat::Json => render_audit_json_with(&report, fail_on)?,
+        OutputFormat::Sarif => dep_vet::sarif::render_with(&report, fail_on)?,
+    };
+    if let Some(destination) = destination {
+        crate::commands::output::ensure_distinct(path, destination)?;
+        std::fs::write(destination, format!("{output}\n"))
+            .with_context(|| format!("writing {}", destination.display()))?;
+        return Ok(report.exit_code_with(fail_on));
+    }
+    emit(&output, report.exit_code_with(fail_on))
+}
+
+/// The report `run_audit` renders, without baselines or output. The MCP
+/// `vet_lockfile` tool reuses it so the CLI and the agent agree.
+pub fn audit_report(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    path: &std::path::Path,
+    jobs: usize,
+) -> anyhow::Result<AuditReport> {
+    auditor.start_deadline(AUDIT_BUDGET);
     let lock_format = lockfile::detect(path)?;
     let (contents, body) = lockfile::read_with_body(path)?;
     // No tree context: every package would otherwise look suspicious
@@ -150,59 +203,15 @@ pub fn run_audit(
     errors.extend(jsr_errors);
     errors.extend(skipped_errors(&contents));
     attach_dependency_paths(lock_format, &body, &mut reports);
-    for report in &mut reports {
-        allowlist.apply(report);
+    for package in &mut reports {
+        allowlist.apply(package);
     }
-    let mut baseline_notes = Vec::new();
-    if let Some(record) = write_baseline {
-        let snapshot = dep_vet::baseline::Baseline::from_reports(&reports, now);
-        let target = dep_vet::baseline::resolve(path, record);
-        crate::commands::output::ensure_distinct(path, &target)?;
-        std::fs::write(&target, format!("{}\n", snapshot.to_json()))
-            .with_context(|| format!("writing {}", target.display()))?;
-        baseline_notes.push(format!(
-            "baseline written to {} ({} finding(s))",
-            target.display(),
-            snapshot.entries.len()
-        ));
-    }
-    if let Some(known) = baseline_path {
-        let target = dep_vet::baseline::resolve(path, known);
-        let baseline = dep_vet::baseline::Baseline::load(&target)?;
-        let mut suppressed = 0;
-        for report in &mut reports {
-            suppressed += baseline.apply(report);
-        }
-        if suppressed > 0 {
-            baseline_notes.push(format!(
-                "{suppressed} finding(s) accepted by {}",
-                target.display()
-            ));
-        }
-    }
-    let mut notes = contents.notes;
-    notes.extend(baseline_notes);
-    let report = AuditReport {
+    Ok(AuditReport {
         lockfile: path.display().to_string(),
         packages: reports,
         errors,
-        notes,
-    };
-    let fail_on = cli.fail_threshold();
-    let output = match format {
-        OutputFormat::Human => {
-            render_audit_human_full(&report, use_color(cli), fail_on, cli.verbose)
-        }
-        OutputFormat::Json => render_audit_json_with(&report, fail_on)?,
-        OutputFormat::Sarif => dep_vet::sarif::render_with(&report, fail_on)?,
-    };
-    if let Some(destination) = destination {
-        crate::commands::output::ensure_distinct(path, destination)?;
-        std::fs::write(destination, format!("{output}\n"))
-            .with_context(|| format!("writing {}", destination.display()))?;
-        return Ok(report.exit_code_with(fail_on));
-    }
-    emit(&output, report.exit_code_with(fail_on))
+        notes: contents.notes,
+    })
 }
 
 /// Add the root-to-package chains the lockfile already encodes. A format with

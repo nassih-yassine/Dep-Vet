@@ -1545,7 +1545,7 @@ fn mcp_sends_no_response_for_notifications_and_rejects_bad_lines() {
 }
 
 #[test]
-fn mcp_lists_four_strict_tools() {
+fn mcp_lists_seven_strict_tools() {
     let registry = registry_with(&[], None);
     let (mut child, mut stdin, mut reader) = mcp_session(&registry);
     mcp_initialize(&mut stdin, &mut reader);
@@ -1556,7 +1556,7 @@ fn mcp_lists_four_strict_tools() {
     );
     let response = mcp_read(&mut reader);
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 7);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -1687,6 +1687,45 @@ fn mcp_vet_command_reports_unchecked_installs() {
     );
 
     drop(stdin);
+    let _ = child.wait();
+}
+
+/// A whole-lockfile audit from an agent is the CLI audit, package for
+/// package, not a second implementation.
+#[test]
+fn mcp_vet_lockfile_returns_every_package() {
+    let repo = Repo::new();
+    repo.write(
+        "package-lock.json",
+        &lockfile_json(&[("mcp-pkg", "1.0.0"), ("mcp-two", "1.0.0")]),
+    );
+    let registry = registry_with(
+        &[
+            PackageFixture::clean("mcp-pkg"),
+            PackageFixture::clean("mcp-two"),
+        ],
+        None,
+    );
+    let (mut child, mut stdin, mut reader) = mcp_session_in(&registry, Some(repo.path()));
+    mcp_initialize(&mut stdin, &mut reader);
+    mcp_send(
+        &mut stdin,
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "vet_lockfile", "arguments": {"lockfile": "package-lock.json"}}
+        }),
+    );
+    let response = mcp_read(&mut reader);
+    let structured = &response["result"]["structuredContent"];
+    assert_eq!(structured["kind"], "audit");
+    let names: Vec<&str> = structured["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|package| package["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["mcp-pkg", "mcp-two"]);
+    let _ = child.kill();
     let _ = child.wait();
 }
 
