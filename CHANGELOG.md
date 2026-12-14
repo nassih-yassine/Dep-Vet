@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **One verdict line and one JSON envelope.** Every human report ends with
+  `<VERDICT> (exit N) · counts`, and every JSON report has a `kind`
+  (`package`, `audit`, or `lock`); a single package is also exposed as a
+  one-element `packages[]`. The flattened package fields stay for older
+  consumers, so this is additive for them.
 - **`--help` groups the commands.** Ecosystems, lockfiles, automation, and
   maintenance are separate sections, and each subcommand's help lists the
   globals once under `Global options`.

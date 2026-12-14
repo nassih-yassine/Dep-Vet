@@ -12,6 +12,15 @@
     "exit_code"
   ],
   "properties": {
+    "kind": {
+      "type": "string",
+      "description": "Which envelope this is: package, audit, or lock.",
+      "enum": [
+        "package",
+        "audit",
+        "lock"
+      ]
+    },
     "lockfile": {
       "type": "string",
       "description": "Path as it was given on the command line."

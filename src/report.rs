@@ -43,8 +43,11 @@ pub fn render_json_with(
 ) -> Result<String, serde_json::Error> {
     #[derive(Serialize)]
     struct JsonReport<'a> {
+        kind: &'static str,
         #[serde(flatten)]
         package: &'a PackageReport,
+        /// One element, so a consumer parses `packages[]` for every command.
+        packages: [&'a PackageReport; 1],
         verdict: Severity,
         exit_code: u8,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -52,7 +55,9 @@ pub fn render_json_with(
     }
 
     serde_json::to_string_pretty(&JsonReport {
+        kind: "package",
         package: report,
+        packages: [report],
         verdict: report.verdict(),
         exit_code: report.exit_code_with(fail_on),
         unofficial_registry: crate::netpolicy::insecure_active(),
@@ -88,10 +93,12 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
 
     let verdict = report.verdict();
     out.push_str(&format!(
-        "{} (exit {}){}\n",
-        paint(verdict.label(), verdict_color(verdict), color),
-        report.exit_code_with(fail_on),
-        summary_counts(report)
+        "{}\n",
+        verdict_line(
+            paint(verdict.label(), verdict_color(verdict), color),
+            report.exit_code_with(fail_on),
+            &summary_counts(report)
+        )
     ));
     out.push_str(&rule());
     out.push('\n');
@@ -498,13 +505,16 @@ pub fn render_inspection_human(report: &crate::inspect::InspectionReport, color:
         }
     }
     out.push_str(&format!(
-        "  verdict {} (exit {})\n",
-        paint(
-            report.verdict().label(),
-            verdict_color(report.verdict()),
-            color
-        ),
-        report.exit_code()
+        "  {}\n",
+        verdict_line(
+            paint(
+                report.verdict().label(),
+                verdict_color(report.verdict()),
+                color
+            ),
+            report.exit_code(),
+            ""
+        )
     ));
     out
 }
@@ -683,13 +693,16 @@ pub fn render_diff_human(report: &crate::inspect::DiffReport, color: bool) -> St
         ));
     }
     out.push_str(&format!(
-        "\n  verdict {} (exit {})\n",
-        paint(
-            report.verdict().label(),
-            verdict_color(report.verdict()),
-            color
-        ),
-        report.exit_code()
+        "\n  {}\n",
+        verdict_line(
+            paint(
+                report.verdict().label(),
+                verdict_color(report.verdict()),
+                color
+            ),
+            report.exit_code(),
+            ""
+        )
     ));
     out
 }
@@ -705,6 +718,7 @@ pub fn render_lock_json_with(
 ) -> Result<String, serde_json::Error> {
     #[derive(Serialize)]
     struct Json<'a> {
+        kind: &'static str,
         #[serde(flatten)]
         report: &'a LockReport,
         verdict: Severity,
@@ -714,6 +728,7 @@ pub fn render_lock_json_with(
     }
 
     serde_json::to_string_pretty(&Json {
+        kind: "lock",
         report,
         verdict: report.verdict(),
         exit_code: report.exit_code_with(fail_on),
@@ -755,6 +770,7 @@ pub fn render_audit_json_with(
 ) -> Result<String, serde_json::Error> {
     #[derive(Serialize)]
     struct Json<'a> {
+        kind: &'static str,
         #[serde(flatten)]
         report: &'a AuditReport,
         verdict: Severity,
@@ -764,6 +780,7 @@ pub fn render_audit_json_with(
     }
 
     serde_json::to_string_pretty(&Json {
+        kind: "audit",
         report,
         verdict: report.verdict(),
         exit_code: report.exit_code_with(fail_on),
@@ -1041,14 +1058,33 @@ fn render_tree(view: TreeView<'_>) -> String {
         out.push_str(&block);
     }
 
+    let total_findings: usize = view
+        .packages
+        .iter()
+        .map(|package| package.findings.len())
+        .sum();
+    let detail = format!(
+        " · {} {}, {} finding{}",
+        view.packages.len(),
+        if view.packages.len() == 1 {
+            view.noun
+        } else {
+            view.plural
+        },
+        total_findings,
+        if total_findings == 1 { "" } else { "s" }
+    );
     out.push_str(&format!(
-        "\n  verdict {} (exit {})\n",
-        paint(
-            view.verdict.label(),
-            verdict_color(view.verdict),
-            view.color
-        ),
-        view.exit_code
+        "\n  {}\n",
+        verdict_line(
+            paint(
+                view.verdict.label(),
+                verdict_color(view.verdict),
+                view.color
+            ),
+            view.exit_code,
+            &detail
+        )
     ));
     out
 }
@@ -1089,6 +1125,12 @@ fn summary_counts(report: &PackageReport) -> String {
         if report.findings.len() == 1 { "" } else { "s" },
         severity_parts(report.findings.iter().map(|finding| finding.severity))
     )
+}
+
+/// The one verdict line every human renderer ends with: the label, the exit
+/// code, and whatever detail the renderer can count.
+pub fn verdict_line(label: impl std::fmt::Display, exit_code: u8, detail: &str) -> String {
+    format!("{label} (exit {exit_code}){detail}")
 }
 
 fn rule() -> String {
@@ -1239,9 +1281,12 @@ pub fn render_mcp_config_human(report: &crate::mcp_config::McpConfigReport, colo
     }
     let verdict = report.verdict();
     out.push_str(&format!(
-        "  verdict {} (exit {})\n",
-        paint(verdict.label(), verdict_color(verdict), color),
-        report.exit_code()
+        "  {}\n",
+        verdict_line(
+            paint(verdict.label(), verdict_color(verdict), color),
+            report.exit_code(),
+            ""
+        )
     ));
     out
 }
@@ -1324,9 +1369,12 @@ pub fn render_workflows_human(report: &crate::workflows::WorkflowReport, color: 
     }
     let verdict = report.verdict();
     out.push_str(&format!(
-        "  verdict {} (exit {})\n",
-        paint(verdict.label(), verdict_color(verdict), color),
-        report.exit_code()
+        "  {}\n",
+        verdict_line(
+            paint(verdict.label(), verdict_color(verdict), color),
+            report.exit_code(),
+            ""
+        )
     ));
     out
 }

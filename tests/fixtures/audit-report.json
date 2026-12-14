@@ -33,5 +33,6 @@
   ],
   "errors": [],
   "verdict": "info",
-  "exit_code": 0
+  "exit_code": 0,
+  "kind": "audit"
 }

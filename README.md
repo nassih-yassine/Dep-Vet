@@ -693,7 +693,10 @@ The JSON shape is documented in
 schema in the same change. Fields may be added for new ecosystems or signals;
 existing fields are not removed or renamed within a major version, so consumers
 should ignore unknown keys. `verdict` is the worst severity found and
-`exit_code` is what the process returned.
+`exit_code` is what the process returned. Every report also carries a `kind`
+(`package`, `audit`, or `lock`), and a single-package report exposes its
+package as a one-element `packages[]`, the same envelope an audit uses; the
+package fields are also flattened at the top level for older consumers.
 
 ## Scanning the automation around your project
 

@@ -3902,6 +3902,75 @@ fn binary() -> Command {
 
 /// The command list is long enough that a flat alphabetical dump hides the
 /// surface; group it, and show globals once under their own heading.
+/// A single-package report and a lockfile audit use one envelope shape, with a
+/// `kind` field to tell them apart.
+#[test]
+fn single_package_json_uses_the_audit_envelope() {
+    let package = PackageFixture::clean("envelope-pkg");
+    let registry = registry_with(&[package], None);
+    let value: serde_json::Value = serde_json::from_slice(
+        &registry
+            .command()
+            .args(["npm", "envelope-pkg", "--json"])
+            .assert()
+            .code(0)
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(value["kind"], "package");
+    assert_eq!(value["packages"][0]["name"], "envelope-pkg");
+    assert_eq!(value["packages"][0]["ecosystem"], "npm");
+}
+
+/// Every human renderer ends with the same verdict shape, so a reader (and a
+/// log scraper) does not have to learn two formats.
+#[test]
+fn every_command_prints_the_same_verdict_line() {
+    let suspicious = PackageFixture {
+        version: "0.0.2-security",
+        ..PackageFixture::clean("crossenv")
+    };
+    let registry = registry_with(&[suspicious], None);
+    let single = registry
+        .command()
+        .args(["npm", "crossenv"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let single = String::from_utf8_lossy(&single);
+    assert!(
+        single
+            .lines()
+            .any(|line| line.starts_with("HIGH (exit 2) · ")),
+        "{single}"
+    );
+
+    let repo = Repo::new();
+    repo.write(
+        "package-lock.json",
+        &lockfile_json(&[("crossenv", "0.0.2-security")]),
+    );
+    let audit = registry
+        .command()
+        .current_dir(repo.path())
+        .args(["audit", "package-lock.json"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let audit = String::from_utf8_lossy(&audit);
+    assert!(
+        audit
+            .lines()
+            .any(|line| line.trim_start().starts_with("HIGH (exit 2) · ")),
+        "{audit}"
+    );
+}
+
 #[test]
 fn help_groups_ecosystems_and_automation() {
     let help = dep_vet()
@@ -8368,14 +8437,14 @@ fn watch_reruns_after_the_lockfile_changes() {
     }
 
     wait_for(&receiver, "watching");
-    wait_for(&receiver, "verdict");
+    wait_for(&receiver, "(exit ");
     std::fs::write(
         &lockfile,
         format!("{}\n", lockfile_json(&[("clean-pkg", "1.0.0")])),
     )
     .unwrap();
     wait_for(&receiver, "change detected");
-    wait_for(&receiver, "verdict");
+    wait_for(&receiver, "(exit ");
 
     let _ = child.kill();
     let _ = child.wait();
@@ -9498,7 +9567,7 @@ fn workflows_scan_finds_high_risk_patterns() {
             "pull_request_target checks out untrusted code",
         ))
         .stdout(predicate::str::contains("ci.yml:8"))
-        .stdout(predicate::str::contains("verdict HIGH (exit 2)"));
+        .stdout(predicate::str::contains("HIGH (exit 2)"));
 }
 
 #[test]
@@ -9589,7 +9658,7 @@ fn mcp_config_flags_unpinned_servers_and_plaintext_secrets() {
         .code(2)
         .stdout(predicate::str::contains("secret is stored in plaintext"))
         .stdout(predicate::str::contains("filesystem (env.GITHUB_TOKEN)"))
-        .stdout(predicate::str::contains("verdict HIGH (exit 2)"));
+        .stdout(predicate::str::contains("HIGH (exit 2)"));
 }
 
 #[test]
