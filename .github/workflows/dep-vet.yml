@@ -33,7 +33,7 @@ on:
       ref:
         description: Dep-Vet release tag or branch (a tag is what makes `uses:` pinning meaningful)
         type: string
-        default: v1.5.0
+        default: v1.6.0
       upload_sarif:
         description: Upload SARIF to GitHub code scanning (needs `security-events: write` from the caller)
         type: boolean

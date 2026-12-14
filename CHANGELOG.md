@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 — 2026-12-14
 
 - **Review minors.** Dead finding ids left `KNOWN_FINDINGS`; the guard uses the
   shared verdict line; Windows `.cmd`/`.exe` installs are recognised; `-h` no

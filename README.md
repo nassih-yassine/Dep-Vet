@@ -41,7 +41,7 @@ runs your package manager, and it prints each command before running it.
 
 ## Install
 
-User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.5.0.
+User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.6.0.
 
 macOS/Linux:
 
@@ -62,7 +62,7 @@ dep-vet --version
 ```
 
 ```text
-dep-vet 1.5.0
+dep-vet 1.6.0
 ```
 
 No install at all — needs Node only:
@@ -216,10 +216,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.5.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.6.0
     with:
       lockfile: package-lock.json
-      ref: v1.5.0
+      ref: v1.6.0
 ```
 
 One sticky comment per PR; fails on exit 2/3, warnings pass with findings visible. Details: [CI/CD Integration](#cicd-integration-github-actions).
@@ -661,10 +661,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.5.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.6.0
     with:
       lockfile: package-lock.json
-      ref: v1.5.0
+      ref: v1.6.0
 ```
 
 The action also evaluates `.depvet.toml` from the **base** revision, so a pull
