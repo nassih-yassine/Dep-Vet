@@ -85,7 +85,7 @@ pub fn scan(path: Option<&Path>) -> Result<McpConfigReport, McpConfigError> {
 
 pub fn scan_with(options: ScanOptions) -> Result<McpConfigReport, McpConfigError> {
     let mut files = match options.path.as_deref() {
-        Some(path) if path.is_file() => vec![path.to_path_buf()],
+        Some(path) if regular_file(path) => vec![path.to_path_buf()],
         Some(path) if path.is_dir() => known_files(path),
         Some(path) => return Err(McpConfigError::NotADirectory(path.display().to_string())),
         None => known_files(Path::new(".")),
@@ -149,11 +149,19 @@ fn config_of(finding: &Finding) -> String {
         .unwrap_or_default()
 }
 
+/// A real file, not a symlink: a scan must not be steered outside the tree it
+/// was asked to read.
+fn regular_file(path: &Path) -> bool {
+    path.symlink_metadata()
+        .map(|metadata| metadata.file_type().is_file())
+        .unwrap_or(false)
+}
+
 fn known_files(directory: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = CONFIG_NAMES
         .iter()
         .map(|name| directory.join(name))
-        .filter(|path| path.is_file())
+        .filter(|path| regular_file(path))
         .collect();
     files.sort();
     files

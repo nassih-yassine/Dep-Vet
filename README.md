@@ -542,7 +542,7 @@ so a repo can commit its baseline.
 # Exceptions keep the evidence and stop affecting the exit code.
 [[allow]]
 package = "crossenv"
-finding = "typosquat"          # optional; omit to allow every finding
+finding = "typosquat"          # required: an unscoped allow is refused
 reason = "internal fork, reviewed 2026-11"
 
 # Install thresholds. Every key is optional and off by default.
@@ -571,7 +571,9 @@ number is an error, not a wrapped limit.
 
 ### Private registries
 
-Route a scope or a name prefix to a company registry in `.depvet.toml`:
+Route a scope or a name prefix to a company registry in
+`~/.config/dep-vet/.depvet.toml`, or in a repository file passed with
+`--config` (a project file is not trusted to route on its own):
 
 ```toml
 [[registries]]
@@ -631,10 +633,11 @@ silence. The probe is unauthenticated, always asks the public registry itself
 The same rule applies to PyPI: the probe asks public PyPI, and
 `DEPVET_PUBLIC_PYPI_BASE` exists only as a gated test/mirror override.
 
-Trust is split by where a route came from. A repository file may route names to
-a **public** host; only your own configuration (`~/.config/dep-vet/registries.toml`,
-your `~/.npmrc`, or pip's own config) may point at a private address or switch
-the probe off. Mirror the entry into the user file when a company registry
+Trust is split by where a route came from. A project `.depvet.toml` is ignored
+for routing and for `[inspect] disabled_rules` unless it is passed with
+`--config`; only your own configuration (`~/.config/dep-vet/registries.toml`,
+`~/.config/dep-vet/.depvet.toml`, your `~/.npmrc`, or pip's own config) may
+route names, point at a private address, or switch the probe off. Mirror the entry into the user file when a company registry
 lives on an internal address.
 
 `https` is required; `http` only works under `DEPVET_ALLOW_INSECURE_BASES=1`
@@ -745,9 +748,10 @@ because Claude treats exit `2` as BLOCK while dep-vet uses it for HIGH. HIGH
 denies, WARN asks (deny with `--strict`), clean allows, and an audit that cannot
 run is allowed unless `--strict`.
 
-The MCP server exposes `vet_package`, `vet_command`, `vet_fix`, and
-`vet_lockfile_change`. `vet_fix` turns a verdict into the exact-pin command that
-closes it (build scripts off), so an agent that gets blocked also gets the fix.
+The MCP server exposes `vet_package`, `vet_command`, `vet_fix`,
+`vet_lockfile_change`, `vet_lockfile`, `scan_workflows`, and `scan_mcp_config`.
+`vet_fix` turns a verdict into the exact-pin command that closes it (build
+scripts off), so an agent that gets blocked also gets the fix.
 It is listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`, and in the
 [Glama MCP directory](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet).

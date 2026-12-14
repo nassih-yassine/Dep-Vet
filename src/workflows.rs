@@ -69,7 +69,7 @@ pub fn scan(path: &Path) -> Result<WorkflowReport, WorkflowError> {
                 source,
             })?
             .filter_map(Result::ok)
-            .filter(|entry| entry.path().is_file())
+            .filter(|entry| entry.file_type().ok().is_some_and(|kind| kind.is_file()))
             .map(|entry| entry.path())
             .filter(|path| {
                 path.extension()

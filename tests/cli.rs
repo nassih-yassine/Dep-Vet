@@ -1811,6 +1811,70 @@ fn mcp_vet_command_reports_unchecked_installs() {
 
 /// A whole-lockfile audit from an agent is the CLI audit, package for
 /// package, not a second implementation.
+/// Both scanners work through MCP, and a path outside the working directory
+/// is refused before anything is read.
+#[test]
+fn mcp_scanners_scan_and_refuse_a_path_escape() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path().join(".github/workflows")).unwrap();
+    std::fs::write(
+        repo.path().join(".github/workflows/ci.yml"),
+        "on: push\njobs:\n  b:\n    steps:\n      - uses: actions/checkout@v4\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join(".mcp.json"),
+        r#"{"mcpServers":{"s":{"command":"server","args":["--token","abc123"]}}}"#,
+    )
+    .unwrap();
+
+    let registry = registry_with(&[], None);
+    let (mut child, mut stdin, mut reader) = mcp_session_in(&registry, Some(repo.path()));
+    mcp_initialize(&mut stdin, &mut reader);
+
+    let workflows = mcp_call(
+        &mut stdin,
+        &mut reader,
+        2,
+        "scan_workflows",
+        serde_json::json!({"path": ".github/workflows"}),
+    );
+    assert!(
+        !workflows["result"]["structuredContent"]["findings"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{workflows}"
+    );
+
+    let config = mcp_call(
+        &mut stdin,
+        &mut reader,
+        3,
+        "scan_mcp_config",
+        serde_json::json!({"path": ".mcp.json"}),
+    );
+    assert!(
+        !config["result"]["structuredContent"]["findings"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{config}"
+    );
+
+    let escape = mcp_call(
+        &mut stdin,
+        &mut reader,
+        4,
+        "scan_workflows",
+        serde_json::json!({"path": "../.."}),
+    );
+    assert!(escape["error"].is_object(), "{escape}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[test]
 fn mcp_vet_lockfile_returns_every_package() {
     let repo = Repo::new();

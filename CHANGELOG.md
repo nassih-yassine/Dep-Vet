@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`plan` bounds the frontier by work, not just by nodes.** It truncates to
+  the remaining `MAX_NODES` room before fetching and fetches each name once per
+  level, so a wide tree cannot issue thousands of requests or hold every
+  packument at once.
+- **MCP scanner paths cannot escape.** `scan_workflows` and `scan_mcp_config`
+  skip symlinked entries, and their end-to-end and path-escape behaviour is
+  tested.
+- **The docs match the trust split.** The allow example names a finding, the
+  routing section says a project file needs `--config`, the MCP tool list is
+  complete, and the sample report shows the outage note and exit 1.
 - **`--fail-on` decides what an advisory outage does.** The missing check is
   warning-level, not a hard exit: `--fail-on high` passes, the default fails.
 - **`hook install git` writes at the repository root.** It resolves
