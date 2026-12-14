@@ -3900,6 +3900,48 @@ fn binary() -> Command {
     dep_vet()
 }
 
+/// The command list is long enough that a flat alphabetical dump hides the
+/// surface; group it, and show globals once under their own heading.
+#[test]
+fn help_groups_ecosystems_and_automation() {
+    let help = dep_vet()
+        .args(["--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&help);
+    for heading in ["Ecosystems:", "Lockfiles:", "Automation:", "Maintenance:"] {
+        assert!(text.contains(heading), "missing {heading}:\n{text}");
+    }
+    for command in ["npm", "lock", "guard", "cache"] {
+        let line = format!("\n  {command} ");
+        assert_eq!(
+            text.matches(&line).count(),
+            1,
+            "{command} must appear once:\n{text}"
+        );
+    }
+
+    let npm = dep_vet()
+        .args(["npm", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let npm = String::from_utf8_lossy(&npm);
+    assert!(npm.contains("Global options:"), "{npm}");
+    for flag in ["--no-cache", "--config", "--jobs", "--fail-on"] {
+        assert_eq!(
+            npm.matches(flag).count(),
+            1,
+            "{flag} must be printed once:\n{npm}"
+        );
+    }
+}
+
 #[test]
 fn unknown_subcommand_is_a_tool_error_not_a_verdict() {
     binary()

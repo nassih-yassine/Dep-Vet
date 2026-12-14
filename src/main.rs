@@ -14,7 +14,76 @@ use dep_vet::osv::OsvClient;
 use dep_vet::registry::RegistryClient;
 use dep_vet::report::{render_lock_human_with, render_lock_json_with};
 
+/// `dep-vet --help` is a hand-grouped index: clap lists subcommands in one
+/// flat section, which hides the difference between an ecosystem, a lockfile
+/// command, and an agent integration.
+fn wants_grouped_help() -> bool {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    args.len() == 2 && matches!(args[1].to_str(), Some("-h" | "--help"))
+}
+
+fn grouped_help() -> String {
+    let command = Cli::command();
+    let groups: [(&str, &[&str]); 4] = [
+        (
+            "Ecosystems",
+            &[
+                "npm", "pypi", "crates", "go", "jsr", "gem", "nuget", "maven", "composer", "pub",
+            ],
+        ),
+        (
+            "Lockfiles",
+            &["audit", "lock", "sbom", "tree", "plan", "diff"],
+        ),
+        (
+            "Automation",
+            &[
+                "guard",
+                "hook",
+                "mcp",
+                "mcp-config",
+                "workflows",
+                "init",
+                "inspect",
+                "watch",
+            ],
+        ),
+        ("Maintenance", &["cache", "completions", "man", "update"]),
+    ];
+    let mut out = String::from(
+        "Check a package's risk before it enters your lockfile
+
+Usage: dep-vet [OPTIONS] <COMMAND>
+
+",
+    );
+    for (heading, names) in groups {
+        out.push_str(heading);
+        out.push_str(":\n");
+        for name in names {
+            let Some(sub) = command
+                .get_subcommands()
+                .find(|sub| sub.get_name() == *name)
+            else {
+                continue;
+            };
+            let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+            out.push_str(&format!("  {name:<12} {about}\n"));
+        }
+        out.push('\n');
+    }
+    out.push_str(
+        "Examples:\n  dep-vet npm express@5.1.0\n  dep-vet audit package-lock.json\n  dep-vet guard --check -- npm install lodash\n\n",
+    );
+    out.push_str("Options:\n      --help       Print help\n");
+    out
+}
+
 fn main() -> ExitCode {
+    if wants_grouped_help() {
+        print!("{}", grouped_help());
+        return ExitCode::from(0);
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => return usage_exit(error),

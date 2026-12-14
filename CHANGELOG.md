@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`--help` groups the commands.** Ecosystems, lockfiles, automation, and
+  maintenance are separate sections, and each subcommand's help lists the
+  globals once under `Global options`.
 - **Transport errors name a cause.** A refused port reads `connection refused
   (the host is not listening)` instead of `os error 111`.
 - **An advisory outage is `not checked`, not a finding.** OSV unreachable, or
