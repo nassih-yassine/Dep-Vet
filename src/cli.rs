@@ -16,35 +16,40 @@ pub struct Cli {
     pub command: Command,
 
     /// Never emit ANSI colors
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub no_color: bool,
 
     /// Show every package's detail block and full evidence
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub verbose: bool,
 
     /// Bypass the on-disk HTTP cache
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub no_cache: bool,
 
     /// Ignore the nearest package-lock.json when checking one package
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub no_local: bool,
 
     /// Path to a .depvet.toml allowlist (default: nearest, walking up)
-    #[arg(long, global = true, value_name = "PATH")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        value_name = "PATH"
+    )]
     pub config: Option<std::path::PathBuf>,
 
     /// Allow DEPVET_*_BASE overrides (development only)
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub dev_registry: bool,
 
     /// Lowest severity that fails the run (audit, lock, and single-package checks; default: warn)
-    #[arg(long, global = true, value_enum)]
+    #[arg(long, global = true, help_heading = "Global options", value_enum)]
     pub fail_on: Option<FailOn>,
 
     /// Packages to audit at once (default: cores, at most 16; cap 32; env DEPVET_JOBS)
-    #[arg(long, global = true, value_name = "N")]
+    #[arg(long, global = true, help_heading = "Global options", value_name = "N")]
     pub jobs: Option<usize>,
 }
 

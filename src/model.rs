@@ -688,6 +688,13 @@ fn package_exit_code(package: &PackageReport, fail_on: Severity) -> u8 {
         .max();
     match verdict {
         Some(verdict) if verdict >= fail_on => verdict.exit_code().max(1),
+        _ if package
+            .not_checked
+            .contains(&"advisories (source unavailable)") =>
+        {
+            // An outage is not a finding, but the run is still incomplete.
+            1
+        }
         _ => 0,
     }
 }
@@ -862,6 +869,10 @@ pub struct PackageReport {
     pub upgrades: Vec<Upgrade>,
     #[serde(serialize_with = "crate::report::serialize_findings")]
     pub findings: Vec<Finding>,
+    /// Facts that are not findings: an outage that made a check impossible,
+    /// and why. Serialized so a JSON consumer does not lose the reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// What a release's attestation claims about how it was built. Every field is
@@ -1460,6 +1471,8 @@ mod tests {
             findings,
             scorecard: None,
             license: None,
+
+            notes: Vec::new(),
         }
     }
 

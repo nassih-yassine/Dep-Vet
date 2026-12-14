@@ -93,6 +93,24 @@ fn audit_schema_matches_the_sample() {
     );
 }
 
+/// An advisory outage is documented as a note, not as a finding.
+#[test]
+fn the_report_schema_allows_the_outage_note() {
+    let schema: Value = serde_json::from_str(include_str!("../schema/report.schema.json"))
+        .expect("schema is valid JSON");
+    let documented = schema_properties(&schema, "/$defs/package");
+    assert!(
+        documented.contains("notes"),
+        "the schema must document package notes"
+    );
+    let sample: Value =
+        serde_json::from_str(include_str!("fixtures/audit-report.json")).expect("sample");
+    assert!(
+        sample["packages"][0]["notes"].is_array(),
+        "the sample must show the note"
+    );
+}
+
 #[test]
 fn every_ecosystem_is_a_known_schema_value() {
     // `ecosystem` is a free string in the schema so a new ecosystem does not

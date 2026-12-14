@@ -275,6 +275,8 @@ mod tests {
             findings: vec![finding],
             scorecard: None,
             license: None,
+
+            notes: Vec::new(),
         }
     }
 

@@ -3900,6 +3900,48 @@ fn binary() -> Command {
     dep_vet()
 }
 
+/// The command list is long enough that a flat alphabetical dump hides the
+/// surface; group it, and show globals once under their own heading.
+#[test]
+fn help_groups_ecosystems_and_automation() {
+    let help = dep_vet()
+        .args(["--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&help);
+    for heading in ["Ecosystems:", "Lockfiles:", "Automation:", "Maintenance:"] {
+        assert!(text.contains(heading), "missing {heading}:\n{text}");
+    }
+    for command in ["npm", "lock", "guard", "cache"] {
+        let line = format!("\n  {command} ");
+        assert_eq!(
+            text.matches(&line).count(),
+            1,
+            "{command} must appear once:\n{text}"
+        );
+    }
+
+    let npm = dep_vet()
+        .args(["npm", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let npm = String::from_utf8_lossy(&npm);
+    assert!(npm.contains("Global options:"), "{npm}");
+    for flag in ["--no-cache", "--config", "--jobs", "--fail-on"] {
+        assert_eq!(
+            npm.matches(flag).count(),
+            1,
+            "{flag} must be printed once:\n{npm}"
+        );
+    }
+}
+
 #[test]
 fn unknown_subcommand_is_a_tool_error_not_a_verdict() {
     binary()
@@ -4118,8 +4160,33 @@ fn a_failed_exploit_lookup_is_disclosed_without_hiding_the_advisory() {
         .stdout(predicate::str::contains(
             "GHSA-test-0001 affects this version",
         ))
-        .stdout(predicate::str::contains("exploit data unavailable"))
+        .stdout(predicate::str::contains(
+            "exploit data (source unavailable)",
+        ))
         .stdout(predicate::str::contains("is exploited in the wild").not());
+}
+
+/// A transport failure must name the cause, not the kernel's errno.
+#[test]
+fn a_refused_connection_reads_as_a_cause() {
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let output = dep_vet()
+        .env_remove("DEPVET_CA_BUNDLE")
+        .env_remove("SSL_CERT_FILE")
+        .env("DEPVET_ALLOW_INSECURE_BASES", "1")
+        .env("DEPVET_REGISTRY_BASE", format!("http://127.0.0.1:{port}"))
+        .args(["npm", "refused-pkg"])
+        .assert()
+        .code(3)
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("connection refused"), "{stderr}");
+    assert!(!stderr.contains("os error"), "{stderr}");
 }
 
 #[test]
@@ -4354,8 +4421,8 @@ fn advisory_failure_is_reported_and_fails_the_default_gate() {
         .args(["npm", "offline-osv-pkg"])
         .assert()
         .code(1)
-        .stdout(predicate::str::contains("advisory check unavailable"))
-        .stdout(predicate::str::contains("says nothing about"));
+        .stdout(predicate::str::contains("no findings"))
+        .stdout(predicate::str::contains("advisories (source unavailable)"));
 }
 
 #[test]
@@ -5951,12 +6018,19 @@ fn a_failed_osv_batch_marks_every_package_incomplete() {
     let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
     for package in value["packages"].as_array().unwrap() {
         assert!(
-            package["findings"]
+            package["not_checked"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|finding| finding["id"] == "advisory-check-unavailable"),
+                .any(|entry| entry == "advisories (source unavailable)"),
             "{} must say the check did not run: {package}",
+            package["name"]
+        );
+        assert!(
+            package["notes"].as_array().unwrap().iter().any(|note| note
+                .as_str()
+                .is_some_and(|note| note.contains("nothing about known vulnerabilities"))),
+            "{} must keep the reason: {package}",
             package["name"]
         );
     }

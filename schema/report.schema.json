@@ -216,6 +216,13 @@
             "type": "object"
           }
         },
+        "notes": {
+          "type": "array",
+          "description": "Facts that are not findings, such as an advisory source that could not be reached.",
+          "items": {
+            "type": "string"
+          }
+        },
         "upgrades": {
           "type": "array",
           "items": {

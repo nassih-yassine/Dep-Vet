@@ -375,6 +375,8 @@ mod tests {
             }],
             scorecard: None,
             license: None,
+
+            notes: Vec::new(),
         };
         drop_accepted_upgrades(std::slice::from_mut(&mut report));
         assert!(report.upgrades.is_empty());
