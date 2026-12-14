@@ -137,6 +137,88 @@ fn hook_settings_path(project: bool, user: bool) -> anyhow::Result<std::path::Pa
     Ok(std::path::PathBuf::from(".claude").join("settings.json"))
 }
 
+const GIT_PRE_COMMIT: &str = r#"#!/bin/sh
+# dep-vet pre-commit gate. Fails on HIGH (2) or could-not-check (3).
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+status=0
+for lock in package-lock.json pnpm-lock.yaml yarn.lock bun.lock deno.lock Cargo.lock go.mod requirements.txt poetry.lock uv.lock Pipfile.lock Gemfile.lock packages.lock.json composer.lock gradle.lockfile; do
+    [ -f "$lock" ] || continue
+    code=0
+    dep-vet lock "$lock" --base HEAD || code=$?
+    if [ "$code" -ge 2 ] && [ "$code" -gt "$status" ]; then status=$code; fi
+done
+exit "$status"
+"#;
+
+const GIT_PRE_PUSH: &str = r#"#!/bin/sh
+# dep-vet pre-push gate: audit every lockfile in the repository.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+status=0
+for lock in package-lock.json pnpm-lock.yaml yarn.lock bun.lock deno.lock Cargo.lock go.mod requirements.txt poetry.lock uv.lock Pipfile.lock Gemfile.lock packages.lock.json composer.lock gradle.lockfile; do
+    [ -f "$lock" ] || continue
+    code=0
+    dep-vet audit "$lock" || code=$?
+    if [ "$code" -ge 2 ] && [ "$code" -gt "$status" ]; then status=$code; fi
+done
+exit "$status"
+"#;
+
+fn install_git(write: bool) -> anyhow::Result<u8> {
+    std::fs::create_dir_all(".githooks")?;
+    for (name, body) in [("pre-commit", GIT_PRE_COMMIT), ("pre-push", GIT_PRE_PUSH)] {
+        let path = std::path::Path::new(".githooks").join(name);
+        let _ = crate::commands::output::write_stdout(&format!("{}\n{body}", path.display()));
+        if write {
+            std::fs::write(&path, body)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            }
+            let _ = crate::commands::output::write_stdout(&format!("wrote {}", path.display()));
+        }
+    }
+    if write {
+        let status = std::process::Command::new("git")
+            .args(["config", "core.hooksPath", ".githooks"])
+            .status()?;
+        if !status.success() {
+            anyhow::bail!("git config core.hooksPath failed");
+        }
+        let _ = crate::commands::output::write_stdout("set core.hooksPath to .githooks");
+    } else {
+        let _ = crate::commands::output::write_stdout(
+            "dry run; pass --write to save, then: git config core.hooksPath .githooks",
+        );
+    }
+    Ok(0)
+}
+
+fn uninstall_git(write: bool) -> anyhow::Result<u8> {
+    for name in ["pre-commit", "pre-push"] {
+        let path = std::path::Path::new(".githooks").join(name);
+        if !path.exists() {
+            continue;
+        }
+        let _ = crate::commands::output::write_stdout(&format!("remove {}", path.display()));
+        if write {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    if write {
+        let _ = std::process::Command::new("git")
+            .args(["config", "--unset", "core.hooksPath"])
+            .status();
+    } else {
+        let _ = crate::commands::output::write_stdout(
+            "dry run; pass --write to remove, then: git config --unset core.hooksPath",
+        );
+    }
+    Ok(0)
+}
+
 pub fn install(
     target: &str,
     project: bool,
@@ -144,8 +226,11 @@ pub fn install(
     strict: bool,
     write: bool,
 ) -> anyhow::Result<u8> {
+    if target == "git" {
+        return install_git(write);
+    }
     if target != "claude" {
-        anyhow::bail!("unknown hook target '{target}'; supported: claude");
+        anyhow::bail!("unknown hook target '{target}'; supported: claude, git");
     }
     let path = hook_settings_path(project, user)?;
     let before = match std::fs::read_to_string(&path) {
@@ -176,8 +261,11 @@ pub fn install(
 }
 
 pub fn uninstall(target: &str, project: bool, user: bool, write: bool) -> anyhow::Result<u8> {
+    if target == "git" {
+        return uninstall_git(write);
+    }
     if target != "claude" {
-        anyhow::bail!("unknown hook target '{target}'; supported: claude");
+        anyhow::bail!("unknown hook target '{target}'; supported: claude, git");
     }
     let path = hook_settings_path(project, user)?;
     let before = match std::fs::read_to_string(&path) {
