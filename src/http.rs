@@ -902,13 +902,17 @@ fn without_os_error(raw: &str) -> String {
 /// still names the cause.
 fn cause_from_text(raw: &str) -> Option<&'static str> {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("connection refused") {
+    if lower.contains("connection refused") || lower.contains("actively refused") {
         Some("connection refused (the host is not listening)")
     } else if lower.contains("connection reset") {
         Some("connection reset")
     } else if lower.contains("timed out") {
         Some("connection timed out")
-    } else if lower.contains("dns") || lower.contains("failed to lookup") {
+    } else if lower.contains("dns")
+        || lower.contains("failed to lookup")
+        || lower.contains("no such host")
+        || lower.contains("unknown host")
+    {
         Some("host not found")
     } else {
         None
@@ -1493,6 +1497,20 @@ mod tests {
         assert!(
             second.is_err(),
             "a cached 404 must never return as stale data: {second:?}"
+        );
+    }
+
+    /// Windows words a refusal differently; the cause must still read as one.
+    #[test]
+    fn windows_refusal_text_is_a_connection_refusal() {
+        let raw = "io: No connection could be made because the target machine actively refused it.";
+        assert_eq!(
+            cause_from_text(raw),
+            Some("connection refused (the host is not listening)")
+        );
+        assert_eq!(
+            cause_from_text("io: failed to lookup address information: No such host is known"),
+            Some("host not found")
         );
     }
 

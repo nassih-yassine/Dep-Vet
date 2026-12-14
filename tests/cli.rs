@@ -4339,16 +4339,13 @@ fn a_failed_exploit_lookup_is_disclosed_without_hiding_the_advisory() {
 /// A transport failure must name the cause, not the kernel's errno.
 #[test]
 fn a_refused_connection_reads_as_a_cause() {
-    use std::net::TcpListener;
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-
+    // Port 1 is privileged and never bound in CI; an ephemeral port can be
+    // reused by a concurrently starting mock registry between bind and drop.
     let output = dep_vet()
         .env_remove("DEPVET_CA_BUNDLE")
         .env_remove("SSL_CERT_FILE")
         .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-        .env("DEPVET_REGISTRY_BASE", format!("http://127.0.0.1:{port}"))
+        .env("DEPVET_REGISTRY_BASE", "http://127.0.0.1:1")
         .args(["npm", "refused-pkg"])
         .assert()
         .code(3)
