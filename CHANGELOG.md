@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`dep-vet hook install git` writes the repository gate.** It creates
+  executable `.githooks/pre-commit` (lock diff against `HEAD`) and `pre-push`
+  (full audit) scripts; `--write` also sets `core.hooksPath`, a dry run prints
+  the command instead.
 - **Three more MCP tools.** `vet_lockfile` audits a whole lockfile with the
   `audit` envelope; `scan_workflows` and `scan_mcp_config` run the two scanners.
   Paths must stay inside the working directory (except `scan_mcp_config` with

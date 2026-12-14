@@ -1189,6 +1189,68 @@ fn hook_allows_with_a_note_when_it_cannot_check() {
     );
 }
 
+/// `hook install git` writes the repo's hook contract and leaves
+/// `core.hooksPath` alone until `--write`.
+#[test]
+fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
+    let repo = Repo::new();
+    let hooks_path = |directory: &std::path::Path| {
+        let output = std::process::Command::new("git")
+            .current_dir(directory)
+            .args(["config", "--get", "core.hooksPath"])
+            .output()
+            .unwrap();
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"))
+            .current_dir(repo.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let dry = run(&["hook", "install", "git"]);
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    assert!(
+        !repo.path().join(".githooks/pre-commit").exists(),
+        "a dry run must not write"
+    );
+    assert_eq!(hooks_path(repo.path()), None);
+
+    let written = run(&["hook", "install", "git", "--write"]);
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    let script = std::fs::read_to_string(repo.path().join(".githooks/pre-commit")).unwrap();
+    assert!(script.starts_with("#!/bin/sh"), "{script}");
+    assert!(script.contains("dep-vet lock"), "{script}");
+    assert!(script.contains("--base HEAD"), "{script}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(repo.path().join(".githooks/pre-commit"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert!(mode & 0o111 != 0, "the hook must be executable");
+    }
+    assert_eq!(
+        hooks_path(repo.path()).as_deref(),
+        Some(".githooks"),
+        "only --write may set core.hooksPath"
+    );
+}
+
 #[test]
 fn hook_ignores_agent_registry_overrides() {
     let package = PackageFixture::clean("expresss");
