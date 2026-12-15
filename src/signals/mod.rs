@@ -107,7 +107,7 @@ pub fn report_with_policy(
                     severity: Severity::Info,
                     title: "advisory data is stale".to_string(),
                     detail: format!(
-                        "served from a {} old cache after a failed refresh; newer advisories may be missing",
+                        "served from a {} old cache; newer advisories may be missing",
                         human_age(age)
                     ),
                     allowed: false,

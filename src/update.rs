@@ -249,6 +249,9 @@ pub fn should_hint(
 pub fn maybe_hint(cli: &crate::cli::Cli, exit_code: u8) {
     use std::io::IsTerminal as _;
 
+    if cli.offline || crate::http::offline_from_env() {
+        return;
+    }
     let human = should_hint(
         cli.human_report(),
         std::io::stdout().is_terminal(),

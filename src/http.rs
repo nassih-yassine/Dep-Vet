@@ -125,6 +125,10 @@ pub enum HttpError {
         url: String,
         message: String,
     },
+    Offline {
+        url: String,
+        message: String,
+    },
 }
 
 impl std::fmt::Display for HttpError {
@@ -146,6 +150,9 @@ impl std::fmt::Display for HttpError {
             }
             Self::Policy { url, message } => {
                 write!(formatter, "outbound URL refused for {url}: {message}")
+            }
+            Self::Offline { url, message } => {
+                write!(formatter, "offline: {message}: {url}")
             }
         }
     }
@@ -191,7 +198,7 @@ impl HttpError {
     pub(crate) fn retry_after(&self) -> Option<u64> {
         match self {
             Self::Status { retry_after, .. } => *retry_after,
-            Self::Network { .. } | Self::Policy { .. } => None,
+            Self::Network { .. } | Self::Policy { .. } | Self::Offline { .. } => None,
         }
     }
 
@@ -202,8 +209,22 @@ impl HttpError {
             Self::Network { .. } => true,
             // 429 is a rate limit: a stale entry beats failing the check.
             Self::Status { status, .. } => *status == 429 || *status >= 500,
-            Self::Policy { .. } => false,
+            Self::Policy { .. } | Self::Offline { .. } => false,
         }
+    }
+}
+
+/// Whether offline mode was requested through the environment. `--offline` in
+/// the binary sets this before any client is built, so every client sees it.
+pub fn offline_from_env() -> bool {
+    match std::env::var_os("DEPVET_OFFLINE") {
+        Some(value) => !value.to_str().is_some_and(|text| {
+            matches!(
+                text.to_ascii_lowercase().as_str(),
+                "" | "0" | "false" | "no"
+            )
+        }),
+        None => false,
     }
 }
 
@@ -221,6 +242,8 @@ pub struct HttpClient {
     /// One end-to-end budget for the whole audit. Every request uses the
     /// remaining time, so a slow serial phase cannot restart the clock.
     deadline: Mutex<Option<std::time::Instant>>,
+    /// Strict offline mode: cached reads only, every cache miss is an error.
+    offline: bool,
 }
 
 impl HttpClient {
@@ -237,6 +260,17 @@ impl HttpClient {
             Cache::open_default()
         };
         Self::with_cache_and_base_and_registries(cache, advisory_base_from_env(), registries)
+            .with_offline(offline_from_env())
+    }
+
+    /// Force strict offline mode or disable it, overriding the environment.
+    pub fn with_offline(mut self, offline: bool) -> Self {
+        self.offline = offline;
+        self
+    }
+
+    pub fn is_offline(&self) -> bool {
+        self.offline
     }
 
     pub fn with_cache(cache: Option<Cache>) -> Self {
@@ -301,6 +335,14 @@ impl HttpClient {
             policy_error,
             advisory_base,
             deadline: Mutex::new(None),
+            offline: false,
+        }
+    }
+
+    fn offline_error(&self, url: &str, message: &str) -> HttpError {
+        HttpError::Offline {
+            url: url.to_string(),
+            message: message.to_string(),
         }
     }
 
@@ -413,6 +455,11 @@ impl HttpClient {
     /// answer "is this name public".
     pub fn get_uncached(&self, url: &str) -> Result<String, HttpError> {
         self.guard()?;
+        if self.offline {
+            return Err(
+                self.offline_error(url, "this lookup is never cached and needs the network")
+            );
+        }
         self.fetch_get(url)
     }
 
@@ -435,6 +482,12 @@ impl HttpClient {
         url: &str,
     ) -> Result<bool, HttpError> {
         self.guard()?;
+        if self.offline {
+            return Err(self.offline_error(
+                url,
+                "no cached response; rerun online or import a cache bundle",
+            ));
+        }
         let mut current =
             crate::netpolicy::validate_archive_url(ecosystem, url, None).map_err(|error| {
                 HttpError::Policy {
@@ -567,6 +620,11 @@ impl HttpClient {
         composer_origin: Option<&crate::netpolicy::ComposerOrigin>,
     ) -> Result<ureq::http::Response<ureq::Body>, HttpError> {
         self.guard()?;
+        if self.offline {
+            return Err(
+                self.offline_error(url, "archive downloads need the network; no cached archive")
+            );
+        }
         let mut current = crate::netpolicy::validate_archive_url(ecosystem, url, composer_origin)
             .map_err(|error| HttpError::Policy {
             url: url.to_string(),
@@ -681,6 +739,34 @@ impl HttpClient {
             }
         }
 
+        if self.offline {
+            let Some(cache) = &self.cache else {
+                return Err(self.offline_error(key, "no cache is available; caching is disabled"));
+            };
+            let Ok(cache) = cache.lock() else {
+                return Err(self.offline_error(key, "the cache lock is poisoned"));
+            };
+            return match cache.stale_with_age(key, now) {
+                Ok(Some((body, age_seconds))) => {
+                    if marker_status(&body).is_some() {
+                        Err(self.offline_error(key, "no cached response"))
+                    } else if advisory && age_seconds > ADVISORY_MAX_STALE_SECONDS {
+                        Err(self.offline_error(
+                            key,
+                            "cached advisory data is older than the offline limit",
+                        ))
+                    } else {
+                        Ok((body, Source::Stale { age_seconds }))
+                    }
+                }
+                Ok(None) => Err(self.offline_error(
+                    key,
+                    "no cached response; rerun online or import a cache bundle",
+                )),
+                Err(_) => Err(self.offline_error(key, "could not read the cache")),
+            };
+        }
+
         let mut attempt = 0;
         let result = loop {
             match fetch() {
@@ -735,6 +821,9 @@ impl HttpClient {
     }
 
     fn fetch_get(&self, url: &str) -> Result<String, HttpError> {
+        if self.offline {
+            return Err(self.offline_error(url, "no cached response"));
+        }
         match self.get_request(&self.agent, url).call() {
             Ok(response) => read_response(response, url),
             Err(error) => Err(network_error(error, url)),
@@ -746,6 +835,9 @@ impl HttpClient {
         url: &str,
         headers: &[(&str, &str)],
     ) -> Result<String, HttpError> {
+        if self.offline {
+            return Err(self.offline_error(url, "no cached response"));
+        }
         let mut request = self.get_request(&self.agent, url);
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -757,6 +849,9 @@ impl HttpClient {
     }
 
     fn fetch_get_with_timeout(&self, url: &str, timeout: Duration) -> Result<String, HttpError> {
+        if self.offline {
+            return Err(self.offline_error(url, "no cached response"));
+        }
         let timeout = self.remaining().map_or(timeout, |left| left.min(timeout));
         let request = self
             .agent
@@ -787,10 +882,14 @@ impl HttpClient {
             policy_error: None,
             advisory_base: String::new(),
             deadline: Mutex::new(None),
+            offline: false,
         }
     }
 
     fn fetch_post(&self, url: &str, body: &serde_json::Value) -> Result<String, HttpError> {
+        if self.offline {
+            return Err(self.offline_error(url, "no cached response"));
+        }
         match self.post_request(url).send_json(body) {
             Ok(response) => read_response(response, url),
             Err(error) => Err(network_error(error, url)),
@@ -1163,6 +1262,78 @@ mod tests {
             redirect_target(&current, "../x.tgz").unwrap().as_str(),
             "https://registry.npmjs.org/x.tgz"
         );
+    }
+
+    #[test]
+    fn offline_serves_cached_fresh_and_stale_without_network() {
+        let (_directory, cache) = cache(60);
+        cache.put("fresh", "cached", now_seconds()).unwrap();
+        cache
+            .put("stale", "old-body", now_seconds() - 3600)
+            .unwrap();
+        let http = HttpClient::with_cache(Some(cache)).with_offline(true);
+
+        let (body, source) = http
+            .cached("fresh", || panic!("offline must not fetch"))
+            .unwrap();
+        assert_eq!(body, "cached");
+        assert_eq!(source, Source::Fresh);
+
+        let (body, source) = http
+            .cached("stale", || panic!("offline must not fetch"))
+            .unwrap();
+        assert_eq!(body, "old-body");
+        assert!(matches!(source, Source::Stale { age_seconds } if age_seconds >= 3590));
+    }
+
+    #[test]
+    fn offline_cache_miss_is_an_error_and_never_fetches() {
+        let (_directory, cache) = cache(60);
+        let http = HttpClient::with_cache(Some(cache)).with_offline(true);
+        let error = http
+            .cached("missing", || panic!("offline must not fetch"))
+            .unwrap_err();
+        assert!(matches!(error, HttpError::Offline { .. }), "{error:?}");
+        assert!(error.to_string().contains("offline"), "{error}");
+
+        let no_cache = HttpClient::with_cache(None).with_offline(true);
+        let error = no_cache
+            .cached("missing", || panic!("offline must not fetch"))
+            .unwrap_err();
+        assert!(error.to_string().contains("caching is disabled"), "{error}");
+    }
+
+    #[test]
+    fn offline_refuses_a_stale_advisory_past_the_cap() {
+        let (_directory, cache) = cache(60);
+        cache
+            .put(
+                advisory_key(),
+                "old",
+                now_seconds() - ADVISORY_MAX_STALE_SECONDS - 10,
+            )
+            .unwrap();
+        let http = HttpClient::with_cache(Some(cache)).with_offline(true);
+        let error = http
+            .cached(advisory_key(), || panic!("offline must not fetch"))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("older than the offline limit"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn offline_blocks_paths_that_bypass_the_response_cache() {
+        let http = HttpClient::with_cache(None).with_offline(true);
+        assert!(matches!(
+            http.get_uncached("https://example.test/x"),
+            Err(HttpError::Offline { .. })
+        ));
+        assert!(matches!(
+            http.get_raw(crate::model::Ecosystem::Npm, "https://example.test/x.tgz"),
+            Err(HttpError::Offline { .. })
+        ));
     }
 
     #[test]

@@ -277,9 +277,7 @@ impl Row {
                     not_checked.push(format!("advisories: {} past the per-run cap", list.hidden));
                 }
                 if let Some(age) = list.stale_seconds {
-                    not_checked.push(format!(
-                        "advisories: served from a {age}s old cache after a failed refresh"
-                    ));
+                    not_checked.push(format!("advisories: served from a {age}s old cache"));
                 }
             }
             None => {

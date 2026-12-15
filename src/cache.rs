@@ -1,16 +1,85 @@
 //! On-disk HTTP cache. Fresh entries skip the network; stale entries are the
 //! fallback when the network fails, so a warmed cache works offline.
 
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use flate2::Compression;
+use flate2::read::MultiGzDecoder;
+use flate2::write::GzEncoder;
 use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TTL_SECONDS: i64 = 24 * 60 * 60;
 /// Entries older than this are deleted on open; the data is refetchable.
 pub const RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Bump when the table shape changes; old caches are dropped, not misread.
 const SCHEMA_VERSION: i64 = 1;
+
+/// Portable cache bundle for moving a warmed cache to an air-gapped or
+/// rate-limited machine. The format is versioned and gzip-bounded on both
+/// export and import.
+pub const BUNDLE_FORMAT: &str = "dep-vet-cache-bundle";
+pub const BUNDLE_VERSION: u32 = 1;
+pub const MAX_BUNDLE_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_BUNDLE_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_BUNDLE_ENTRIES: usize = 100_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheEntry {
+    pub key: String,
+    pub body: String,
+    pub fetched_at: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bundle {
+    format: String,
+    version: u32,
+    exported_at: i64,
+    entries: Vec<CacheEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportSummary {
+    pub entries: usize,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImportSummary {
+    pub imported: usize,
+    /// Entries already present with an equal or newer `fetched_at`.
+    pub skipped: usize,
+    /// Entries past the retention window, which would be pruned on open.
+    pub expired: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BundleError {
+    #[error("could not read cache bundle: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("cache bundle is compressed to more than {0} bytes")]
+    TooLargeCompressed(u64),
+    #[error("cache bundle expands to more than {0} bytes")]
+    TooLargeDecompressed(u64),
+    #[error("cache bundle is not valid gzip: {0}")]
+    NotGzip(String),
+    #[error("cache bundle is not valid JSON: {0}")]
+    InvalidJson(String),
+    #[error("not a dep-vet cache bundle: format is '{0}'")]
+    WrongFormat(String),
+    #[error("cache bundle version {version} is not supported (expected {BUNDLE_VERSION})")]
+    UnsupportedVersion { version: u32 },
+    #[error("cache bundle has {0} entries; the limit is {MAX_BUNDLE_ENTRIES}")]
+    TooManyEntries(usize),
+    #[error("cache bundle entry {0} has an empty key")]
+    EmptyKey(usize),
+    #[error("cache database error: {0}")]
+    Database(#[from] rusqlite::Error),
+}
 
 pub struct Cache {
     connection: Connection,
@@ -158,6 +227,127 @@ impl Cache {
         )?;
         Ok(())
     }
+
+    /// Every stored entry in key order, for `cache export`.
+    pub fn entries(&self) -> rusqlite::Result<Vec<CacheEntry>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT key, body, fetched_at FROM http_cache ORDER BY key")?;
+        let rows = statement.query_map([], |row| {
+            Ok(CacheEntry {
+                key: row.get(0)?,
+                body: row.get(1)?,
+                fetched_at: row.get(2)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Merge imported entries, keeping whichever copy was fetched more
+    /// recently. Expired entries are skipped instead of becoming fresh on the
+    /// next open, and future timestamps are clamped to `now`.
+    pub fn merge_entries(
+        &self,
+        entries: &[CacheEntry],
+        now: i64,
+    ) -> rusqlite::Result<ImportSummary> {
+        let mut summary = ImportSummary::default();
+        let cutoff = now.saturating_sub(RETENTION_SECONDS);
+        for entry in entries {
+            if entry.fetched_at < cutoff {
+                summary.expired += 1;
+                continue;
+            }
+            let fetched_at = entry.fetched_at.min(now);
+            let changed = self.connection.execute(
+                "INSERT INTO http_cache (key, body, fetched_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at
+                 WHERE excluded.fetched_at > http_cache.fetched_at",
+                (&entry.key, &entry.body, fetched_at),
+            )?;
+            if changed > 0 {
+                summary.imported += 1;
+            } else {
+                summary.skipped += 1;
+            }
+        }
+        Ok(summary)
+    }
+}
+
+/// Write a gzip-compressed, versioned cache bundle containing `entries`.
+pub fn write_bundle(path: &Path, entries: &[CacheEntry]) -> Result<ExportSummary, BundleError> {
+    if entries.len() > MAX_BUNDLE_ENTRIES {
+        return Err(BundleError::TooManyEntries(entries.len()));
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.key.is_empty() {
+            return Err(BundleError::EmptyKey(index));
+        }
+    }
+    let bundle = Bundle {
+        format: BUNDLE_FORMAT.to_string(),
+        version: BUNDLE_VERSION,
+        exported_at: now_seconds(),
+        entries: entries.to_vec(),
+    };
+    let json =
+        serde_json::to_vec(&bundle).map_err(|error| BundleError::InvalidJson(error.to_string()))?;
+    if json.len() as u64 > MAX_BUNDLE_DECOMPRESSED_BYTES {
+        return Err(BundleError::TooLargeDecompressed(
+            MAX_BUNDLE_DECOMPRESSED_BYTES,
+        ));
+    }
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&json)?;
+    let compressed = encoder.finish()?;
+    if compressed.len() as u64 > MAX_BUNDLE_COMPRESSED_BYTES {
+        return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
+    }
+    std::fs::write(path, &compressed)?;
+    Ok(ExportSummary {
+        entries: entries.len(),
+        bytes: compressed.len() as u64,
+    })
+}
+
+/// Read and validate a cache bundle without touching the local cache.
+pub fn read_bundle(path: &Path) -> Result<Vec<CacheEntry>, BundleError> {
+    let metadata = std::fs::metadata(path)?;
+    if metadata.len() > MAX_BUNDLE_COMPRESSED_BYTES {
+        return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
+    }
+    let compressed = std::fs::read(path)?;
+    let decoder = MultiGzDecoder::new(Cursor::new(compressed));
+    let mut limited = decoder.take(MAX_BUNDLE_DECOMPRESSED_BYTES + 1);
+    let mut json = Vec::new();
+    limited
+        .read_to_end(&mut json)
+        .map_err(|error| BundleError::NotGzip(error.to_string()))?;
+    if json.len() as u64 > MAX_BUNDLE_DECOMPRESSED_BYTES {
+        return Err(BundleError::TooLargeDecompressed(
+            MAX_BUNDLE_DECOMPRESSED_BYTES,
+        ));
+    }
+    let bundle: Bundle = serde_json::from_slice(&json)
+        .map_err(|error| BundleError::InvalidJson(error.to_string()))?;
+    if bundle.format != BUNDLE_FORMAT {
+        return Err(BundleError::WrongFormat(bundle.format));
+    }
+    if bundle.version != BUNDLE_VERSION {
+        return Err(BundleError::UnsupportedVersion {
+            version: bundle.version,
+        });
+    }
+    if bundle.entries.len() > MAX_BUNDLE_ENTRIES {
+        return Err(BundleError::TooManyEntries(bundle.entries.len()));
+    }
+    for (index, entry) in bundle.entries.iter().enumerate() {
+        if entry.key.is_empty() {
+            return Err(BundleError::EmptyKey(index));
+        }
+    }
+    Ok(bundle.entries)
 }
 
 pub fn cache_directory() -> Option<PathBuf> {
@@ -420,5 +610,109 @@ mod tests {
         cache.put("k", "body", 1000).unwrap();
         assert_eq!(cache.fresh("k", 1000).unwrap(), None);
         assert_eq!(cache.stale("k").unwrap().as_deref(), Some("body"));
+    }
+
+    #[test]
+    fn bundle_round_trip_is_gzip_and_keeps_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.bundle.gz");
+        let entries = vec![
+            CacheEntry {
+                key: "a".to_string(),
+                body: "one".to_string(),
+                fetched_at: 100,
+            },
+            CacheEntry {
+                key: "b".to_string(),
+                body: "two".to_string(),
+                fetched_at: 200,
+            },
+        ];
+        let summary = write_bundle(&path, &entries).unwrap();
+        assert_eq!(summary.entries, 2);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..2], &[0x1f, 0x8b], "bundle must be gzip");
+        assert_eq!(read_bundle(&path).unwrap(), entries);
+    }
+
+    #[test]
+    fn bundle_reader_rejects_non_bundles_and_wrong_versions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("bad.gz");
+        std::fs::write(&path, b"not gzip").unwrap();
+        assert!(matches!(read_bundle(&path), Err(BundleError::NotGzip(_))));
+
+        let write_json = |value: serde_json::Value| {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(value.to_string().as_bytes()).unwrap();
+            std::fs::write(&path, encoder.finish().unwrap()).unwrap();
+        };
+        write_json(serde_json::json!({
+            "format": "something-else",
+            "version": 1,
+            "exported_at": 1,
+            "entries": []
+        }));
+        assert!(matches!(
+            read_bundle(&path),
+            Err(BundleError::WrongFormat(_))
+        ));
+        write_json(serde_json::json!({
+            "format": BUNDLE_FORMAT,
+            "version": 99,
+            "exported_at": 1,
+            "entries": []
+        }));
+        assert!(matches!(
+            read_bundle(&path),
+            Err(BundleError::UnsupportedVersion { version: 99 })
+        ));
+        write_json(serde_json::json!({
+            "format": BUNDLE_FORMAT,
+            "version": 1,
+            "exported_at": 1,
+            "entries": [{"key": "", "body": "x", "fetched_at": 1}]
+        }));
+        assert!(matches!(read_bundle(&path), Err(BundleError::EmptyKey(0))));
+    }
+
+    #[test]
+    fn merge_entries_keeps_newer_and_skips_expired_and_future() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path().join("cache.db"), 60).unwrap();
+        let now = now_seconds();
+        cache.put("existing", "newer", now).unwrap();
+        let summary = cache
+            .merge_entries(
+                &[
+                    CacheEntry {
+                        key: "existing".to_string(),
+                        body: "older".to_string(),
+                        fetched_at: now - 10,
+                    },
+                    CacheEntry {
+                        key: "fresh".to_string(),
+                        body: "body".to_string(),
+                        fetched_at: now + 500,
+                    },
+                    CacheEntry {
+                        key: "expired".to_string(),
+                        body: "body".to_string(),
+                        fetched_at: now - RETENTION_SECONDS - 1,
+                    },
+                ],
+                now,
+            )
+            .unwrap();
+        assert_eq!(summary.imported, 1);
+        assert_eq!(summary.skipped, 1);
+        assert_eq!(summary.expired, 1);
+        assert_eq!(cache.stale("existing").unwrap().as_deref(), Some("newer"));
+        assert_eq!(cache.stale("fresh").unwrap().as_deref(), Some("body"));
+        assert_eq!(cache.stale("expired").unwrap(), None);
+        // The future timestamp was clamped, so it is not treated as fresh
+        // beyond the imported instant.
+        assert!(cache.fresh("fresh", now).unwrap().is_some());
+        assert!(cache.fresh("fresh", now - 1).unwrap().is_none());
     }
 }

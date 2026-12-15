@@ -9,6 +9,7 @@
 fn dep_vet() -> Command {
     let mut command = Command::cargo_bin("dep-vet").unwrap();
     command.env_remove("DEPVET_JOBS");
+    command.env_remove("DEPVET_OFFLINE");
     command
 }
 
@@ -299,6 +300,7 @@ impl MockRegistry {
         set("DEPVET_NO_PIP_CONFIG", Some("1".to_string()));
         set("NO_COLOR", Some("1".to_string()));
         set("DEPVET_ASCII", None);
+        set("DEPVET_OFFLINE", None);
         for (key, value) in Self::base_env(base) {
             set(key, Some(value));
         }
@@ -4436,6 +4438,7 @@ fn top_level_help_shows_value_names_possible_values_and_version() {
         "--config <PATH>",
         "--jobs <N>",
         "--fail-on <FAIL_ON>",
+        "--offline",
         "possible values: info, warn, high",
     ] {
         assert!(text.contains(expected), "missing {expected:?}:\n{text}");
@@ -5072,6 +5075,205 @@ fn repeated_runs_are_served_from_the_cache() {
         after_first,
         "second run should hit the cache"
     );
+}
+
+#[test]
+fn offline_cold_cache_is_a_tool_error_and_never_contacts_the_registry() {
+    let package = PackageFixture::clean("offline-cold-pkg");
+    let registry = registry_with(&[package], None);
+    let cache_dir = tempfile::tempdir().unwrap();
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["npm", "offline-cold-pkg", "--offline"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("offline"));
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .env("DEPVET_OFFLINE", "1")
+        .args(["npm", "offline-cold-pkg"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("offline"));
+
+    assert!(
+        registry.requests().is_empty(),
+        "offline mode must never send a request"
+    );
+
+    registry
+        .command()
+        .args(["npm", "offline-cold-pkg", "--offline", "--no-cache"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("cannot be used with"));
+}
+
+#[test]
+fn offline_serves_a_warmed_or_stale_cache_without_the_network() {
+    let package = PackageFixture::clean("offline-warm-pkg");
+    let registry = registry_with(&[package], None);
+    let cache_dir = tempfile::tempdir().unwrap();
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["npm", "offline-warm-pkg"])
+        .assert()
+        .code(0);
+    assert!(!registry.requests().is_empty(), "warm run should fetch");
+    registry.requests.lock().unwrap().clear();
+
+    // A zero metadata TTL makes the cached packument stale; offline still
+    // serves it from the cache instead of touching the network.
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .env("DEPVET_CACHE_TTL_SECONDS", "0")
+        .args(["npm", "offline-warm-pkg", "--offline"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("offline-warm-pkg@1.0.0"));
+    assert!(
+        registry.requests().is_empty(),
+        "offline mode must not refresh a stale entry"
+    );
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .env("DEPVET_OFFLINE", "1")
+        .args(["npm", "offline-warm-pkg"])
+        .assert()
+        .code(0);
+    assert!(
+        registry.requests().is_empty(),
+        "DEPVET_OFFLINE must not send a request either"
+    );
+}
+
+#[test]
+fn cache_export_and_import_move_a_warmed_cache_between_machines() {
+    let package = PackageFixture::clean("bundle-pkg");
+    let registry = registry_with(&[package], None);
+    let source_cache = tempfile::tempdir().unwrap();
+    let target_cache = tempfile::tempdir().unwrap();
+    let bundles = tempfile::tempdir().unwrap();
+    let bundle = bundles.path().join("dep-vet-cache.bundle.gz");
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", source_cache.path())
+        .args(["npm", "bundle-pkg"])
+        .assert()
+        .code(0);
+    registry.requests.lock().unwrap().clear();
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", source_cache.path())
+        .args(["cache", "export"])
+        .arg(&bundle)
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("exported"));
+    let bytes = std::fs::read(&bundle).unwrap();
+    assert_eq!(&bytes[..2], &[0x1f, 0x8b]);
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", target_cache.path())
+        .args(["cache", "import"])
+        .arg(&bundle)
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("imported"));
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", target_cache.path())
+        .args(["cache", "info"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("entries  0").not());
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", target_cache.path())
+        .args(["npm", "bundle-pkg", "--offline"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("bundle-pkg@1.0.0"));
+    assert!(
+        registry.requests().is_empty(),
+        "the imported cache must answer the offline run"
+    );
+}
+
+#[test]
+fn cache_bundle_errors_are_exit_three_and_do_not_damage_the_cache() {
+    let cache_dir = tempfile::tempdir().unwrap();
+    let bundles = tempfile::tempdir().unwrap();
+    let bad = bundles.path().join("bad.bundle.gz");
+    std::fs::write(&bad, b"not gzip").unwrap();
+
+    dep_vet()
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["cache", "import"])
+        .arg(&bad)
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("cache bundle"));
+
+    let bundle = bundles.path().join("empty.bundle.gz");
+    dep_vet()
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["cache", "export"])
+        .arg(&bundle)
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("0 entries"));
+
+    dep_vet()
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .env("DEPVET_NO_CACHE", "1")
+        .args(["cache", "import"])
+        .arg(&bundle)
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("disabled by DEPVET_NO_CACHE"));
+
+    dep_vet()
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .env("DEPVET_NO_CACHE", "1")
+        .args(["cache", "export"])
+        .arg(&bundle)
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("disabled by DEPVET_NO_CACHE"));
+
+    let db = cache_dir.path().join("http-cache.db");
+    dep_vet()
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["cache", "export"])
+        .arg(&db)
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("refusing to overwrite"));
 }
 
 #[test]

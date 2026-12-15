@@ -121,7 +121,7 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 | `src/license.rs` | SPDX normalisation, alias table, allowed/denied matching |
 | `src/scorecard.rs` | deps.dev project lookup, repository URL → project key, displayed checks |
 | `src/http.rs` | one agent, 64 MB body limit, the cache read/write policy |
-| `src/cache.rs` | SQLite cache: TTL, stale fallback, key/value entries |
+| `src/cache.rs` | SQLite cache: TTL, stale fallback, key/value entries, gzip bundles |
 | `src/archive/` | bounded in-memory tar.gz/zip/gem extraction, caps and skipped-path reasons |
 | `src/rules.rs` | static rules over extracted source, comment stripping, partial-scan disclosure |
 | `src/inspect.rs` | archive URL resolution, checksum verification, inspection and release diff |
