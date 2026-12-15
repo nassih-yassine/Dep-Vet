@@ -11,11 +11,12 @@ it without asking.
 
 These override convenience. Do not shortcut them.
 
-1. Feature work happens on its own branch. Merge to `main` automatically once the
-   work is complete and `cargo fmt --check`, `cargo clippy --all-targets -- -D
-   warnings`, and `cargo test` all pass. Do not open pull requests. Stop and ask
-   only when a decision would change scope, or when a green build needs a
-   judgement call.
+1. Feature work happens on a new branch and raises a pull request when
+   complete. Once `cargo fmt --check`, `cargo clippy --all-targets -- -D
+   warnings`, and `cargo test` all pass (and CI is green), squash every commit
+   into one and merge the PR. Always squash before merging — `main` gets one
+   commit per PR. Stop and ask only when a decision would change scope, or when
+   a green build needs a judgement call.
 2. Every change ships with tests. Actively try to break the app: malformed
    registry JSON, future timestamps, path traversal in specs, huge packuments,
    closed pipes, missing fields.
@@ -184,8 +185,8 @@ These ten break the product rather than a test:
 ## Branch protection
 
 `main` requires the CI `test` check and blocks force pushes and deletion.
-Repository admins bypass these rules, because this repo pushes branches and
-merges locally instead of using PRs. Do not force push; the real gate is the
+Repository admins bypass these rules. Feature work lands by squash-merging its
+PR, so each PR is one commit on `main`. Do not force push; the real gate is the
 pre-push hook plus CI on every push.
 
 ## Releases
