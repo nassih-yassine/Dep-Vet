@@ -1,10 +1,11 @@
-//! Claude Code PreToolUse hook: read the tool call, vet direct installs, and
-//! return a decision in Claude's documented JSON shape.
+//! Agent hooks: read the tool call, vet direct installs, and return a decision
+//! in the agent's documented JSON shape (Claude Code, Codex, Cursor).
 //!
-//! Claude's exit code 2 means BLOCK, while dep-vet's means HIGH risk. This
-//! module is the only place that maps one to the other: it always exits 0 and
-//! prints exactly one `hookSpecificOutput` object, or nothing at all.
+//! Agent exit code 2 means BLOCK, while dep-vet's means HIGH risk. This module
+//! is the only place that maps one to the other: the hook always exits 0 and
+//! prints exactly one decision object, or nothing at all.
 
+pub mod opencode;
 pub mod settings;
 
 use serde::Deserialize;
@@ -29,13 +30,43 @@ pub struct ToolInput {
 }
 
 /// The Bash command in a PreToolUse payload, or `None` for any input we must
-/// not act on.
+/// not act on. Codex's PreToolUse uses the same shape as Claude's.
 pub fn read_command(stdin: &str) -> Option<String> {
     let input: HookInput = serde_json::from_str(stdin).ok()?;
     if input.tool_name.as_deref() != Some("Bash") {
         return None;
     }
     let command = input.tool_input?.command?;
+    let command = command.trim().to_string();
+    (!command.is_empty()).then_some(command)
+}
+
+#[derive(Debug, Deserialize)]
+struct CursorInput {
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    tool_name: Option<String>,
+    #[serde(default)]
+    tool_input: Option<ToolInput>,
+}
+
+/// The shell command in Cursor's payload. `beforeShellExecution` puts it at
+/// the top level; `preToolUse` nests it under the shell tool.
+pub fn read_cursor_command(stdin: &str) -> Option<String> {
+    let input: CursorInput = serde_json::from_str(stdin).ok()?;
+    let command = match input.command {
+        Some(command) => command,
+        None => {
+            if !matches!(
+                input.tool_name.as_deref(),
+                Some("Shell" | "Bash" | "shell" | "bash")
+            ) {
+                return None;
+            }
+            input.tool_input?.command?
+        }
+    };
     let command = command.trim().to_string();
     (!command.is_empty()).then_some(command)
 }
@@ -68,17 +99,54 @@ pub fn render(decision: &Decision) -> Option<String> {
         Decision::Ask(text) => ("ask", text),
         Decision::Deny(text) => ("deny", text),
     };
-    let clipped: String = text.chars().take(MAX_REASON_CHARS).collect();
     Some(
         serde_json::json!({
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": permission,
-                "permissionDecisionReason": clipped,
+                "permissionDecisionReason": clipped(text),
             }
         })
         .to_string(),
     )
+}
+
+fn clipped(text: &str) -> String {
+    text.chars().take(MAX_REASON_CHARS).collect()
+}
+
+/// Cursor's permission-hook response. Unlike Claude and Codex, a permission
+/// hook that prints nothing (or invalid JSON) blocks the action, so this
+/// always returns a complete object: an empty answer would be a deny.
+pub fn render_cursor(decision: &Decision, unchecked: Option<String>) -> String {
+    let (permission, text) = match decision {
+        Decision::Allow => ("allow", unchecked),
+        Decision::Ask(text) => ("ask", Some(text.clone())),
+        Decision::Deny(text) => ("deny", Some(text.clone())),
+    };
+    let mut body = serde_json::Map::new();
+    body.insert("permission".to_string(), serde_json::json!(permission));
+    if let Some(text) = text {
+        let text = serde_json::json!(clipped(&text));
+        body.insert("user_message".to_string(), text.clone());
+        body.insert("agent_message".to_string(), text);
+    }
+    serde_json::Value::Object(body).to_string()
+}
+
+/// Codex's PreToolUse answer. Codex parses `permissionDecision: "ask"` but does
+/// not support it yet and marks the hook run as failed, so a warning becomes a
+/// non-blocking `systemMessage` instead. Deny keeps the documented shape.
+pub fn render_codex(decision: &Decision, unchecked: Option<String>) -> Option<String> {
+    match decision {
+        Decision::Allow => {
+            unchecked.map(|text| serde_json::json!({ "systemMessage": clipped(&text) }).to_string())
+        }
+        Decision::Ask(text) => {
+            Some(serde_json::json!({ "systemMessage": clipped(text) }).to_string())
+        }
+        Decision::Deny(text) => render(&Decision::Deny(text.clone())),
+    }
 }
 
 /// Notes from a guard report: unparsed installs, URL/path specs, lockfiles.

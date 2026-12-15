@@ -789,6 +789,26 @@ impl LockReport {
     }
 }
 
+/// Manifest facts a registry's per-version document carries besides the
+/// resolved name and version. npm is the only ecosystem that exposes them
+/// today; everywhere else it stays empty, so its alerts are absent rather than
+/// guessed, never "clean".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManifestMetadata {
+    /// Dependency spec strings exactly as declared, from the runtime,
+    /// optional, and peer maps: `^1.2.3`, `*`, `latest`, `git+https://…`,
+    /// `http://…`.
+    pub dependency_specs: Vec<String>,
+    /// The version ships an npm-shrinkwrap.json, pinning its whole tree.
+    pub shrinkwrap: bool,
+    /// The `name` the version document declares, when it disagrees with the
+    /// name the package is published under.
+    pub manifest_name: Option<String>,
+    /// The `version` the version document declares, when it disagrees with the
+    /// version key it is filed under.
+    pub manifest_version: Option<String>,
+}
+
 /// One check, with the raw evidence a reviewer can open.
 #[derive(Debug, Clone, Serialize)]
 pub struct Finding {
@@ -810,6 +830,16 @@ impl Finding {
     /// Accepted by a committed baseline rather than an allowlist entry.
     pub fn is_baselined(&self) -> bool {
         self.baselined
+    }
+
+    /// A confirmed malicious verdict, not the INFO cross-reference emitted
+    /// when a routed private name shares a public package's name.
+    pub fn is_confirmed_malicious(&self) -> bool {
+        self.id == "known-malicious"
+            && !self
+                .evidence
+                .iter()
+                .any(|evidence| evidence.label == "private registry")
     }
 }
 
@@ -946,6 +976,9 @@ impl Finding {
             | "advisory-coverage-missing"
             | "advisory-coverage-partial"
             | "known-exploited"
+            | "known-malicious"
+            | "manifest-confusion"
+            | "threat-data-unavailable"
             | "workflow-pr-target-checkout"
             | "workflow-script-injection"
             | "workflow-curl-pipe-shell"
@@ -959,6 +992,11 @@ impl Finding {
             | "dependency-added"
             | "release-after-dormancy"
             | "deprecated"
+            | "unmaintained"
+            | "bad-semver"
+            | "remote-dependency"
+            | "floating-dependency"
+            | "shrinkwrap"
             | "fresh-package"
             | "fresh-version"
             | "maintainer-check-unavailable"
@@ -966,6 +1004,7 @@ impl Finding {
             | "advisories-stale"
             | "low-scorecard"
             | "policy-min-age"
+            | "policy-min-release-age"
             | "policy-min-downloads"
             | "policy-provenance"
             | "policy-advisory-severity"

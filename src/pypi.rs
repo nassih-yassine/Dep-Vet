@@ -88,14 +88,20 @@ impl PypiClient {
     pub fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, PypiError> {
         if let Some(route) = self.route(&spec.name) {
             let token = crate::registries::token(route).map_err(PypiError::Http)?;
-            return self.fetch_simple_at(spec, &route.base, token.as_deref(), route.probe_public);
+            return self.fetch_simple_at(
+                spec,
+                &route.base,
+                token.as_deref(),
+                route.probe_public,
+                true,
+            );
         }
         if !self.simple.is_empty() {
             // A general index proxies public names too, so a public copy is
             // expected rather than suspicious: no confusion probe here.
             let mut last = None;
             for base in &self.simple {
-                match self.fetch_simple_at(spec, base, None, false) {
+                match self.fetch_simple_at(spec, base, None, false, false) {
                     Ok(meta) => return Ok(meta),
                     // Not on this index: the next configured one decides.
                     Err(PypiError::PackageNotFound(_)) => continue,
@@ -145,6 +151,7 @@ impl PypiClient {
         index_base: &str,
         token: Option<&str>,
         probe_public: bool,
+        routed: bool,
     ) -> Result<PackageMeta, PypiError> {
         use crate::registry::PublicProbe;
         let folded = crate::pypi_simple::fold(&spec.name);
@@ -193,6 +200,7 @@ impl PypiClient {
         };
         Ok(PackageMeta {
             public,
+            routed,
             name: spec.name.clone(),
             version,
             first_published_at: index.first_upload(),
@@ -381,6 +389,7 @@ fn parse_project(spec: &PackageSpec, body: &str, url: &str) -> Result<PackageMet
 
     Ok(PackageMeta {
         public: Default::default(),
+        routed: false,
         name: project.info.name,
         version,
         first_published_at,

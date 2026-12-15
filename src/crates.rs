@@ -224,6 +224,7 @@ fn parse_crate(
 
     Ok(PackageMeta {
         public: Default::default(),
+        routed: false,
         name: response.krate.name,
         version,
         first_published_at: response

@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+- **A malicious OSV record is a HIGH finding, not an advisory.** `MAL-` ids
+  (and records that alias one) become `known-malicious` with removal advice;
+  `fix` never plans an upgrade out of one, and a routed private name
+  cross-references the public record instead of trusting it.
+- **Metadata alerts come from the packument already fetched.** Remote or
+  floating dependency specs, an npm shrinkwrap, and a manifest whose name or
+  version disagrees with its registry entry are findings, each citing the
+  registry URL.
+- **Allow entries can expire and pin a version.** `expires = "YYYY-MM-DD"` and
+  `version = "x.y.z"` on `[[allow]]`; an expired entry stops matching (the
+  finding returns) and is disclosed, and a baseline older than a year is
+  warned about.
+- **`[policy] min_release_age_days` waits out brand-new releases.** It warns
+  while the audited version is younger than N days, says `not checked` when
+  the release time is unknown, and never gates a security upgrade.
+- **The workflow scanner covers more GitHub Actions footguns.** Bot-condition
+  gates, more injection fields (with contains/startsWith/endsWith exemptions),
+  `ACTIONS_ALLOW_UNSECURE_COMMANDS`, unpinned container/service images,
+  hardcoded container credentials, `toJSON(secrets)`, privileged
+  `$GITHUB_ENV` writes, `issue_comment` checkouts, local actions after a PR
+  checkout (`--allow-unsafe-pr-checkout` opts out) and `contains()` identity
+  gates.
+- **Gemini, OpenCode and Codex MCP configs are scanned too.** Gemini's
+  `httpUrl`, OpenCode's array `command` with an environment map (disabled
+  servers skipped), and Codex's TOML `[mcp_servers.*]`; a
+  `bearer_token_env_var` reference is never flagged.
+- **`dep-vet instructions` scans agent instruction files.** AGENTS.md,
+  CLAUDE.md, GEMINI.md, `.cursor/rules` and `.claude/settings.json` hook
+  commands, decoding invisible Unicode tag text and disclosing that the
+  injection phrase list is narrow.
+- **Lockfile hashes reach the SBOM.** Hashes are parsed from every format that
+  records them, components carry dev/optional scope, and SBOMs emit dependency
+  relationships for every graph-capable format.
+- **`dep-vet outdated` lists what a lockfile is behind.** Current → latest with
+  the bump class, the advisory-fixed version kept separate, deprecation, and a
+  vulnerable-first sort; `--check` exits 1 when anything is behind and 3 when a
+  package cannot be checked.
+- **Review fixes for phase 1.** Instruction and hook-command findings redact
+  flags, assignments, bearer headers and URL secrets; instruction scans skip
+  symlinks; a routed private name stays a cross-reference even when
+  `probe_public = false` (explicit `PackageMeta.routed`); confirmed malware
+  suppresses upgrade advice everywhere while a private cross-reference keeps
+  real fixes; uv marker versions resolve to their exact locked package; SBOMs
+  keep local project-root edges, emit optional scope, and deduplicate
+  CycloneDX `dependsOn`; later raw workflow field uses are no longer hidden by
+  an exempt `contains()`; hook installers replace a strictness change and
+  remove both variants; project installs no longer require `HOME`; `outdated`
+  ranks exit 3 over 1, normalizes gem platform versions, keeps stale-cache
+  warnings, and does not mark a routed name vulnerable from a public `MAL-`.
+- **Hooks for Cursor, Codex and OpenCode.** `hook install` now writes Cursor's
+  fail-closed `beforeShellExecution` JSON, Codex's `PreToolUse` handler, and a
+  marked OpenCode plugin alongside Claude and git; a malformed existing config
+  is refused and a plugin file dep-vet did not write is never replaced.
+
 - **CLI dead ends closed.** `watch` validates the lockfile and ends with exit
   `3` before printing "watching" when the first audit fails; later failures
   say "audit failed; still watching". `lock` defaults to `origin/HEAD` (or

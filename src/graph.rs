@@ -17,7 +17,7 @@ pub struct DependencyNode {
     pub optional: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeKind {
     Normal,
@@ -430,24 +430,28 @@ fn composer_from_lock(body: &str) -> Result<DependencyGraph, String> {
 
     let document: Document =
         serde_json::from_str(body).map_err(|error| format!("invalid composer.lock: {error}"))?;
-    let packages: Vec<&Package> = document
+    // packages-dev is Composer's dev scope; the edge keeps that scope.
+    let packages: Vec<(&Package, bool)> = document
         .packages
         .iter()
-        .chain(&document.packages_dev)
+        .map(|package| (package, false))
+        .chain(document.packages_dev.iter().map(|package| (package, true)))
         .collect();
     if packages.is_empty() {
         return Err("composer.lock has no packages".to_string());
     }
     let mut by_name: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for package in &packages {
+    for (package, _) in &packages {
         by_name.insert(package.name.to_ascii_lowercase(), package.version.clone());
     }
     let mut nodes = Vec::new();
-    for package in &packages {
-        nodes.push(node(&package.name, &package.version));
+    for (package, dev) in &packages {
+        let mut item = node(&package.name, &package.version);
+        item.dev = *dev;
+        nodes.push(item);
     }
     let mut edges = Vec::new();
-    for package in &packages {
+    for (package, dev) in &packages {
         let from = format!("{}@{}", package.name, package.version);
         for required in package.require.keys() {
             let Some(version) = by_name.get(&required.to_ascii_lowercase()) else {
@@ -457,7 +461,11 @@ fn composer_from_lock(body: &str) -> Result<DependencyGraph, String> {
                 from: from.clone(),
                 to: format!("{required}@{version}"),
                 name: required.clone(),
-                kind: EdgeKind::Normal,
+                kind: if *dev {
+                    EdgeKind::Dev
+                } else {
+                    EdgeKind::Normal
+                },
             });
         }
     }
@@ -476,6 +484,14 @@ fn poetry_from_lock(body: &str) -> Result<DependencyGraph, String> {
         version: String,
         #[serde(default)]
         dependencies: std::collections::BTreeMap<String, toml::Value>,
+        /// Poetry < 1.2 scope.
+        #[serde(default)]
+        category: Option<String>,
+        /// Poetry >= 1.2 scope (`main`, `dev`, ...).
+        #[serde(default)]
+        groups: Vec<String>,
+        #[serde(default)]
+        optional: bool,
     }
 
     let document: Document =
@@ -491,24 +507,47 @@ fn poetry_from_lock(body: &str) -> Result<DependencyGraph, String> {
     let nodes = document
         .package
         .iter()
-        .map(|package| node(&package.name, &package.version))
+        .map(|package| {
+            let mut item = node(&package.name, &package.version);
+            item.dev = poetry_dev(package.category.as_deref(), &package.groups);
+            item.optional = package.optional;
+            item
+        })
         .collect();
     let mut edges = Vec::new();
     for package in &document.package {
         let from = format!("{}@{}", package.name, package.version);
-        for required in package.dependencies.keys() {
+        let source_dev = poetry_dev(package.category.as_deref(), &package.groups);
+        for (required, requirement) in &package.dependencies {
             let Some(version) = by_name.get(&required.to_ascii_lowercase()) else {
                 continue;
             };
+            let optional = requirement
+                .as_table()
+                .and_then(|table| table.get("optional"))
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false);
             edges.push(DependencyEdge {
                 from: from.clone(),
                 to: format!("{required}@{version}"),
                 name: required.clone(),
-                kind: EdgeKind::Normal,
+                kind: if optional {
+                    EdgeKind::Optional
+                } else if source_dev {
+                    EdgeKind::Dev
+                } else {
+                    EdgeKind::Normal
+                },
             });
         }
     }
     Ok(graph_from(nodes, edges))
+}
+
+/// A Poetry package is dev scope when it is in the `dev` category or has
+/// groups and none of them is `main`.
+fn poetry_dev(category: Option<&str>, groups: &[String]) -> bool {
+    category == Some("dev") || (!groups.is_empty() && !groups.iter().any(|group| group == "main"))
 }
 
 fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
@@ -522,11 +561,22 @@ fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
         name: String,
         version: String,
         #[serde(default)]
+        source: Option<toml::Value>,
+        #[serde(default)]
         dependencies: Vec<Dependency>,
+        /// `[package.dev-dependencies]`, one list per group.
+        #[serde(default, rename = "dev-dependencies")]
+        dev_dependencies: std::collections::BTreeMap<String, Vec<Dependency>>,
     }
     #[derive(serde::Deserialize)]
     struct Dependency {
         name: String,
+        /// Present when uv locked multiple versions of one name under
+        /// different environment markers.
+        #[serde(default)]
+        version: Option<String>,
+        #[serde(default)]
+        source: Option<toml::Value>,
     }
 
     let document: Document =
@@ -534,11 +584,25 @@ fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
     if document.package.is_empty() {
         return Err("uv.lock has no packages".to_string());
     }
-    let by_name: std::collections::HashMap<String, String> = document
-        .package
-        .iter()
-        .map(|package| (package.name.to_ascii_lowercase(), package.version.clone()))
-        .collect();
+    let resolve = |dependency: &Dependency| -> Option<(String, String)> {
+        let mut candidates: Vec<&Package> = document
+            .package
+            .iter()
+            .filter(|package| package.name.eq_ignore_ascii_case(&dependency.name))
+            .collect();
+        if let Some(source) = &dependency.source {
+            candidates.retain(|package| package.source.as_ref() == Some(source));
+        }
+        if let Some(version) = &dependency.version {
+            candidates.retain(|package| &package.version == version);
+        } else if candidates.len() != 1 {
+            // A name-only reference is safe only when it is unambiguous.
+            return None;
+        }
+        candidates
+            .first()
+            .map(|package| (package.name.clone(), package.version.clone()))
+    };
     let nodes = document
         .package
         .iter()
@@ -548,15 +612,29 @@ fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
     for package in &document.package {
         let from = format!("{}@{}", package.name, package.version);
         for dependency in &package.dependencies {
-            let Some(version) = by_name.get(&dependency.name.to_ascii_lowercase()) else {
+            let Some((name, version)) = resolve(dependency) else {
                 continue;
             };
             edges.push(DependencyEdge {
                 from: from.clone(),
-                to: format!("{}@{version}", dependency.name),
+                to: format!("{name}@{version}"),
                 name: dependency.name.clone(),
                 kind: EdgeKind::Normal,
             });
+        }
+        // Dev group dependencies are resolved by uv but are not runtime scope.
+        for dependencies in package.dev_dependencies.values() {
+            for dependency in dependencies {
+                let Some((name, version)) = resolve(dependency) else {
+                    continue;
+                };
+                edges.push(DependencyEdge {
+                    from: from.clone(),
+                    to: format!("{name}@{version}"),
+                    name: dependency.name.clone(),
+                    kind: EdgeKind::Dev,
+                });
+            }
         }
     }
     Ok(graph_from(nodes, edges))
@@ -1470,6 +1548,164 @@ version = "2.0.0"
         assert!(rendered.contains("a@1"));
         assert!(rendered.contains("b@1"));
         assert!(rendered.contains("cycle"));
+    }
+
+    #[test]
+    fn composer_dev_packages_keep_their_scope() {
+        let body = r#"{"packages":[
+            {"name":"a/b","version":"1.0.0","require":{"c/d":"^1"}},
+            {"name":"c/d","version":"2.0.0"}
+        ],"packages-dev":[
+            {"name":"dev/e","version":"3.0.0","require":{"c/d":"^1"}}
+        ]}"#;
+        let graph = tree_from_lock(&crate::lockfile::Format::Composer, body).unwrap();
+        let dev = graph
+            .nodes
+            .iter()
+            .find(|node| node.name == "dev/e")
+            .unwrap();
+        assert!(dev.dev);
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.from == "dev/e@3.0.0" && edge.kind == EdgeKind::Dev),
+            "{:?}",
+            graph.edges
+        );
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.from == "a/b@1.0.0" && edge.kind == EdgeKind::Normal)
+        );
+    }
+
+    #[test]
+    fn poetry_groups_and_optional_requirements_map_scope() {
+        let body = r#"
+[[package]]
+name = "app"
+version = "1.0.0"
+dependencies = { extra = { version = "^1", optional = true } }
+
+[[package]]
+name = "extra"
+version = "1.0.0"
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+category = "dev"
+dependencies = { pluggy = "^1" }
+
+[[package]]
+name = "pluggy"
+version = "1.0.0"
+
+[[package]]
+name = "docs"
+version = "2.0.0"
+groups = ["docs"]
+"#;
+        let graph = tree_from_lock(&crate::lockfile::Format::Poetry, body).unwrap();
+        let find = |name: &str| graph.nodes.iter().find(|node| node.name == name).unwrap();
+        assert!(find("pytest").dev);
+        assert!(find("docs").dev, "a non-main group is dev scope");
+        assert!(!find("app").dev);
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.from == "app@1.0.0" && edge.kind == EdgeKind::Optional),
+            "{:?}",
+            graph.edges
+        );
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.from == "pytest@8.0.0" && edge.kind == EdgeKind::Dev)
+        );
+    }
+
+    #[test]
+    fn uv_dev_dependencies_are_dev_edges() {
+        let body = r#"
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = [{ name = "runtime" }]
+
+[package.dev-dependencies]
+dev = [{ name = "pytest" }]
+
+[[package]]
+name = "runtime"
+version = "1.0.0"
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+"#;
+        let graph = tree_from_lock(&crate::lockfile::Format::Uv, body).unwrap();
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.name == "pytest" && edge.kind == EdgeKind::Dev),
+            "{:?}",
+            graph.edges
+        );
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.name == "runtime" && edge.kind == EdgeKind::Normal)
+        );
+    }
+
+    #[test]
+    fn uv_edges_keep_explicit_versions_under_markers() {
+        let body = r#"
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = [
+  { name = "lib", version = "1.0.0", marker = "python_version < '3.12'" },
+  { name = "lib", version = "2.0.0", marker = "python_version >= '3.12'" },
+]
+
+[package.dev-dependencies]
+dev = [
+  { name = "lib", version = "1.0.0", marker = "python_version < '3.12'" },
+  { name = "devtool" },
+]
+
+[[package]]
+name = "lib"
+version = "1.0.0"
+
+[[package]]
+name = "lib"
+version = "2.0.0"
+
+[[package]]
+name = "devtool"
+version = "3.0.0"
+"#;
+        let graph = tree_from_lock(&crate::lockfile::Format::Uv, body).unwrap();
+        let targets: Vec<&str> = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.name == "lib" && edge.kind == EdgeKind::Normal)
+            .map(|edge| edge.to.as_str())
+            .collect();
+        assert!(targets.contains(&"lib@1.0.0"), "{targets:?}");
+        assert!(targets.contains(&"lib@2.0.0"), "{targets:?}");
+        assert!(graph.edges.iter().any(|edge| {
+            edge.name == "devtool" && edge.kind == EdgeKind::Dev && edge.to == "devtool@3.0.0"
+        }));
     }
 
     /// npm records a workspace as a `link` entry pointing at the directory

@@ -15,6 +15,7 @@ const DAY: i64 = 24 * 60 * 60;
 fn meta(name: &str, scripts: &[(&str, &str)]) -> PackageMeta {
     PackageMeta {
         public: Default::default(),
+        routed: false,
         name: name.to_string(),
         version: "1.0.0".to_string(),
         first_published_at: Some(NOW - 400 * DAY),

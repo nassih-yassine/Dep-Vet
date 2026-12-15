@@ -72,12 +72,25 @@ impl Advisory {
         format!("{} affects this version", self.id)
     }
 
+    /// OSV files malicious packages under `MAL-` ids. A merged record may have
+    /// kept the MAL id as an alias instead of its primary id, so both are read.
+    pub fn is_malicious(&self) -> bool {
+        std::iter::once(&self.id)
+            .chain(self.aliases.iter())
+            .any(|id| is_malicious_id(id))
+    }
+
     fn unavailable(id: &str) -> Self {
         Self {
             id: id.to_string(),
             summary: "OSV did not return details for this advisory".to_string(),
-            // An advisory we know exists but cannot read is still worth a look.
-            severity: Severity::Warn,
+            // An advisory we know exists but cannot read is still worth a look;
+            // a MAL id already says what kind of advisory it is.
+            severity: if is_malicious_id(id) {
+                Severity::High
+            } else {
+                Severity::Warn
+            },
             aliases: Vec::new(),
             url: format!("{OSV_VULN_URL}/{id}"),
             fixed_versions: Vec::new(),
@@ -492,7 +505,7 @@ fn parse_advisory(body: &str, ecosystem: Ecosystem, name: &str) -> Result<Adviso
             .summary
             .filter(|summary| !summary.trim().is_empty())
             .unwrap_or_else(|| "advisory without a summary".to_string()),
-        severity: severity_of(vuln.database_specific.as_ref()),
+        severity: severity_of(&vuln.id, vuln.database_specific.as_ref()),
         url: format!("{OSV_VULN_URL}/{}", vuln.id),
         fixed_versions,
         aliases: vuln.aliases,
@@ -503,7 +516,17 @@ fn parse_advisory(body: &str, ecosystem: Ecosystem, name: &str) -> Result<Adviso
     })
 }
 
-fn severity_of(specific: Option<&DatabaseSpecific>) -> Severity {
+fn is_malicious_id(id: &str) -> bool {
+    id.starts_with("MAL-")
+}
+
+/// OSV's malicious-package records are a HIGH whatever label they carry: a
+/// package that is malware is not a medium risk, and there is no fixed version
+/// to move to. Every other record follows its `database_specific` label.
+fn severity_of(id: &str, specific: Option<&DatabaseSpecific>) -> Severity {
+    if is_malicious_id(id) {
+        return Severity::High;
+    }
     match specific
         .and_then(|specific| specific.severity.as_deref())
         .map(str::to_ascii_lowercase)
@@ -798,6 +821,35 @@ mod tests {
         assert_eq!(
             advisory.url,
             "https://osv.dev/vulnerability/GHSA-29mw-wpgm-hmr9"
+        );
+    }
+
+    #[test]
+    fn mal_ids_are_high_even_without_a_severity_label() {
+        let advisory = parse_advisory(r#"{ "id": "MAL-2024-1234" }"#, Ecosystem::Npm, "x").unwrap();
+        assert_eq!(advisory.severity, Severity::High);
+        assert!(advisory.is_malicious());
+        assert_eq!(advisory.url, "https://osv.dev/vulnerability/MAL-2024-1234");
+    }
+
+    #[test]
+    fn mal_ids_stay_high_when_the_label_says_low() {
+        let body = r#"{ "id": "MAL-2024-1234", "database_specific": { "severity": "LOW" } }"#;
+        let advisory = parse_advisory(body, Ecosystem::Npm, "x").unwrap();
+        assert_eq!(advisory.severity, Severity::High);
+    }
+
+    #[test]
+    fn a_merged_record_is_malicious_through_its_aliases() {
+        let merged = dedupe(vec![
+            advisory("GHSA-x", &["MAL-2024-1"], Severity::High, "malware"),
+            advisory("MAL-2024-1", &["GHSA-x"], Severity::High, "malware"),
+        ]);
+        assert_eq!(merged.len(), 1);
+        assert!(
+            merged[0].is_malicious(),
+            "the MAL id survives as an alias: {:?}",
+            merged[0]
         );
     }
 

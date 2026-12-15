@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::model::{PackageReport, Severity};
+use crate::model::{Evidence, Finding, PackageReport, Severity};
 
 const CONFIG_NAME: &str = ".depvet.toml";
 
@@ -23,8 +23,11 @@ pub const KNOWN_FINDINGS: &[&str] = &[
     "advisory-coverage-missing",
     "advisory-coverage-partial",
     "known-exploited",
+    "known-malicious",
+    "threat-data-unavailable",
     "low-scorecard",
     "policy-min-age",
+    "policy-min-release-age",
     "policy-min-downloads",
     "policy-provenance",
     "policy-advisory-severity",
@@ -38,6 +41,12 @@ pub const KNOWN_FINDINGS: &[&str] = &[
     "publisher-not-maintainer",
     "maintainer-check-unavailable",
     "deprecated",
+    "unmaintained",
+    "bad-semver",
+    "remote-dependency",
+    "floating-dependency",
+    "shrinkwrap",
+    "manifest-confusion",
     "no-repository",
     "release-after-dormancy",
     "install-scripts-changed",
@@ -52,6 +61,7 @@ pub const KNOWN_FINDINGS: &[&str] = &[
     "attestation-source-mismatch",
     "archive-partially-scanned",
     "advisories-stale",
+    "allow-entry-expired",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -85,6 +95,9 @@ pub struct Allowlist {
 pub struct Policy {
     /// The package must have been first published at least this long ago.
     pub min_age_days: Option<u64>,
+    /// The audited version must have been published at least this long ago.
+    /// Security fixes are exempt: an upgrade target is never gated by it.
+    pub min_release_age_days: Option<u64>,
     /// A known weekly download figure must be at least this many.
     pub min_weekly_downloads: Option<u64>,
     /// Require a provenance attestation where the ecosystem supports one.
@@ -166,6 +179,23 @@ struct AllowEntry {
     #[serde(default)]
     finding: Option<String>,
     reason: String,
+    /// `YYYY-MM-DD`. The entry matches through the end of that UTC day.
+    #[serde(default)]
+    expires: Option<String>,
+    /// Only this exact audited version may be allowed.
+    #[serde(default)]
+    version: Option<String>,
+    /// `expires` as the exclusive end of that day, parsed once at load.
+    #[serde(skip)]
+    expires_at: Option<i64>,
+}
+
+impl AllowEntry {
+    /// An entry without an expiry is permanent; one with an expiry is live
+    /// until the end of the named UTC day.
+    fn is_live(&self, now: i64) -> bool {
+        self.expires_at.is_none_or(|expires_at| now < expires_at)
+    }
 }
 
 impl InspectConfig {
@@ -209,6 +239,20 @@ pub enum AllowError {
     UnscopedAllow { path: String, package: String },
     #[error("{path}: '{finding}' is not a finding dep-vet emits")]
     UnknownFinding { path: String, finding: String },
+    #[error(
+        "{path}: allow entry for '{package}' has an invalid expiry '{value}' (expected YYYY-MM-DD)"
+    )]
+    InvalidExpiry {
+        path: String,
+        package: String,
+        value: String,
+    },
+    #[error("{path}: allow entry for '{package}' has an invalid version '{value}'")]
+    InvalidAllowVersion {
+        path: String,
+        package: String,
+        value: String,
+    },
     #[error("{path}: '{rule}' is not an inspection rule")]
     UnknownRule { path: String, rule: String },
     #[error("{path}: {field} must be greater than zero")]
@@ -312,7 +356,7 @@ impl Allowlist {
             }
         })?;
 
-        for entry in &list.allow {
+        for entry in &mut list.allow {
             if entry.reason.trim().is_empty() {
                 return Err(AllowError::MissingReason {
                     path: path.display().to_string(),
@@ -329,6 +373,27 @@ impl Allowlist {
                 return Err(AllowError::UnknownFinding {
                     path: path.display().to_string(),
                     finding: finding.clone(),
+                });
+            }
+            if let Some(expires) = &entry.expires {
+                // Reuse the date parser so 2027-02-30 is rejected, not wrapped.
+                entry.expires_at = Some(
+                    crate::date::parse_timestamp(&format!("{expires}T00:00:00Z"))
+                        .map(|start| start + crate::date::SECONDS_PER_DAY)
+                        .ok_or_else(|| AllowError::InvalidExpiry {
+                            path: path.display().to_string(),
+                            package: entry.package.clone(),
+                            value: expires.clone(),
+                        })?,
+                );
+            }
+            if let Some(version) = &entry.version
+                && (version.trim().is_empty() || version.chars().any(char::is_whitespace))
+            {
+                return Err(AllowError::InvalidAllowVersion {
+                    path: path.display().to_string(),
+                    package: entry.package.clone(),
+                    value: version.clone(),
                 });
             }
         }
@@ -413,6 +478,10 @@ impl Allowlist {
         for (field, value) in [
             ("policy.min_age_days", list.policy.min_age_days),
             (
+                "policy.min_release_age_days",
+                list.policy.min_release_age_days,
+            ),
+            (
                 "policy.min_weekly_downloads",
                 list.policy.min_weekly_downloads,
             ),
@@ -455,31 +524,93 @@ impl Allowlist {
     }
 
     /// Downgrades matching findings to INFO, keeps their evidence, and records
-    /// why they were allowed.
+    /// why they were allowed. Uses the system clock; [`Allowlist::apply_at`]
+    /// takes the time so expiry is testable.
     pub fn apply(&self, report: &mut PackageReport) {
+        self.apply_at(report, unix_now());
+    }
+
+    /// Same as [`apply`](Self::apply), with `now` injected: an entry whose
+    /// `expires` has passed, or whose `version` does not match the audited one,
+    /// simply stops matching, so the original finding resurfaces. An expired
+    /// entry that would otherwise have matched is disclosed as an INFO finding.
+    pub fn apply_at(&self, report: &mut PackageReport, now: i64) {
+        let mut expired: Vec<(String, String)> = Vec::new();
         for finding in &mut report.findings {
-            let Some(entry) = self.allow.iter().find(|entry| {
+            let finding_id = finding.id;
+            let applies = |entry: &&AllowEntry| {
                 entry.package.eq_ignore_ascii_case(&report.name)
-                    && entry.finding.as_deref().is_none_or(|id| id == finding.id)
-            }) else {
-                continue;
+                    && entry.finding.as_deref().is_none_or(|id| id == finding_id)
+                    && entry
+                        .version
+                        .as_deref()
+                        .is_none_or(|version| version == report.version)
             };
-            if finding.allowed {
-                continue;
+            match self
+                .allow
+                .iter()
+                .find(|entry| applies(entry) && entry.is_live(now))
+            {
+                Some(entry) => {
+                    if finding.allowed {
+                        continue;
+                    }
+                    finding.allowed = true;
+                    finding.severity = Severity::Info;
+                    finding.detail = format!(
+                        "allowed by {CONFIG_NAME}: {}. {}",
+                        entry.reason.trim().trim_end_matches('.'),
+                        finding.detail
+                    );
+                }
+                None => {
+                    for entry in self
+                        .allow
+                        .iter()
+                        .filter(|entry| applies(entry) && !entry.is_live(now))
+                    {
+                        let key = (
+                            finding_id.to_string(),
+                            entry.expires.clone().unwrap_or_default(),
+                        );
+                        if !expired.contains(&key) {
+                            expired.push(key);
+                        }
+                    }
+                }
             }
-            finding.allowed = true;
-            finding.severity = Severity::Info;
-            finding.detail = format!(
-                "allowed by {CONFIG_NAME}: {}. {}",
-                entry.reason.trim().trim_end_matches('.'),
-                finding.detail
-            );
+        }
+        for (finding_id, expires) in expired {
+            report.findings.push(Finding {
+                id: "allow-entry-expired",
+                severity: Severity::Info,
+                title: "an allow entry expired".to_string(),
+                detail: format!(
+                    "the {CONFIG_NAME} entry for '{finding_id}' expired on {expires}; it no longer applies and its finding is reported again"
+                ),
+                allowed: false,
+                baselined: false,
+                evidence: vec![Evidence {
+                    label: "package".to_string(),
+                    value: report.name.clone(),
+                    url: Some(report.ecosystem.package_url(&report.name, &report.version)),
+                }],
+            });
         }
         // Severity changed for some findings; keep the worst-first order.
         report
             .findings
             .sort_by_key(|finding| std::cmp::Reverse(finding.severity));
     }
+}
+
+/// Seconds since the epoch. A clock before 1970 reads as 0; expiry only needs
+/// a wall clock, never monotonicity.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn nearest(start: &Path) -> Option<PathBuf> {
@@ -834,6 +965,26 @@ allowed_licenses = ["MIT", "Apache-2.0"]
     }
 
     #[test]
+    fn release_age_policy_parses_and_rejects_zero() {
+        let list = allowlist("[policy]\nmin_release_age_days = 14\n");
+        assert_eq!(list.policy().min_release_age_days, Some(14));
+        assert!(matches!(
+            Allowlist::parse(
+                Path::new(".depvet.toml"),
+                "[policy]\nmin_release_age_days = 0\n"
+            ),
+            Err(AllowError::ZeroLimit { .. })
+        ));
+        assert!(matches!(
+            Allowlist::parse(
+                Path::new(".depvet.toml"),
+                "[policy]\nmin_release_age_day = 3\n"
+            ),
+            Err(AllowError::Toml { .. })
+        ));
+    }
+
+    #[test]
     fn policy_config_errors_are_tool_errors() {
         for body in [
             "[policy]\nmax_age_days = 30\n",
@@ -873,6 +1024,138 @@ reason = "internal fork, reviewed 2026-11"
             finding.detail
         );
         assert_eq!(report.exit_code(), 0);
+    }
+
+    fn epoch(date: &str) -> i64 {
+        crate::date::parse_timestamp(&format!("{date}T00:00:00Z")).unwrap()
+    }
+
+    #[test]
+    fn an_expired_allow_entry_stops_matching() {
+        let list = allowlist(
+            r#"
+[[allow]]
+package = "pkg"
+finding = "typosquat"
+reason = "reviewed"
+expires = "2027-01-01"
+"#,
+        );
+        let expiry = epoch("2027-01-01");
+        // The named day is still covered: the entry expires at its end.
+        let mut on_the_day = report("pkg", vec![finding("typosquat", Severity::High)]);
+        list.apply_at(&mut on_the_day, expiry);
+        assert!(
+            on_the_day
+                .findings
+                .iter()
+                .any(|finding| finding.id == "typosquat" && finding.allowed)
+        );
+
+        let mut after = report("pkg", vec![finding("typosquat", Severity::High)]);
+        list.apply_at(&mut after, expiry + crate::date::SECONDS_PER_DAY);
+        let typosquat = after
+            .findings
+            .iter()
+            .find(|finding| finding.id == "typosquat")
+            .unwrap();
+        assert!(!typosquat.allowed, "an expired allow must not match");
+        assert_eq!(after.exit_code(), 2);
+        // The expiry is disclosed instead of the entry silently doing nothing.
+        let warning = after
+            .findings
+            .iter()
+            .find(|finding| finding.id == "allow-entry-expired")
+            .expect("an expired entry warns");
+        assert_eq!(warning.severity, Severity::Info);
+        assert!(warning.detail.contains("2027-01-01"), "{}", warning.detail);
+        assert!(warning.evidence.iter().any(|evidence| {
+            evidence
+                .url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://"))
+        }));
+    }
+
+    #[test]
+    fn a_version_pinned_allow_matches_only_that_version() {
+        let list = allowlist(
+            r#"
+[[allow]]
+package = "pkg"
+finding = "typosquat"
+reason = "reviewed"
+version = "1.0.0"
+"#,
+        );
+        let mut pinned = report("pkg", vec![finding("typosquat", Severity::High)]);
+        pinned.version = "1.0.0".to_string();
+        list.apply(&mut pinned);
+        assert!(pinned.findings[0].allowed);
+
+        let mut newer = report("pkg", vec![finding("typosquat", Severity::High)]);
+        newer.version = "1.0.1".to_string();
+        list.apply(&mut newer);
+        assert!(!newer.findings[0].allowed);
+        assert_eq!(newer.exit_code(), 2);
+    }
+
+    #[test]
+    fn an_invalid_expiry_or_version_is_a_config_error() {
+        let path = Path::new(".depvet.toml");
+        for expires in ["2027-13-01", "2027-02-30", "not-a-date", "2027-1-1", ""] {
+            let body = format!(
+                "[[allow]]\npackage=\"p\"\nfinding=\"typosquat\"\nreason=\"r\"\nexpires=\"{expires}\"\n"
+            );
+            assert!(
+                matches!(
+                    Allowlist::parse(path, &body),
+                    Err(AllowError::InvalidExpiry { .. })
+                ),
+                "{expires}"
+            );
+        }
+        for version in ["", "  ", "1.0.0 2.0.0"] {
+            let body = format!(
+                "[[allow]]\npackage=\"p\"\nfinding=\"typosquat\"\nreason=\"r\"\nversion=\"{version}\"\n"
+            );
+            assert!(
+                matches!(
+                    Allowlist::parse(path, &body),
+                    Err(AllowError::InvalidAllowVersion { .. })
+                ),
+                "{version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_entry_after_an_expired_one_still_matches() {
+        // Order must not matter: an expired entry cannot shadow a live one.
+        let list = allowlist(
+            r#"
+[[allow]]
+package = "pkg"
+finding = "typosquat"
+reason = "old"
+expires = "2020-01-01"
+
+[[allow]]
+package = "pkg"
+finding = "typosquat"
+reason = "current"
+"#,
+        );
+        let mut subject = report("pkg", vec![finding("typosquat", Severity::High)]);
+        list.apply_at(&mut subject, epoch("2027-01-01"));
+        assert!(
+            subject
+                .findings
+                .iter()
+                .find(|finding| finding.id == "typosquat")
+                .unwrap()
+                .allowed
+        );
     }
 
     /// An unscoped allow silences every rule for a package, so a checkout an

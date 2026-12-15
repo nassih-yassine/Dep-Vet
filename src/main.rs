@@ -33,7 +33,9 @@ fn grouped_help() -> String {
         ),
         (
             "Lockfiles",
-            &["audit", "lock", "fix", "sbom", "tree", "plan", "diff"],
+            &[
+                "audit", "lock", "outdated", "fix", "sbom", "tree", "plan", "diff",
+            ],
         ),
         (
             "Automation",
@@ -42,6 +44,7 @@ fn grouped_help() -> String {
                 "hook",
                 "mcp",
                 "mcp-config",
+                "instructions",
                 "workflows",
                 "init",
                 "inspect",
@@ -118,6 +121,21 @@ Usage: dep-vet [OPTIONS] <COMMAND>
 }
 
 fn main() -> ExitCode {
+    // Clap's generated command tree is stack-heavy in debug builds (over the
+    // 1 MB Windows main-thread default). Run on an explicit stack instead of
+    // relying on the platform default.
+    const STACK_BYTES: usize = 16 * 1024 * 1024;
+    match std::thread::Builder::new()
+        .name("dep-vet".to_string())
+        .stack_size(STACK_BYTES)
+        .spawn(run)
+    {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
+        Err(_) => run(),
+    }
+}
+
+fn run() -> ExitCode {
     if wants_grouped_help() {
         print!("{}", grouped_help());
         return ExitCode::from(0);
@@ -133,15 +151,27 @@ fn main() -> ExitCode {
             std::env::set_var("DEPVET_ALLOW_INSECURE_BASES", "1");
         }
     }
-    // `hook claude` runs on every Bash tool call. It must read stdin and emit a
-    // decision even when a config or override check would fail, otherwise the
-    // agent sees a tool failure with no verdict. install/uninstall stay below.
-    if let Command::Hook {
-        action: dep_vet::cli::HookAction::Claude { strict },
-    } = &cli.command
-    {
-        let _ = commands::hooks::run(*strict);
-        return ExitCode::SUCCESS;
+    // The hook runtime runs on every shell tool call. It must read stdin and
+    // emit a decision even when a config or override check would fail,
+    // otherwise the agent sees a tool failure with no verdict. install and
+    // uninstall stay below.
+    if let Command::Hook { action } = &cli.command {
+        let runtime = match action {
+            dep_vet::cli::HookAction::Claude { strict } => {
+                Some((commands::hooks::Agent::Claude, *strict))
+            }
+            dep_vet::cli::HookAction::Codex { strict } => {
+                Some((commands::hooks::Agent::Codex, *strict))
+            }
+            dep_vet::cli::HookAction::Cursor { strict } => {
+                Some((commands::hooks::Agent::Cursor, *strict))
+            }
+            _ => None,
+        };
+        if let Some((agent, strict)) = runtime {
+            let _ = commands::hooks::run_agent(agent, strict);
+            return ExitCode::SUCCESS;
+        }
     }
     if cli.fail_on.is_some() && !cli.honours_fail_on() {
         eprintln!(
@@ -277,6 +307,12 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
     if let Command::Hook { action } = &cli.command {
         return match action {
             dep_vet::cli::HookAction::Claude { strict } => commands::hooks::run(*strict),
+            dep_vet::cli::HookAction::Codex { strict } => {
+                commands::hooks::run_agent(commands::hooks::Agent::Codex, *strict)
+            }
+            dep_vet::cli::HookAction::Cursor { strict } => {
+                commands::hooks::run_agent(commands::hooks::Agent::Cursor, *strict)
+            }
             dep_vet::cli::HookAction::Install {
                 target,
                 project,
@@ -395,7 +431,13 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
         cli.no_cache,
         &registry_bases,
     ));
-    let mut auditor = Auditor::new(&http, allowlist.policy(), &router, npm_default, pypi_simple);
+    let mut auditor = Auditor::new(
+        &http,
+        allowlist.policy(),
+        &router,
+        npm_default.clone(),
+        pypi_simple.clone(),
+    );
 
     match &cli.command {
         Command::Hook { .. } => unreachable!("handled before config and network"),
@@ -555,14 +597,34 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             emit(&output, report.exit_code())
         }
 
-        Command::Workflows { path, json } => {
+        Command::Instructions { path, json } => {
+            let report =
+                dep_vet::mcp_config::scan_instructions(dep_vet::mcp_config::InstructionOptions {
+                    path: path.clone(),
+                })?;
+            let output = if *json {
+                report.render_json()?
+            } else {
+                report.render_human()
+            };
+            emit(&output, report.exit_code())
+        }
+
+        Command::Workflows {
+            path,
+            allow_unsafe_pr_checkout,
+            json,
+        } => {
             let default = std::path::Path::new(".github/workflows");
+            let options = dep_vet::workflows::WorkflowOptions {
+                allow_unsafe_pr_checkout: *allow_unsafe_pr_checkout,
+            };
             let report = if path.is_none() && !default.is_dir() {
                 // A missing default directory is "nothing to scan", not an
                 // error; an explicit missing path is still exit 3.
                 dep_vet::workflows::WorkflowReport::empty()
             } else {
-                dep_vet::workflows::scan(path.as_deref().unwrap_or(default))?
+                dep_vet::workflows::scan_with_options(path.as_deref().unwrap_or(default), options)?
             };
             let output = if *json {
                 dep_vet::report::render_workflows_json(&report)?
@@ -767,22 +829,14 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             };
             let lock_format = lockfile::detect_existing(&path)?;
             let contents = lockfile::read(&path)?;
-            let mut graph = None;
-            let mut project = None;
-            let mut checksums = std::collections::HashMap::new();
-            if lock_format == lockfile::Format::Npm {
-                let body = std::fs::read_to_string(&path)?;
-                graph = dep_vet::graph::npm_from_package_lock(&body).ok();
-                project = dep_vet::sbom::npm_project(&body);
-                checksums = dep_vet::sbom::npm_checksums(&body);
-            }
-            let mut inventory = dep_vet::sbom::inventory(
-                lock_format.ecosystem(),
-                &contents,
-                graph.as_ref(),
-                project,
-                &checksums,
-            );
+            let body = std::fs::read_to_string(&path)?;
+            let project = if lock_format == lockfile::Format::Npm {
+                dep_vet::sbom::npm_project(&body)
+            } else {
+                None
+            };
+            let mut inventory =
+                dep_vet::sbom::inventory_for(lock_format, &body, &contents, project);
             if lock_format == lockfile::Format::Npm && inventory.edges.is_empty() {
                 inventory
                     .notes
@@ -903,6 +957,23 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             };
             emit(&output, report.exit_code_with(fail_on))
         }
+
+        Command::Outdated {
+            lockfile,
+            check,
+            json,
+        } => commands::outdated::run(
+            commands::outdated::Environment {
+                http: &http,
+                router: &router,
+                npm_default: npm_default.clone(),
+                pypi_simple: pypi_simple.clone(),
+            },
+            lockfile,
+            *check,
+            *json,
+            jobs,
+        ),
     }
 }
 

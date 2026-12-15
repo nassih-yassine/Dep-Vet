@@ -4322,7 +4322,12 @@ fn subcommand_help_hides_flags_the_command_rejects() {
         .stdout
         .clone();
     let hook = String::from_utf8(output).unwrap();
-    assert!(hook.contains("claude or git"), "{hook}");
+    for target in ["claude", "codex", "cursor", "git", "opencode"] {
+        assert!(
+            hook.contains(target),
+            "{target} missing from hook help:\n{hook}"
+        );
+    }
 }
 
 #[test]
@@ -9529,16 +9534,24 @@ fn maven_reports_metadata_and_missing_signals() {
 
 #[test]
 fn maven_exact_version_is_audited() {
+    // A recent timestamp keeps this test independent of the date-dependent
+    // unmaintained-package signal.
+    let recent = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        - 30 * 24 * 60 * 60 * 1000;
     let mut routes = HashMap::new();
     routes.insert(
         "/solrsearch/select?q=g:%22org.slf4j%22+AND+a:%22slf4j-api%22+AND+v:%221.7.36%22&core=gav&rows=200&wt=json"
             .to_string(),
         (
             200,
-            r#"{ "response": { "numFound": 1, "docs": [
-                { "v": "1.7.36", "timestamp": 1635900000000 }
-            ] } }"#
-            .to_string(),
+            format!(
+                r#"{{ "response": {{ "numFound": 1, "docs": [
+                {{ "v": "1.7.36", "timestamp": {recent} }}
+            ] }} }}"#
+            ),
         ),
     );
     // A pinned query cannot see history; first-seen comes from this query.
@@ -9547,11 +9560,12 @@ fn maven_exact_version_is_audited() {
             .to_string(),
         (
             200,
-            r#"{ "response": { "numFound": 2, "docs": [
-                { "v": "1.7.36", "timestamp": 1635900000000 },
-                { "v": "1.0.0", "timestamp": 1200000000000 }
-            ] } }"#
-                .to_string(),
+            format!(
+                r#"{{ "response": {{ "numFound": 2, "docs": [
+                {{ "v": "1.7.36", "timestamp": {recent} }},
+                {{ "v": "1.0.0", "timestamp": 1200000000000 }}
+            ] }} }}"#
+            ),
         ),
     );
     routes.insert(
@@ -9610,6 +9624,13 @@ fn maven_dependency_tree_is_audited_as_a_tree() {
 "#,
     )
     .unwrap();
+    // A recent timestamp keeps this test independent of the date-dependent
+    // unmaintained-package signal.
+    let recent = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        - 30 * 24 * 60 * 60 * 1000;
     let mut routes = HashMap::new();
     for (group, artifact, version) in [
         ("org.slf4j", "slf4j-api", "1.7.36"),
@@ -9622,7 +9643,7 @@ fn maven_dependency_tree_is_audited_as_a_tree() {
             (
                 200,
                 format!(
-                    r#"{{ "response": {{ "numFound": 1, "docs": [ {{ "v": "{version}", "timestamp": 1635900000000 }} ] }} }}"#
+                    r#"{{ "response": {{ "numFound": 1, "docs": [ {{ "v": "{version}", "timestamp": {recent} }} ] }} }}"#
                 ),
             ),
         );
@@ -9800,16 +9821,24 @@ fn audit_reads_gradle_lockfile() {
     )
     .unwrap();
 
+    // A recent timestamp keeps this parsing test independent of the
+    // unmaintained-package signal, which is date-dependent.
+    let recent = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        - 30 * 24 * 60 * 60 * 1000;
     let mut routes = HashMap::new();
     routes.insert(
         "/solrsearch/select?q=g:%22org.slf4j%22+AND+a:%22slf4j-api%22+AND+v:%221.7.36%22&core=gav&rows=200&wt=json"
             .to_string(),
         (
             200,
-            r#"{ "response": { "numFound": 1, "docs": [
-                { "v": "1.7.36", "timestamp": 1635900000000 }
-            ] } }"#
-            .to_string(),
+            format!(
+                r#"{{ "response": {{ "numFound": 1, "docs": [
+                {{ "v": "1.7.36", "timestamp": {recent} }}
+            ] }} }}"#
+            ),
         ),
     );
     routes.insert(
@@ -10790,4 +10819,709 @@ fn init_keeps_its_own_exit_code() {
         .assert()
         .code(3)
         .stderr(predicate::str::contains("--fail-on"));
+}
+
+/// A packument whose latest tag can differ from the version installed, which
+/// `PackageFixture` cannot express. `latest: None` omits the tag entirely.
+fn packument_at(
+    name: &str,
+    version: &str,
+    latest: Option<&str>,
+    deprecated: Option<&str>,
+) -> String {
+    let dist_tags = latest
+        .map(|latest| format!(r#""dist-tags": {{ "latest": "{latest}" }}, "#))
+        .unwrap_or_default();
+    let deprecated = deprecated
+        .map(|reason| format!(r#","deprecated": "{reason}""#))
+        .unwrap_or_default();
+    format!(
+        r#"{{
+            "name": "{name}",
+            {dist_tags}
+            "maintainers": [{{ "name": "alice" }}],
+            "time": {{
+                "created": "{created}",
+                "modified": "{published}",
+                "{version}": "{published}"
+            }},
+            "versions": {{
+                "{version}": {{
+                    "scripts": {{}},
+                    "license": "MIT",
+                    "_npmUser": {{ "name": "alice" }}{deprecated}
+                }}
+            }}
+        }}"#,
+        created = days_ago(800),
+        published = days_ago(300),
+    )
+}
+
+#[test]
+fn outdated_lists_a_package_behind_its_latest_release() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = write_lockfile(&directory, &lockfile_json(&[("old-pkg", "1.0.0")]));
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/old-pkg".to_string(),
+        (200, packument_at("old-pkg", "1.0.0", Some("1.2.0"), None)),
+    );
+    let registry = MockRegistry::start(routes);
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["outdated", lock.to_str().unwrap(), "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["kind"], "outdated");
+    assert_eq!(value["packages"][0]["name"], "old-pkg");
+    assert_eq!(value["packages"][0]["current"], "1.0.0");
+    assert_eq!(value["packages"][0]["latest"], "1.2.0");
+    assert_eq!(value["packages"][0]["bump"], "minor");
+    assert_eq!(value["packages"][0]["outdated"], true);
+    assert_eq!(value["counts"]["outdated"], 1);
+    assert_eq!(value["exit_code"], 0);
+    // One packument fetch per package: the latest version comes from the same
+    // response, never from a second lookup.
+    assert_eq!(
+        registry
+            .requests()
+            .iter()
+            .filter(|path| *path == "/old-pkg")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn outdated_check_exits_one_when_something_is_behind() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = write_lockfile(&directory, &lockfile_json(&[("old-pkg", "1.0.0")]));
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/old-pkg".to_string(),
+        (200, packument_at("old-pkg", "1.0.0", Some("2.0.0"), None)),
+    );
+    let registry = MockRegistry::start(routes);
+
+    registry
+        .command()
+        .current_dir(directory.path())
+        .args(["outdated", lock.to_str().unwrap(), "--check"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("major"));
+}
+
+#[test]
+fn outdated_check_exits_zero_when_the_tree_is_current() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = write_lockfile(&directory, &lockfile_json(&[("old-pkg", "1.0.0")]));
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/old-pkg".to_string(),
+        (200, packument_at("old-pkg", "1.0.0", Some("1.0.0"), None)),
+    );
+    let registry = MockRegistry::start(routes);
+
+    registry
+        .command()
+        .current_dir(directory.path())
+        .args(["outdated", lock.to_str().unwrap(), "--check"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("up to date"));
+}
+
+#[test]
+fn outdated_keeps_the_advisory_fix_separate_from_latest() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = write_lockfile(&directory, &lockfile_json(&[("old-pkg", "1.0.0")]));
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/old-pkg".to_string(),
+        (200, packument_at("old-pkg", "1.0.0", Some("1.2.0"), None)),
+    );
+    routes.insert(
+        "/v1/querybatch".to_string(),
+        (
+            200,
+            r#"{"results":[{"vulns":[{"id":"GHSA-old-0001"}]}]}"#.to_string(),
+        ),
+    );
+    routes.insert(
+        "/v1/vulns/GHSA-old-0001".to_string(),
+        (
+            200,
+            r#"{
+                "id": "GHSA-old-0001",
+                "summary": "old package bug",
+                "database_specific": { "severity": "HIGH" },
+                "affected": [{
+                    "package": { "ecosystem": "npm", "name": "old-pkg" },
+                    "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "1.0.5" }] }]
+                }]
+            }"#
+            .to_string(),
+        ),
+    );
+    let registry = MockRegistry::start(routes);
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["outdated", lock.to_str().unwrap(), "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["packages"][0]["latest"], "1.2.0");
+    assert_eq!(value["packages"][0]["advisory_fix"], "1.0.5");
+    assert_eq!(value["packages"][0]["vulnerable"], true);
+    assert_eq!(value["counts"]["vulnerable"], 1);
+}
+
+#[test]
+fn outdated_sorts_vulnerable_first_and_flags_deprecation() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = write_lockfile(
+        &directory,
+        &lockfile_json(&[("aaa-deprecated", "1.0.0"), ("zzz-vulnerable", "1.0.0")]),
+    );
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/aaa-deprecated".to_string(),
+        (
+            200,
+            packument_at(
+                "aaa-deprecated",
+                "1.0.0",
+                Some("1.0.0"),
+                Some("use bbb instead"),
+            ),
+        ),
+    );
+    routes.insert(
+        "/zzz-vulnerable".to_string(),
+        (
+            200,
+            packument_at("zzz-vulnerable", "1.0.0", Some("1.0.0"), None),
+        ),
+    );
+    routes.insert(
+        "/v1/querybatch".to_string(),
+        (
+            200,
+            r#"{"results":[{"vulns":[]},{"vulns":[{"id":"GHSA-old-0001"}]}]}"#.to_string(),
+        ),
+    );
+    routes.insert(
+        "/v1/vulns/GHSA-old-0001".to_string(),
+        (
+            200,
+            r#"{
+                "id": "GHSA-old-0001",
+                "summary": "old package bug",
+                "database_specific": { "severity": "HIGH" },
+                "affected": [{
+                    "package": { "ecosystem": "npm", "name": "zzz-vulnerable" },
+                    "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.0.0" }] }]
+                }]
+            }"#
+            .to_string(),
+        ),
+    );
+    let registry = MockRegistry::start(routes);
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["outdated", lock.to_str().unwrap(), "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let packages = value["packages"].as_array().unwrap();
+    assert_eq!(packages[0]["name"], "zzz-vulnerable", "{value}");
+    assert_eq!(packages[1]["name"], "aaa-deprecated", "{value}");
+    assert_eq!(packages[1]["deprecated"], "use bbb instead");
+}
+
+#[test]
+fn outdated_never_reads_a_missing_latest_tag_as_current() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = write_lockfile(&directory, &lockfile_json(&[("old-pkg", "1.0.0")]));
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/old-pkg".to_string(),
+        (200, packument_at("old-pkg", "1.0.0", None, None)),
+    );
+    let registry = MockRegistry::start(routes);
+
+    registry
+        .command()
+        .current_dir(directory.path())
+        .args(["outdated", lock.to_str().unwrap(), "--check"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("not checked"));
+}
+
+#[test]
+fn outdated_exits_three_when_a_package_cannot_be_checked() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = write_lockfile(&directory, &lockfile_json(&[("missing-pkg", "1.0.0")]));
+    let registry = MockRegistry::start(HashMap::new());
+
+    registry
+        .command()
+        .current_dir(directory.path())
+        .args(["outdated", lock.to_str().unwrap(), "--check"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("could not check"))
+        .stdout(predicate::str::contains("missing-pkg"));
+}
+
+#[test]
+fn outdated_refuses_fail_on_like_the_other_owner_exit_commands() {
+    dep_vet()
+        .args(["outdated", "package-lock.json", "--fail-on", "high"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("keeps its own exit codes"));
+}
+
+#[test]
+fn hook_install_cursor_writes_a_fail_closed_shell_hook_and_is_idempotent() {
+    let directory = tempfile::tempdir().unwrap();
+    let hooks = directory.path().join(".cursor").join("hooks.json");
+
+    let dry = dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "cursor"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let dry = String::from_utf8(dry).unwrap();
+    assert!(dry.contains("hook cursor"), "{dry}");
+    assert!(!hooks.exists(), "no --write means no file");
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "cursor", "--write"])
+        .assert()
+        .code(0);
+    let body = std::fs::read_to_string(&hooks).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value["version"], 1);
+    let handlers = value["hooks"]["beforeShellExecution"].as_array().unwrap();
+    assert_eq!(handlers.len(), 1);
+    assert_eq!(handlers[0]["timeout"], 30);
+    assert_eq!(
+        handlers[0]["failClosed"], true,
+        "a crashed guard must block, not silently allow"
+    );
+    assert!(
+        handlers[0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("hook cursor"),
+        "{body}"
+    );
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "cursor", "--write"])
+        .assert()
+        .code(0);
+    assert_eq!(
+        body,
+        std::fs::read_to_string(&hooks).unwrap(),
+        "second install must be a no-op"
+    );
+}
+
+#[test]
+fn hook_install_cursor_preserves_other_events_and_uninstall_removes_only_ours() {
+    let directory = tempfile::tempdir().unwrap();
+    let cursor = directory.path().join(".cursor");
+    std::fs::create_dir_all(&cursor).unwrap();
+    let hooks = cursor.join("hooks.json");
+    std::fs::write(
+        &hooks,
+        r#"{"version":1,"custom":true,"hooks":{"afterFileEdit":[{"command":"fmt.sh"}]}}"#,
+    )
+    .unwrap();
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "cursor", "--write"])
+        .assert()
+        .code(0);
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&hooks).unwrap()).unwrap();
+    assert_eq!(value["custom"], true);
+    assert_eq!(value["hooks"]["afterFileEdit"][0]["command"], "fmt.sh");
+    assert_eq!(
+        value["hooks"]["beforeShellExecution"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "uninstall", "cursor", "--write"])
+        .assert()
+        .code(0);
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&hooks).unwrap()).unwrap();
+    assert_eq!(value["custom"], true);
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["hooks"]["afterFileEdit"][0]["command"], "fmt.sh");
+    assert!(
+        value["hooks"].get("beforeShellExecution").is_none(),
+        "{value}"
+    );
+}
+
+#[test]
+fn hook_install_cursor_refuses_malformed_config_without_writing() {
+    let directory = tempfile::tempdir().unwrap();
+    let cursor = directory.path().join(".cursor");
+    std::fs::create_dir_all(&cursor).unwrap();
+    let hooks = cursor.join("hooks.json");
+    std::fs::write(&hooks, "{not json").unwrap();
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "cursor", "--write"])
+        .assert()
+        .code(3);
+    assert_eq!(std::fs::read_to_string(&hooks).unwrap(), "{not json");
+}
+
+#[test]
+fn hook_install_codex_merges_pre_tool_use_and_is_idempotent() {
+    let directory = tempfile::tempdir().unwrap();
+    let hooks = directory.path().join(".codex").join("hooks.json");
+
+    let dry = dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "codex"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let dry = String::from_utf8(dry).unwrap();
+    assert!(dry.contains("hook codex"), "{dry}");
+    assert!(!hooks.exists(), "no --write means no file");
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "codex", "--write"])
+        .assert()
+        .code(0);
+    let body = std::fs::read_to_string(&hooks).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let groups = value["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["matcher"], "Bash");
+    let handlers = groups[0]["hooks"].as_array().unwrap();
+    assert_eq!(handlers[0]["type"], "command");
+    assert_eq!(handlers[0]["timeout"], 30);
+    assert!(
+        handlers[0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("hook codex"),
+        "{body}"
+    );
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "codex", "--write"])
+        .assert()
+        .code(0);
+    assert_eq!(body, std::fs::read_to_string(&hooks).unwrap());
+}
+
+#[test]
+fn hook_uninstall_codex_removes_only_our_handler() {
+    let directory = tempfile::tempdir().unwrap();
+    let codex = directory.path().join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let hooks = codex.join("hooks.json");
+    std::fs::write(
+        &hooks,
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"fmt"}]}]}}"#,
+    )
+    .unwrap();
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "codex", "--write"])
+        .assert()
+        .code(0);
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "uninstall", "codex", "--write"])
+        .assert()
+        .code(0);
+
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&hooks).unwrap()).unwrap();
+    let groups = value["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["matcher"], "Edit");
+}
+
+#[test]
+fn hook_install_codex_refuses_malformed_hooks_json() {
+    let directory = tempfile::tempdir().unwrap();
+    let codex = directory.path().join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let hooks = codex.join("hooks.json");
+    std::fs::write(&hooks, "[]").unwrap();
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "codex", "--write"])
+        .assert()
+        .code(3);
+    assert_eq!(std::fs::read_to_string(&hooks).unwrap(), "[]");
+}
+
+#[test]
+fn hook_install_opencode_writes_a_marked_plugin_and_is_idempotent() {
+    let directory = tempfile::tempdir().unwrap();
+    let plugin = directory
+        .path()
+        .join(".opencode")
+        .join("plugins")
+        .join("dep-vet.ts");
+
+    let dry = dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "opencode"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let dry = String::from_utf8(dry).unwrap();
+    assert!(dry.contains("dep-vet.ts"), "{dry}");
+    assert!(!plugin.exists(), "no --write means no file");
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "opencode", "--write"])
+        .assert()
+        .code(0);
+    let body = std::fs::read_to_string(&plugin).unwrap();
+    assert!(body.starts_with(dep_vet::hook::opencode::MARKER), "{body}");
+    assert!(
+        body.contains(r#""guard", "--check", "--json", "--stdin""#),
+        "{body}"
+    );
+    assert!(body.contains("execute.before"), "{body}");
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "opencode", "--write"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("up to date"));
+    assert_eq!(body, std::fs::read_to_string(&plugin).unwrap());
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "uninstall", "opencode", "--write"])
+        .assert()
+        .code(0);
+    assert!(!plugin.exists(), "uninstall removes our plugin file");
+}
+
+#[test]
+fn hook_project_install_does_not_need_a_home_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    dep_vet()
+        .current_dir(directory.path())
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .args(["hook", "install", "claude", "--write"])
+        .assert()
+        .code(0);
+    assert!(directory.path().join(".claude/settings.json").is_file());
+}
+
+#[test]
+fn hook_user_install_uses_explicit_environment_overrides_before_home() {
+    let codex = tempfile::tempdir().unwrap();
+    dep_vet()
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .env("CODEX_HOME", codex.path())
+        .args(["hook", "install", "codex", "--user", "--write"])
+        .assert()
+        .code(0);
+    assert!(codex.path().join("hooks.json").is_file());
+
+    let xdg = tempfile::tempdir().unwrap();
+    dep_vet()
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .env("XDG_CONFIG_HOME", xdg.path())
+        .args(["hook", "install", "opencode", "--user", "--write"])
+        .assert()
+        .code(0);
+    assert!(xdg.path().join("opencode/plugins/dep-vet.ts").is_file());
+}
+
+#[test]
+fn hook_install_opencode_refuses_a_plugin_file_it_does_not_own() {
+    let directory = tempfile::tempdir().unwrap();
+    let plugins = directory.path().join(".opencode").join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let plugin = plugins.join("dep-vet.ts");
+    std::fs::write(&plugin, "// the user's own plugin\n").unwrap();
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "install", "opencode", "--write"])
+        .assert()
+        .code(3);
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["hook", "uninstall", "opencode", "--write"])
+        .assert()
+        .code(3);
+    assert_eq!(
+        std::fs::read_to_string(&plugin).unwrap(),
+        "// the user's own plugin\n"
+    );
+}
+
+#[test]
+fn hook_cursor_always_answers_cursor_json() {
+    let package = PackageFixture::clean("hook-clean");
+    let registry = registry_with(&[package], None);
+
+    let output = registry
+        .command()
+        .args(["hook", "cursor"])
+        .write_stdin(r#"{"command":"npm i hook-clean","cwd":"/repo"}"#)
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["permission"], "allow");
+
+    // Unreadable input must still produce a complete answer: Cursor blocks a
+    // permission hook that prints nothing.
+    let output = registry
+        .command()
+        .args(["hook", "cursor"])
+        .write_stdin("not json")
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["permission"], "allow");
+    assert!(
+        value["agent_message"]
+            .as_str()
+            .unwrap()
+            .contains("could not")
+    );
+
+    let output = registry
+        .command()
+        .args(["hook", "cursor", "--strict"])
+        .write_stdin("not json")
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["permission"], "deny");
+}
+
+#[test]
+fn hook_cursor_denies_a_typosquat() {
+    let package = PackageFixture::clean("expresss");
+    let registry = registry_with(&[package], None);
+
+    let output = registry
+        .command()
+        .args(["hook", "cursor", "--strict"])
+        .write_stdin(r#"{"command":"npm i expresss"}"#)
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["permission"], "deny");
+    assert!(value["agent_message"].as_str().unwrap().contains("dep-vet"));
+}
+
+#[test]
+fn hook_codex_keeps_the_pre_tool_use_shape_and_never_emits_an_unsupported_ask() {
+    let package = PackageFixture::clean("expresss");
+    let registry = registry_with(&[package], None);
+
+    let output = registry
+        .command()
+        .args(["hook", "codex"])
+        .write_stdin(hook_input("npm i expresss"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+
+    let warning = PackageFixture {
+        scripts: r#"{"postinstall":"node setup.js"}"#,
+        ..PackageFixture::clean("scripty")
+    };
+    let registry = registry_with(&[warning], None);
+    let output = registry
+        .command()
+        .args(["hook", "codex"])
+        .write_stdin(hook_input("npm i scripty"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["hookSpecificOutput"]["permissionDecision"] != "ask",
+        "Codex does not support ask: {value}"
+    );
+    assert!(value["systemMessage"].is_string(), "{value}");
 }

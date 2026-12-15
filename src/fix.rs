@@ -35,6 +35,7 @@ pub struct Skipped {
 const MAJOR_REASON: &str = "a major version closes all advisories (pass --major)";
 const NO_FIX_REASON: &str = "no fixed version published";
 const UNKNOWN_FIX_REASON: &str = "fix unknown (advisory details unavailable)";
+const MALICIOUS_REASON: &str = "known malicious package: remove it, do not upgrade";
 
 /// Build the plan: one entry per package that has a fix we can run, one skip
 /// reason for each package that has findings but no usable fix.
@@ -48,6 +49,21 @@ pub fn plan(
     let mut skipped = Vec::new();
 
     for report in reports {
+        // Malware is removed, never upgraded. Checked before the upgrade list
+        // so a malicious package with nothing to bump still gets the advice;
+        // the routed private-name cross-reference does not block a real fix.
+        if report
+            .findings
+            .iter()
+            .any(crate::model::Finding::is_confirmed_malicious)
+        {
+            skipped.push(Skipped {
+                package: report.name.clone(),
+                reason: MALICIOUS_REASON.to_string(),
+            });
+            continue;
+        }
+
         // A package with no upgrade advice has nothing to fix; it is neither a
         // plan entry nor a "not fixed" line.
         if report.upgrades.is_empty() {
@@ -550,6 +566,43 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| part.to_string()).collect()
+    }
+
+    #[test]
+    fn a_malicious_package_is_removed_never_upgraded() {
+        let mut subject = report("evil", "1.0.0", vec![upgrade(&["1.0.1"], &["MAL-2024-1"])]);
+        subject.findings.push(crate::model::Finding {
+            id: "known-malicious",
+            severity: crate::model::Severity::High,
+            title: "known malicious package".to_string(),
+            detail: "remove it".to_string(),
+            allowed: false,
+            baselined: false,
+            evidence: Vec::new(),
+        });
+        let planned = plan(Format::Npm, &[subject], true, YarnFlavor::Classic);
+        assert!(planned.entries.is_empty(), "{:?}", planned.entries);
+        assert_eq!(
+            planned.skipped[0].reason,
+            "known malicious package: remove it, do not upgrade"
+        );
+    }
+
+    #[test]
+    fn a_malicious_package_without_an_upgrade_is_still_reported() {
+        let mut subject = report("evil", "1.0.0", Vec::new());
+        subject.findings.push(crate::model::Finding {
+            id: "known-malicious",
+            severity: crate::model::Severity::High,
+            title: "known malicious package".to_string(),
+            detail: "remove it".to_string(),
+            allowed: false,
+            baselined: false,
+            evidence: Vec::new(),
+        });
+        let planned = plan(Format::Npm, &[subject], false, YarnFlavor::Classic);
+        assert!(planned.entries.is_empty());
+        assert_eq!(planned.skipped.len(), 1, "removal advice must not vanish");
     }
 
     #[test]

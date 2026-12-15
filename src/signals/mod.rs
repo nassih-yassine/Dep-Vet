@@ -20,6 +20,9 @@ use crate::registry::HISTORY_WINDOW_DAYS;
 /// Nothing published for this long, then a release, is the classic pattern of
 /// a hijacked or revived package.
 pub const DORMANCY_DAYS: i64 = 365;
+/// Five years without a release is the point where a package is treated as
+/// unmaintained, not merely stale.
+pub const UNMAINTAINED_DAYS: i64 = 5 * 365;
 
 /// A package used this widely is not an accidental typo. The seed is generated
 /// and always has holes (`next` was missing once), and the alternative is
@@ -90,7 +93,7 @@ pub fn report_with_policy(
     let mut notes: Vec<String> = Vec::new();
     match advisories {
         Some(list) => {
-            findings.extend(advisory_findings(&list.advisories));
+            findings.extend(advisory_findings(&list.advisories, &meta));
             if list.hidden > 0 {
                 findings.push(advisories_hidden(list.hidden));
             }
@@ -144,6 +147,14 @@ pub fn report_with_policy(
         advisories,
         now,
     ));
+    // A policy that asked about release age but got no publish time must say
+    // so; silence would read as "old enough".
+    if policy.min_release_age_days.is_some()
+        && meta.published_at.is_none()
+        && !not_checked.contains(&"release age")
+    {
+        not_checked.push("release age");
+    }
     findings.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
 
     let suspect = if established { None } else { nearest };
@@ -301,9 +312,25 @@ fn upgrade_advice(
     // One bump then closes every advisory; the lowest union member may satisfy
     // only the first one and leave the rest open.
     let mut recommended: Option<String> = None;
+    let routed = meta.routed;
 
     if let Some(list) = advisories {
+        // A confirmed malicious package is removed, not upgraded: even a GHSA
+        // fix on another record must not become an install command.
+        if !routed
+            && list
+                .advisories
+                .iter()
+                .any(crate::osv::Advisory::is_malicious)
+        {
+            return None;
+        }
         for advisory in &list.advisories {
+            // On a routed private name the MAL record is a public-name
+            // cross-reference, so it neither blocks nor suggests a fix.
+            if advisory.is_malicious() {
+                continue;
+            }
             if advisory.details_missing {
                 // Its fix is unknown, so it must not be attached to a version.
                 fix_unknown = true;
@@ -346,8 +373,13 @@ fn upgrade_advice(
     });
 
     // The newest hint exists only to act on an advisory; on its own it would
-    // turn every report into an "out of date" nag.
-    let has_advisory = advisories.is_some_and(|list| !list.advisories.is_empty());
+    // turn every report into an "out of date" nag. A malicious advisory is not
+    // something an upgrade can act on.
+    let has_advisory = advisories.is_some_and(|list| {
+        list.advisories
+            .iter()
+            .any(|advisory| !advisory.is_malicious())
+    });
     let newest = meta
         .latest_version
         .clone()
@@ -464,7 +496,14 @@ pub fn is_automation_publisher(publisher: &str) -> bool {
 /// One finding per advisory, each linking to its OSV record. An advisory the
 /// CISA KEV catalog lists also gets its own WARN finding; EPSS stays context
 /// and never changes a severity.
-pub fn advisory_findings(advisories: &[Advisory]) -> Vec<Finding> {
+///
+/// A `MAL-` record becomes `known-malicious`, not `advisory`: the advice is to
+/// remove the package, never to upgrade. OSV is a public database keyed by
+/// name, so on a name routed to a private registry the record may describe the
+/// public package instead: that case is cross-referenced, not presented as a
+/// verdict on the private one.
+pub fn advisory_findings(advisories: &[Advisory], meta: &PackageMeta) -> Vec<Finding> {
+    let routed = meta.routed;
     let mut findings = Vec::new();
     for advisory in advisories {
         let mut evidence = vec![Evidence {
@@ -485,15 +524,62 @@ pub fn advisory_findings(advisories: &[Advisory]) -> Vec<Finding> {
         if let Some(kev) = &advisory.kev {
             evidence.push(kev_evidence(kev));
         }
-        findings.push(Finding {
-            id: "advisory",
-            severity: advisory.severity,
-            title: advisory.display_title(),
-            detail: advisory.summary.clone(),
-            allowed: false,
-            baselined: false,
-            evidence,
-        });
+        if advisory.is_malicious() {
+            if routed {
+                evidence.push(Evidence {
+                    label: "private registry".to_string(),
+                    value: meta.registry_url.clone(),
+                    url: Some(meta.registry_url.clone()),
+                });
+            }
+            let (severity, title, detail) = if routed {
+                let probe = match &meta.public {
+                    crate::registry::PublicProbe::Unchecked => {
+                        "; the public registry could not be checked, so whether the public copy exists is unknown"
+                    }
+                    _ => "",
+                };
+                (
+                    Severity::Info,
+                    "OSV lists a malicious package with this name".to_string(),
+                    format!(
+                        "OSV marks a public package named '{}' as malicious, but this build resolves \
+                         from a private registry ({}), so the record may describe a different \
+                         package{probe}. Compare the two before trusting either; if they are the \
+                         same code, remove it - upgrading is not a remedy",
+                        meta.name, meta.registry_url
+                    ),
+                )
+            } else {
+                (
+                    Severity::High,
+                    "known malicious package".to_string(),
+                    "OSV lists this package as malicious: remove it and rotate any credentials it \
+                     could reach. Do not upgrade to another version; a version bump does not make \
+                     a malicious package safe"
+                        .to_string(),
+                )
+            };
+            findings.push(Finding {
+                id: "known-malicious",
+                severity,
+                title,
+                detail,
+                allowed: false,
+                baselined: false,
+                evidence,
+            });
+        } else {
+            findings.push(Finding {
+                id: "advisory",
+                severity: advisory.severity,
+                title: advisory.display_title(),
+                detail: advisory.summary.clone(),
+                allowed: false,
+                baselined: false,
+                evidence,
+            });
+        }
 
         if let Some(kev) = &advisory.kev {
             let mut detail = format!(
@@ -641,6 +727,24 @@ fn policy_findings(
             severity,
             title: "younger than the policy allows".to_string(),
             detail: format!("first published {age} days ago; the policy requires at least {days}"),
+            allowed: false,
+            baselined: false,
+            evidence: vec![registry()],
+        });
+    }
+
+    if let Some(days) = policy.min_release_age_days
+        && let Some(published) = meta.published_at
+        && now.saturating_sub(published) < days as i64 * date::SECONDS_PER_DAY
+    {
+        let age = (now.saturating_sub(published) / date::SECONDS_PER_DAY).max(0);
+        findings.push(Finding {
+            id: "policy-min-release-age",
+            severity,
+            title: "this release is younger than the policy allows".to_string(),
+            detail: format!(
+                "this version was published {age} days ago; the policy requires at least {days}"
+            ),
             allowed: false,
             baselined: false,
             evidence: vec![registry()],
@@ -853,6 +957,227 @@ fn suspect_for<'a>(
         local,
         ecosystem == Ecosystem::Pypi,
     )
+}
+
+/// Ecosystems whose versions are semantic versions. PyPI is PEP 440, Maven has
+/// its own scheme, NuGet allows four parts, and RubyGems/Composer carry gem and
+/// branch versions, so none of them is judged by semver.
+fn semver_expected(ecosystem: Ecosystem) -> bool {
+    matches!(
+        ecosystem,
+        Ecosystem::Npm | Ecosystem::CratesIo | Ecosystem::Jsr | Ecosystem::Pub | Ecosystem::Go
+    )
+}
+
+/// Alerts that the registry metadata already on the report can support, with
+/// no extra fetch. Dependency spec strings, shrinkwrap presence, and manifest
+/// name/version confusion live in the packument's version document, which this
+/// layer never sees.
+fn metadata_alerts(meta: &PackageMeta, ecosystem: Ecosystem, now: i64) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let registry = || Evidence {
+        label: "registry".to_string(),
+        value: meta.registry_url.clone(),
+        url: Some(meta.registry_url.clone()),
+    };
+
+    // Only the latest release's date is the package's last release date; an
+    // old pinned version says nothing about whether the package is maintained.
+    if meta.latest_version.as_deref() == Some(meta.version.as_str())
+        && let Some(published) = meta.published_at
+        && now.saturating_sub(published) >= UNMAINTAINED_DAYS * date::SECONDS_PER_DAY
+    {
+        findings.push(Finding {
+            id: "unmaintained",
+            // No release in five years is weak evidence: many crates are
+            // finished, not abandoned (dep-vet's own tree has nine). Keep it
+            // visible, but let a real risk - advisory, deprecation, takeover -
+            // carry the warning.
+            severity: Severity::Info,
+            title: "package has not been released in over five years".to_string(),
+            detail: format!(
+                "the latest release, {}, was published on {}; no fix or maintenance is expected",
+                meta.version,
+                date::format_date(published)
+            ),
+            allowed: false,
+            baselined: false,
+            evidence: vec![registry()],
+        });
+    }
+
+    // Go module versions carry a `v` prefix that is not part of semver.
+    let candidate = if ecosystem == Ecosystem::Go {
+        meta.version.strip_prefix('v').unwrap_or(&meta.version)
+    } else {
+        &meta.version
+    };
+    if semver_expected(ecosystem)
+        && !meta.version.is_empty()
+        && semver::Version::parse(candidate).is_err()
+    {
+        findings.push(Finding {
+            id: "bad-semver",
+            severity: Severity::Info,
+            title: "version is not valid semver".to_string(),
+            detail: format!(
+                "'{}' does not parse as a semantic version, so range-based tooling cannot order it",
+                meta.version
+            ),
+            allowed: false,
+            baselined: false,
+            evidence: vec![registry()],
+        });
+    }
+
+    let manifest = &meta.release.manifest;
+    let remote: Vec<&str> = manifest
+        .dependency_specs
+        .iter()
+        .map(String::as_str)
+        .filter(|spec| is_remote_spec(spec))
+        .collect();
+    if !remote.is_empty() {
+        findings.push(Finding {
+            id: "remote-dependency",
+            severity: Severity::Warn,
+            title: "a dependency comes from a git or HTTP source".to_string(),
+            detail: format!(
+                "installs code the registry has not vetted: {}",
+                summarize(&remote)
+            ),
+            allowed: false,
+            baselined: false,
+            evidence: vec![registry()],
+        });
+    }
+
+    let floating: Vec<&str> = manifest
+        .dependency_specs
+        .iter()
+        .map(String::as_str)
+        .filter(|spec| is_floating_spec(spec))
+        .collect();
+    if !floating.is_empty() {
+        findings.push(Finding {
+            id: "floating-dependency",
+            severity: Severity::Warn,
+            title: "a dependency version floats".to_string(),
+            detail: format!(
+                "no minimum version is pinned for: {}; a later publish can change what installs",
+                summarize(&floating)
+            ),
+            allowed: false,
+            baselined: false,
+            evidence: vec![registry()],
+        });
+    }
+
+    if manifest.shrinkwrap {
+        findings.push(Finding {
+            id: "shrinkwrap",
+            severity: Severity::Warn,
+            title: "the package ships a shrinkwrap".to_string(),
+            detail: "its tarball bundles an npm-shrinkwrap.json, so the publisher pins the whole \
+                     dependency tree and normal review cannot see the versions that install"
+                .to_string(),
+            allowed: false,
+            baselined: false,
+            evidence: vec![registry()],
+        });
+    }
+
+    if manifest.manifest_name.is_some() || manifest.manifest_version.is_some() {
+        let mut declared = Vec::new();
+        if let Some(name) = &manifest.manifest_name {
+            declared.push(format!("calls itself '{name}'"));
+        }
+        if let Some(version) = &manifest.manifest_version {
+            declared.push(format!("declares version {version}"));
+        }
+        findings.push(Finding {
+            id: "manifest-confusion",
+            severity: if manifest.manifest_name.is_some() {
+                Severity::High
+            } else {
+                Severity::Warn
+            },
+            title: "the manifest disagrees with the registry entry".to_string(),
+            detail: format!(
+                "this release is filed as {}@{}, but its manifest {}; what installs may not be what was reviewed",
+                meta.name,
+                meta.version,
+                declared.join(" and ")
+            ),
+            allowed: false,
+            baselined: false,
+            evidence: vec![registry()],
+        });
+    }
+
+    findings
+}
+
+/// A dependency fetched from somewhere other than the registry: git, a GitHub
+/// shorthand, or a direct HTTP(S) URL. Local paths and registry aliases are not
+/// remote.
+fn is_remote_spec(spec: &str) -> bool {
+    let spec = spec.trim();
+    if ["file:", "link:", "workspace:", "npm:"]
+        .iter()
+        .any(|prefix| spec.starts_with(prefix))
+    {
+        return false;
+    }
+    [
+        "git+",
+        "git:",
+        "git@",
+        "github:",
+        "gitlab:",
+        "bitbucket:",
+        "http:",
+        "https:",
+        "ssh:",
+    ]
+    .iter()
+    .any(|prefix| spec.starts_with(prefix))
+        // `owner/repo` is GitHub shorthand; a semver range never has a slash.
+        || spec.contains('/')
+}
+
+/// A spec that pins nothing: a wildcard or a bare dist-tag. Local paths and
+/// remote URLs are excluded; those are judged by [`is_remote_spec`].
+fn is_floating_spec(spec: &str) -> bool {
+    let spec = spec.trim();
+    if matches!(spec, "*" | "x" | "X" | "") {
+        return true;
+    }
+    if ["file:", "link:", "workspace:", "npm:"]
+        .iter()
+        .any(|prefix| spec.starts_with(prefix))
+        || is_remote_spec(spec)
+    {
+        return false;
+    }
+    // A dist-tag (`latest`, `next`) carries no digit; a range always does.
+    !spec.chars().any(|character| character.is_ascii_digit())
+}
+
+/// The first five values for a finding's detail; the rest are counted, never
+/// silently dropped.
+fn summarize(values: &[&str]) -> String {
+    let shown = values
+        .iter()
+        .take(5)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if values.len() > 5 {
+        format!("{shown}; and {} more", values.len() - 5)
+    } else {
+        shown
+    }
 }
 
 fn human_age(seconds: i64) -> String {
@@ -1452,6 +1777,8 @@ pub fn assess_with(
             }],
         });
     }
+
+    findings.extend(metadata_alerts(meta, ecosystem, now));
 
     findings
 }
