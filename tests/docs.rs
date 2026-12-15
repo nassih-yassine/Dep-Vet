@@ -180,6 +180,26 @@ fn npm_readme_pins_match_the_workflow_default() {
     );
 }
 
+/// The MCP Registry workflow refuses to publish when `server.json` names a
+/// different version than `Cargo.toml`; a release that updates one and not the
+/// other fails only after the tag is pushed.
+#[test]
+fn server_json_matches_the_crate_version() {
+    let cargo = read("Cargo.toml");
+    let version = cargo
+        .lines()
+        .find_map(|line| line.strip_prefix("version = "))
+        .map(|value| value.trim().trim_matches('"'))
+        .expect("Cargo.toml package version");
+    let server: serde_json::Value =
+        serde_json::from_str(&read("server.json")).expect("server.json is valid JSON");
+    assert_eq!(server["version"], version, "server.json version drifted");
+    assert_eq!(
+        server["packages"][0]["version"], version,
+        "server.json package version drifted"
+    );
+}
+
 #[test]
 fn workflow_default_is_a_release_tag() {
     let default = workflow_default_ref();
@@ -345,6 +365,70 @@ fn release_workflow_keeps_its_least_privilege_edits() {
         ["host"],
         "only the publishing job may write contents, got {writers:?}"
     );
+}
+
+/// SARIF upload needs `security-events: write`. A called workflow can only
+/// downgrade the caller's token, so the upload must run in its own job that
+/// requests exactly that permission, never in the job that holds the comment
+/// token or the diff's exit code.
+#[test]
+fn sarif_upload_runs_in_a_least_privilege_job() {
+    let body = read(".github/workflows/dep-vet.yml");
+    let jobs = jobs_of(&body);
+    let uploaders: Vec<&(String, String)> = jobs
+        .iter()
+        .filter(|(_, block)| block.contains("upload-sarif"))
+        .collect();
+    assert_eq!(
+        uploaders.len(),
+        1,
+        "expected one SARIF upload job, found {:?}",
+        uploaders.iter().map(|(name, _)| name).collect::<Vec<_>>()
+    );
+    let (uploader, upload_block) = uploaders[0];
+    assert!(
+        upload_block.contains("security-events: write"),
+        "{uploader} uploads SARIF without security-events: write"
+    );
+    assert!(
+        !upload_block.contains("pull-requests: write"),
+        "{uploader} must not also hold the PR comment permission"
+    );
+    for (name, block) in &jobs {
+        if name != uploader {
+            assert!(
+                !block.contains("security-events: write"),
+                "{name} must not request security-events: write"
+            );
+        }
+    }
+}
+
+#[test]
+fn reusable_workflow_caches_the_dep_vet_http_cache() {
+    let body = read(".github/workflows/dep-vet.yml");
+    let line = body
+        .lines()
+        .find(|line| line.contains("uses: actions/cache@"))
+        .expect("the vet job should use actions/cache");
+    let reference = line
+        .split("uses:")
+        .nth(1)
+        .unwrap_or_default()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default();
+    let sha = reference.rsplit_once('@').map(|(_, sha)| sha).unwrap_or("");
+    assert!(
+        sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+        "actions/cache must be pinned to a commit sha: {line}"
+    );
+    for needle in ["~/.cache/dep-vet", "hashFiles(inputs.lockfile)"] {
+        assert!(
+            body.contains(needle),
+            "cache step must name {needle}:\n{body}"
+        );
+    }
 }
 
 /// The top-level `jobs:` block, split into `(name, body)` pairs.

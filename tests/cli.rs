@@ -630,6 +630,37 @@ fn guard_blocks_typosquats() {
         .stdout(predicate::str::contains("typosquat"));
 }
 
+/// An advisory outage is an incomplete check, so the guard must not exit 0
+/// and let the hook read it as a clean allow.
+/// The outage is warning-level, so `--fail-on high` may pass it: the
+/// threshold contract still decides what fails.
+#[test]
+fn an_advisory_outage_respects_fail_on() {
+    let package = PackageFixture::clean("outage-gate");
+    let registry = registry_and_osv(&[package], None, 500, "{}", None);
+    registry
+        .command()
+        .args(["npm", "outage-gate"])
+        .assert()
+        .code(1);
+    registry
+        .command()
+        .args(["npm", "outage-gate", "--fail-on", "high"])
+        .assert()
+        .code(0);
+}
+
+#[test]
+fn guard_exits_three_when_the_advisory_source_is_down() {
+    let package = PackageFixture::clean("guard-outage");
+    let registry = registry_and_osv(&[package], None, 500, "{}", None);
+    registry
+        .command()
+        .args(["guard", "--check", "--json", "--", "npm i guard-outage"])
+        .assert()
+        .code(3);
+}
+
 #[test]
 fn guard_warns_for_install_scripts() {
     let package = PackageFixture {
@@ -785,6 +816,26 @@ fn guard_is_incomplete_when_one_audit_fails() {
         .args(["guard", "--check", "--", "npm i scripty guard-missing"])
         .assert()
         .code(3);
+}
+
+#[test]
+fn first_run_hint_passes_check_to_guard() {
+    binary()
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("guard --check -- npm install x"));
+}
+
+#[test]
+fn guard_without_check_says_nothing_was_vetted() {
+    binary()
+        .args(["guard", "--", "npm install express"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains(
+            "parse only: nothing was vetted; add --check",
+        ))
+        .stdout(predicate::str::contains("(exit").not());
 }
 
 fn hook_input(command: &str) -> String {
@@ -1095,11 +1146,12 @@ fn hook_ignores_non_bash_and_malformed_input() {
 fn hook_denies_when_the_command_is_padded_past_the_pipe_buffer() {
     let package = PackageFixture::clean("expresss");
     let registry = registry_with(&[package], None);
-    let command = format!("npm i expresss && echo {}", "x".repeat(70 * 1024));
+    // The install sits *after* the cap, so it is exactly what the cut hides.
+    let command = format!("true {} && npm i expresss", "x".repeat(70 * 1024));
 
     let output = registry
         .command()
-        .args(["hook", "claude"])
+        .args(["hook", "claude", "--strict"])
         .write_stdin(hook_input(&command))
         .assert()
         .code(0)
@@ -1194,6 +1246,8 @@ fn hook_allows_with_a_note_when_it_cannot_check() {
 #[test]
 fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
     let repo = Repo::new();
+    let sub = repo.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
     let hooks_path = |directory: &std::path::Path| {
         let output = std::process::Command::new("git")
             .current_dir(directory)
@@ -1207,7 +1261,7 @@ fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
     };
     let run = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"))
-            .current_dir(repo.path())
+            .current_dir(&sub)
             .args(args)
             .output()
             .unwrap()
@@ -1220,7 +1274,7 @@ fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
         String::from_utf8_lossy(&dry.stderr)
     );
     assert!(
-        !repo.path().join(".githooks/pre-commit").exists(),
+        !repo.path().join(".githooks").exists() && !sub.join(".githooks").exists(),
         "a dry run must not write"
     );
     assert_eq!(hooks_path(repo.path()), None);
@@ -1248,6 +1302,29 @@ fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
         hooks_path(repo.path()).as_deref(),
         Some(".githooks"),
         "only --write may set core.hooksPath"
+    );
+}
+
+/// Non-strict fail-open still has to say it could not check.
+#[test]
+fn an_oversized_request_without_strict_carries_a_note() {
+    let registry = registry_with(&[], None);
+    let command = format!("npm i expresss {}", "x".repeat(1_100_000));
+    let output = registry
+        .command()
+        .args(["hook", "claude"])
+        .write_stdin(hook_input(&command))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["systemMessage"]
+            .as_str()
+            .is_some_and(|note| note.contains("could not check")),
+        "{value}"
     );
 }
 
@@ -1754,6 +1831,70 @@ fn mcp_vet_command_reports_unchecked_installs() {
 
 /// A whole-lockfile audit from an agent is the CLI audit, package for
 /// package, not a second implementation.
+/// Both scanners work through MCP, and a path outside the working directory
+/// is refused before anything is read.
+#[test]
+fn mcp_scanners_scan_and_refuse_a_path_escape() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path().join(".github/workflows")).unwrap();
+    std::fs::write(
+        repo.path().join(".github/workflows/ci.yml"),
+        "on: push\njobs:\n  b:\n    steps:\n      - uses: actions/checkout@v4\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join(".mcp.json"),
+        r#"{"mcpServers":{"s":{"command":"server","args":["--token","abc123"]}}}"#,
+    )
+    .unwrap();
+
+    let registry = registry_with(&[], None);
+    let (mut child, mut stdin, mut reader) = mcp_session_in(&registry, Some(repo.path()));
+    mcp_initialize(&mut stdin, &mut reader);
+
+    let workflows = mcp_call(
+        &mut stdin,
+        &mut reader,
+        2,
+        "scan_workflows",
+        serde_json::json!({"path": ".github/workflows"}),
+    );
+    assert!(
+        !workflows["result"]["structuredContent"]["findings"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{workflows}"
+    );
+
+    let config = mcp_call(
+        &mut stdin,
+        &mut reader,
+        3,
+        "scan_mcp_config",
+        serde_json::json!({"path": ".mcp.json"}),
+    );
+    assert!(
+        !config["result"]["structuredContent"]["findings"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{config}"
+    );
+
+    let escape = mcp_call(
+        &mut stdin,
+        &mut reader,
+        4,
+        "scan_workflows",
+        serde_json::json!({"path": "../.."}),
+    );
+    assert!(escape["error"].is_object(), "{escape}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[test]
 fn mcp_vet_lockfile_returns_every_package() {
     let repo = Repo::new();
@@ -4103,13 +4244,146 @@ fn help_groups_ecosystems_and_automation() {
         .clone();
     let npm = String::from_utf8_lossy(&npm);
     assert!(npm.contains("Global options:"), "{npm}");
-    for flag in ["--no-cache", "--config", "--jobs", "--fail-on"] {
+    for flag in ["--no-cache", "--config", "--no-local", "--fail-on"] {
         assert_eq!(
             npm.matches(flag).count(),
             1,
             "{flag} must be printed once:\n{npm}"
         );
     }
+
+    let audit = dep_vet()
+        .args(["audit", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let audit = String::from_utf8_lossy(&audit);
+    for flag in ["--no-cache", "--config", "--jobs", "--fail-on"] {
+        assert_eq!(
+            audit.matches(flag).count(),
+            1,
+            "{flag} must be printed once:\n{audit}"
+        );
+    }
+}
+
+#[test]
+fn top_level_help_shows_value_names_possible_values_and_version() {
+    let output = binary()
+        .args(["--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    for expected in [
+        "-V, --version",
+        "--config <PATH>",
+        "--jobs <N>",
+        "--fail-on <FAIL_ON>",
+        "possible values: info, warn, high",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}:\n{text}");
+    }
+}
+
+#[test]
+fn subcommand_help_hides_flags_the_command_rejects() {
+    let output = binary()
+        .args(["fix", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let fix = String::from_utf8(output).unwrap();
+    assert!(!fix.contains("--fail-on"), "{fix}");
+    assert!(!fix.contains("--no-local"), "{fix}");
+
+    let output = binary()
+        .args(["tree", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let tree = String::from_utf8(output).unwrap();
+    assert!(!tree.contains("--fail-on"), "{tree}");
+    assert!(!tree.contains("--jobs"), "{tree}");
+
+    let output = binary()
+        .args(["hook", "install", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let hook = String::from_utf8(output).unwrap();
+    for target in ["claude", "codex", "cursor", "git", "opencode"] {
+        assert!(
+            hook.contains(target),
+            "{target} missing from hook help:\n{hook}"
+        );
+    }
+}
+
+#[test]
+fn inspect_input_errors_say_what_to_pass() {
+    binary()
+        .args(["inspect", "npm", "lodash"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains(
+            "inspect needs an exact version, e.g. dep-vet inspect npm lodash@<version>",
+        ));
+
+    binary()
+        .args(["inspect", "cargo", "serde@1.0.0"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("crates"))
+        .stderr(predicate::str::contains("unknown ecosystem"));
+
+    dep_vet()
+        .args(["npm", "express@"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("version or tag is empty"));
+}
+
+#[test]
+fn default_lockfile_discovery_finds_non_npm_lockfiles() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("Cargo.lock"),
+        r#"version = 3
+
+[[package]]
+name = "serde"
+version = "1.0.229"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#,
+    )
+    .unwrap();
+    let output = dep_vet()
+        .current_dir(directory.path())
+        .args(["sbom", "--format", "cyclonedx"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let components = value["components"].as_array().unwrap();
+    assert!(
+        components
+            .iter()
+            .any(|component| component["purl"] == "pkg:cargo/serde@1.0.229"),
+        "{value}"
+    );
 }
 
 #[test]
@@ -4339,16 +4613,13 @@ fn a_failed_exploit_lookup_is_disclosed_without_hiding_the_advisory() {
 /// A transport failure must name the cause, not the kernel's errno.
 #[test]
 fn a_refused_connection_reads_as_a_cause() {
-    use std::net::TcpListener;
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-
+    // Port 1 is privileged and never bound in CI; an ephemeral port can be
+    // reused by a concurrently starting mock registry between bind and drop.
     let output = dep_vet()
         .env_remove("DEPVET_CA_BUNDLE")
         .env_remove("SSL_CERT_FILE")
         .env("DEPVET_ALLOW_INSECURE_BASES", "1")
-        .env("DEPVET_REGISTRY_BASE", format!("http://127.0.0.1:{port}"))
+        .env("DEPVET_REGISTRY_BASE", "http://127.0.0.1:1")
         .args(["npm", "refused-pkg"])
         .assert()
         .code(3)
@@ -4903,7 +5174,61 @@ fn lock_reports_a_missing_base_revision() {
         .args(["lock", "package-lock.json", "--base", "no-such-ref"])
         .assert()
         .code(3)
-        .stderr(predicate::str::contains("git failed"));
+        .stderr(predicate::str::contains(
+            "base ref 'no-such-ref' was not found in this clone",
+        ))
+        .stderr(predicate::str::contains("git fetch"))
+        .stderr(predicate::str::contains("--base <ref>"));
+}
+
+#[test]
+fn lock_defaults_to_origin_head_when_base_is_omitted() {
+    let repo = Repo::new();
+    repo.write("package-lock.json", &lockfile_json(&[("express", "5.1.0")]));
+    repo.commit("base");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write(
+        "package-lock.json",
+        &lockfile_json(&[("express", "5.1.0"), ("clean-pkg", "1.0.0")]),
+    );
+    repo.commit("add package");
+
+    let registry = registry_with(&[PackageFixture::clean("clean-pkg")], None);
+    registry
+        .command()
+        .current_dir(repo.path())
+        .args(["lock", "package-lock.json"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("1 new package"))
+        .stdout(predicate::str::contains("origin/main"));
+}
+
+#[test]
+fn lock_falls_back_to_head_when_there_is_no_origin_head() {
+    let repo = Repo::new();
+    repo.write("package-lock.json", &lockfile_json(&[("express", "5.1.0")]));
+    repo.commit("base");
+    repo.write(
+        "package-lock.json",
+        &lockfile_json(&[("express", "5.1.0"), ("clean-pkg", "1.0.0")]),
+    );
+
+    let registry = registry_with(&[PackageFixture::clean("clean-pkg")], None);
+    registry
+        .command()
+        .current_dir(repo.path())
+        .args(["lock", "package-lock.json"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("vs HEAD"))
+        .stdout(predicate::str::contains("1 new package"));
 }
 
 #[test]
@@ -7799,7 +8124,78 @@ fn audit_without_a_lockfile_is_a_tool_error() {
         .args(["audit", "package-lock.json"])
         .assert()
         .code(3)
-        .stderr(predicate::str::contains("could not read"));
+        .stderr(predicate::str::contains("no such file"));
+}
+
+#[test]
+fn writing_a_human_report_to_a_file_never_embeds_ansi() {
+    let repo = Repo::new();
+    repo.write(
+        "package-lock.json",
+        &lockfile_json(&[("warn-pkg", "1.0.0")]),
+    );
+    let package = PackageFixture {
+        scripts: r#"{"preinstall":"node before.js"}"#,
+        ..PackageFixture::clean("warn-pkg")
+    };
+    let registry = registry_with(&[package], None);
+    let written = repo.path().join("report.txt");
+    registry
+        .command_with(&[("NO_COLOR", ""), ("FORCE_COLOR", "1")])
+        .current_dir(repo.path())
+        .args([
+            "audit",
+            "package-lock.json",
+            "-o",
+            written.to_str().unwrap(),
+        ])
+        .assert()
+        .code(1);
+    let body = std::fs::read_to_string(&written).unwrap();
+    assert!(
+        !body.contains('\u{1b}'),
+        "a file report must not carry terminal escapes: {body:?}"
+    );
+}
+
+#[test]
+fn a_missing_lockfile_says_no_such_file_not_unsupported_format() {
+    let directory = tempfile::tempdir().unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", "nope.lock"])
+        .assert()
+        .code(3)
+        .stderr(
+            predicate::str::contains("no such file")
+                .and(predicate::str::contains("unsupported lockfile").not()),
+        );
+}
+
+#[test]
+fn a_manifest_is_not_audited_as_a_lockfile() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("package.json"), "{}").unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", "package.json"])
+        .assert()
+        .code(3)
+        .stderr(
+            predicate::str::contains("manifest").and(predicate::str::contains("not a lockfile")),
+        );
+}
+
+#[test]
+fn a_directory_is_not_a_lockfile() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("package-lock.json")).unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", "package-lock.json"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("is a directory, not a lockfile"));
 }
 
 #[test]
@@ -8483,6 +8879,26 @@ fn audit_reads_deno_lock_and_audits_jsr_entries() {
     assert_eq!(value["errors"].as_array().unwrap().len(), 0);
 }
 
+#[test]
+fn watch_of_a_bad_lockfile_exits_before_watching() {
+    let directory = tempfile::tempdir().unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["watch", "nope.lock"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("no such file"))
+        .stdout(predicate::str::is_empty());
+
+    std::fs::write(directory.path().join("package-lock.json"), "{ not json").unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["watch", "package-lock.json"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("watching").not());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn watch_reruns_after_the_lockfile_changes() {
@@ -8537,8 +8953,9 @@ fn watch_reruns_after_the_lockfile_changes() {
         }
     }
 
-    wait_for(&receiver, "watching");
+    // The first audit runs before the watch banner is printed.
     wait_for(&receiver, "(exit ");
+    wait_for(&receiver, "watching");
     std::fs::write(
         &lockfile,
         format!("{}\n", lockfile_json(&[("clean-pkg", "1.0.0")])),
@@ -9710,14 +10127,25 @@ fn workflows_scan_takes_an_explicit_file() {
 }
 
 #[test]
-fn workflows_scan_of_a_missing_path_is_a_tool_error() {
+fn workflows_scan_of_a_missing_explicit_path_is_a_tool_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("nope");
+    dep_vet()
+        .args(["workflows", missing.to_str().unwrap()])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("not a file or directory"));
+}
+
+#[test]
+fn workflows_scan_without_a_default_directory_is_clean_and_says_nothing_to_scan() {
     let directory = tempfile::tempdir().unwrap();
     dep_vet()
         .current_dir(directory.path())
         .args(["workflows"])
         .assert()
-        .code(3)
-        .stderr(predicate::str::contains(".github/workflows"));
+        .code(0)
+        .stdout(predicate::str::contains("no .yml or .yaml files"));
 }
 
 #[test]
@@ -9728,6 +10156,65 @@ fn workflows_scan_of_an_empty_directory_is_clean() {
         .assert()
         .code(0)
         .stdout(predicate::str::contains("no .yml or .yaml files"));
+}
+
+#[test]
+fn both_scanners_state_the_scope_they_cannot_cover() {
+    let directory = tempfile::tempdir().unwrap();
+    let workflows = directory.path().join(".github").join("workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    std::fs::write(workflows.join("ci.yml"), "name: ci\non: push\njobs: {}\n").unwrap();
+    std::fs::write(
+        directory.path().join(".mcp.json"),
+        r#"{"mcpServers":{"local":{"command":"node","args":["server.js"]}}}"#,
+    )
+    .unwrap();
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["workflows"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("zizmor"))
+        .stdout(predicate::str::contains("text pass only"));
+    let output = dep_vet()
+        .current_dir(directory.path())
+        .args(["workflows", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["not_checked"][0]
+            .as_str()
+            .is_some_and(|scope| scope.contains("text pass only")),
+        "{value}"
+    );
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["mcp-config"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("servers are never started"))
+        .stdout(predicate::str::contains("text pass only"));
+    let output = dep_vet()
+        .current_dir(directory.path())
+        .args(["mcp-config", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["not_checked"][0]
+            .as_str()
+            .is_some_and(|scope| scope.contains("servers are never started")),
+        "{value}"
+    );
 }
 
 const UNSAFE_MCP_CONFIG: &str = r#"{

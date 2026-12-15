@@ -20,7 +20,6 @@ pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 pub const KNOWN_FINDINGS: &[&str] = &[
     "advisory",
     "advisories-truncated",
-    "advisory-check-unavailable",
     "advisory-coverage-missing",
     "advisory-coverage-partial",
     "known-exploited",
@@ -279,6 +278,16 @@ impl Allowlist {
     /// with `--config` or lives under `~/.config/dep-vet/`.
     pub fn registries(&self) -> &[crate::registries::RegistryEntry] {
         if self.trusted { &self.registries } else { &[] }
+    }
+
+    /// Archive limits. A project file may not shrink them: a checkout could
+    /// otherwise make `inspect` skip most of a package.
+    pub fn inspect_limits(&self) -> crate::archive::Limits {
+        if self.trusted {
+            self.inspect.limits()
+        } else {
+            crate::archive::Limits::default()
+        }
     }
 
     /// Rules disabled by `[inspect]`, under the same trust rule as routing.

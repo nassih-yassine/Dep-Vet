@@ -44,6 +44,75 @@
   marked OpenCode plugin alongside Claude and git; a malformed existing config
   is refused and a plugin file dep-vet did not write is never replaced.
 
+- **CLI dead ends closed.** `watch` validates the lockfile and ends with exit
+  `3` before printing "watching" when the first audit fails; later failures
+  say "audit failed; still watching". `lock` defaults to `origin/HEAD` (or
+  `HEAD`) instead of hard-coding `main`, and a missing ref names the ref with
+  `git fetch` / `--base` advice. `tree`, `sbom`, and `watch` share one nearest
+  lockfile resolver over every supported format. A missing default
+  `.github/workflows` directory is exit `0` ("nothing to scan"); explicit
+  missing paths stay exit `3`.
+- **Help and error wording match the code.** Top-level `--help` prints value
+  names, possible values, and `-V, --version`; subcommand help no longer
+  advertises `--fail-on`, `--jobs`, or `--no-local` where they do nothing;
+  `hook install`/`uninstall` name both `claude` and `git`; `inspect` without a
+  version says what to pass, an unknown ecosystem lists the accepted names,
+  and an empty version says it is empty.
+- **Both scans state their scope.** Workflow and MCP config reports carry
+  `not_checked` in JSON and a `scope:` footer in human output (text pass only;
+  workflow semantics are not evaluated; MCP servers are never started).
+- **CI and release automation.** The reusable workflow caches
+  `~/.cache/dep-vet`; `server.json` is back at the crate version (`1.6.0`).
+  The weekly seed guard compares name sets rather than line positions, so
+  download-order churn no longer fails the refresh before its PR opens.
+- **Trust fixes from the repo scan.** The first-run hint now shows
+  `guard --check -- npm install x` (without `--check` guard only parses and
+  says so instead of printing a fake `INFO (exit 3)` verdict); incomplete
+  reports are labelled `INCOMPLETE`, not `INFO`; `-o` writes a human report
+  without ANSI escapes; missing, directory, and manifest paths get path errors
+  instead of "unsupported lockfile", and the OS cause is no longer printed
+  twice; the reusable workflow's opt-in SARIF upload runs in its own
+  least-privilege job with `security-events: write`, which the old shared job
+  could never receive; the input description that made the workflow invalid
+  YAML is quoted. README's advisory-outage wording matches the code.
+- **Yarn dialect detection no longer trusts `.yarnrc.yml` alone.** It reads
+  `packageManager`, `yarnPath`, and the config file; conflicting, malformed, or
+  missing-too-thin metadata skips the package with manual instructions instead
+  of running `yarn up` (which Classic would treat as a project script).
+  `vet_fix` over MCP uses the same detection, and Bun uses `--exact` so the
+  manifest pin is exact.
+
+## 1.6.0 — 2026-12-14
+
+- **Review minors.** Dead finding ids left `KNOWN_FINDINGS`; the guard uses the
+  shared verdict line; Windows `.cmd`/`.exe` installs are recognised; `-h` no
+  longer counts as a secret header flag; the `dns` substring no longer
+  mislabels a host; a project file cannot shrink `[inspect]` limits;
+  `vet_lockfile` accepts `base` and fails loudly on a bad envelope.
+- **`plan` bounds the frontier by work, not just by nodes.** It truncates to
+  the remaining `MAX_NODES` room before fetching and fetches each name once per
+  level, so a wide tree cannot issue thousands of requests or hold every
+  packument at once.
+- **MCP scanner paths cannot escape.** `scan_workflows` and `scan_mcp_config`
+  skip symlinked entries, and their end-to-end and path-escape behaviour is
+  tested.
+- **The docs match the trust split.** The allow example names a finding, the
+  routing section says a project file needs `--config`, the MCP tool list is
+  complete, and the sample report shows the outage note and exit 1.
+- **`--fail-on` decides what an advisory outage does.** The missing check is
+  warning-level, not a hard exit: `--fail-on high` passes, the default fails.
+- **`hook install git` writes at the repository root.** It resolves
+  `git rev-parse --show-toplevel`, so running it from a subdirectory installs
+  where git looks, and a dry run creates no directory.
+- **`--help` lists `fix` and the global options** instead of hiding them.
+- **The hook no longer loses an install past the command cap.** A command cut
+  at 65,536 bytes is could-not-check (the child cannot see the cut), and
+  non-strict fail-open always carries a `systemMessage`.
+- **`guard` exits 3 when the advisory source is down.** An outage is an
+  incomplete check, not a clean allow; the human report lists `not checked`.
+- **Windows refusals read as refusals.** The transport-cause matcher now
+  recognises Windows' "actively refused" wording and DNS "No such host"; the
+  CI test uses a fixed privileged port so a mock registry cannot take it.
 - **`dep-vet hook install git` writes the repository gate.** It creates
   executable `.githooks/pre-commit` (lock diff against `HEAD`) and `pre-push`
   (full audit) scripts; `--write` also sets `core.hooksPath`, a dry run prints
@@ -85,8 +154,8 @@
   latest release, previous release, and recent-release count come from the
   artifact's unfiltered history; first-published already did.
 - **Coverage gaps and outages are different findings.** `advisory-coverage-missing`
-  says OSV does not cover the ecosystem; `advisory-check-unavailable` means OSV
-  could not be reached. An allowlist entry for one no longer silences the other.
+  says OSV does not cover the ecosystem; an outage is a `not checked` entry, not
+  a finding. An allowlist entry for the coverage gap no longer hides the outage.
 - **A remembered 404 is never served as stale data.** After the 300 s negative
   TTL expired, a transient network failure could hand the cache marker back as
   a body.

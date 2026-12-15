@@ -21,6 +21,8 @@ pub enum SpecError {
     TooLong,
     #[error("package name contains characters the registry does not allow: {0}")]
     InvalidName(String),
+    #[error("version or tag is empty")]
+    EmptyVersion,
     #[error("version or tag contains characters dep-vet will not send to the registry: {0}")]
     InvalidVersion(String),
     #[error("dep-vet needs an exact PyPI version: write {0}==<version>, not a range")]
@@ -318,7 +320,10 @@ fn validate_version(version: &str) -> Result<String, SpecError> {
     let trimmed = version.trim();
     let allowed =
         |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '-' | '+' | '^' | '!');
-    if trimmed.is_empty() || !trimmed.chars().all(allowed) {
+    if trimmed.is_empty() {
+        return Err(SpecError::EmptyVersion);
+    }
+    if !trimmed.chars().all(allowed) {
         return Err(SpecError::InvalidVersion(version.to_string()));
     }
     Ok(trimmed.to_string())
@@ -686,15 +691,18 @@ fn package_exit_code(package: &PackageReport, fail_on: Severity) -> u8 {
         .filter(|finding| !finding.allowed && !finding.is_baselined())
         .map(|finding| finding.severity)
         .max();
+    // An outage is not a finding, but it is a warning-level gap: `--fail-on`
+    // decides whether it fails, exactly as it would for a WARN finding.
+    let verdict = if package
+        .not_checked
+        .contains(&"advisories (source unavailable)")
+    {
+        Some(verdict.map_or(Severity::Warn, |worst| worst.max(Severity::Warn)))
+    } else {
+        verdict
+    };
     match verdict {
         Some(verdict) if verdict >= fail_on => verdict.exit_code().max(1),
-        _ if package
-            .not_checked
-            .contains(&"advisories (source unavailable)") =>
-        {
-            // An outage is not a finding, but the run is still incomplete.
-            1
-        }
         _ => 0,
     }
 }
@@ -955,7 +963,6 @@ impl Finding {
             | "install-scripts-changed"
             | "build-from-source"
             | "advisories-truncated"
-            | "advisory-check-unavailable"
             | "advisory-coverage-missing"
             | "advisory-coverage-partial"
             | "known-exploited"

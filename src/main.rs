@@ -2,7 +2,7 @@ use std::io::{self, IsTerminal as _};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{CommandFactory, Parser};
+use clap::Parser;
 use commands::output::{emit, emit_package, now_seconds, use_color};
 use dep_vet::auditor::Auditor;
 use dep_vet::cli::{Cli, Command, OutputFormat, SbomFormat};
@@ -23,7 +23,7 @@ fn wants_grouped_help() -> bool {
 }
 
 fn grouped_help() -> String {
-    let command = Cli::command();
+    let command = dep_vet::cli::command();
     let groups: [(&str, &[&str]); 4] = [
         (
             "Ecosystems",
@@ -33,7 +33,9 @@ fn grouped_help() -> String {
         ),
         (
             "Lockfiles",
-            &["audit", "lock", "outdated", "sbom", "tree", "plan", "diff"],
+            &[
+                "audit", "lock", "outdated", "fix", "sbom", "tree", "plan", "diff",
+            ],
         ),
         (
             "Automation",
@@ -76,7 +78,45 @@ Usage: dep-vet [OPTIONS] <COMMAND>
     out.push_str(
         "Examples:\n  dep-vet npm express@5.1.0\n  dep-vet audit package-lock.json\n  dep-vet guard --check -- npm install lodash\n\n",
     );
-    out.push_str("Options:\n      --help       Print help\n");
+    out.push_str("Options:\n");
+    for argument in command.get_arguments() {
+        if matches!(argument.get_id().as_str(), "help" | "version" | "command")
+            || argument.is_hide_set()
+        {
+            continue;
+        }
+        let mut flag = String::new();
+        if let Some(short) = argument.get_short() {
+            flag.push_str(&format!("-{short}, "));
+        }
+        if let Some(long) = argument.get_long() {
+            flag.push_str(&format!("--{long}"));
+        }
+        if let Some(values) = argument.get_value_names()
+            && let Some(value) = values.first()
+        {
+            flag.push_str(&format!(" <{value}>"));
+        }
+        if flag.is_empty() {
+            continue;
+        }
+        let mut help = argument
+            .get_help()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let possible: Vec<String> = argument
+            .get_possible_values()
+            .iter()
+            .filter(|value| !value.is_hide_set())
+            .map(|value| value.get_name().to_string())
+            .collect();
+        if !possible.is_empty() {
+            help.push_str(&format!(" [possible values: {}]", possible.join(", ")));
+        }
+        out.push_str(&format!("  {flag:<26} {help}\n"));
+    }
+    out.push_str("  -h, --help                 Print help\n");
+    out.push_str("  -V, --version              Print version\n");
     out
 }
 
@@ -154,6 +194,12 @@ fn usage_exit(error: clap::Error) -> ExitCode {
         error.kind(),
         clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
     );
+    if error.kind() == clap::error::ErrorKind::DisplayHelp
+        && let Some(help) = subcommand_help()
+    {
+        print!("{help}");
+        return ExitCode::SUCCESS;
+    }
     if matches!(
         error.kind(),
         clap::error::ErrorKind::MissingSubcommand
@@ -167,7 +213,7 @@ fn usage_exit(error: clap::Error) -> ExitCode {
         eprintln!("Start with one of:");
         eprintln!("  dep-vet npm express@5.3.0        vet one package");
         eprintln!("  dep-vet audit package-lock.json  audit a whole tree");
-        eprintln!("  dep-vet guard -- npm install x   vet an install command");
+        eprintln!("  dep-vet guard --check -- npm install x   vet an install command");
         eprintln!();
         eprintln!("All commands: dep-vet --help");
         eprintln!(
@@ -184,6 +230,58 @@ fn usage_exit(error: clap::Error) -> ExitCode {
         );
         ExitCode::from(TOOL_ERROR)
     }
+}
+
+/// Render `dep-vet <subcommand> --help` from the scoped command tree, so a
+/// flag the subcommand rejects is not advertised in its own help.
+fn subcommand_help() -> Option<String> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let long_help = args.iter().any(|arg| arg == "--help");
+    let short_help = args.iter().any(|arg| arg == "-h");
+    if !long_help && !short_help {
+        return None;
+    }
+    let mut command = dep_vet::cli::command();
+    let mut found = false;
+    let mut index = 0;
+    while index < args.len() {
+        let Some(token) = args[index].to_str() else {
+            break;
+        };
+        if token == "--help" || token == "-h" {
+            break;
+        }
+        if matches!(token, "--config" | "--jobs" | "--fail-on") {
+            index += 2;
+            continue;
+        }
+        if token.starts_with("--config=")
+            || token.starts_with("--jobs=")
+            || token.starts_with("--fail-on=")
+            || token.starts_with('-')
+        {
+            index += 1;
+            continue;
+        }
+        let Some(next) = command
+            .get_subcommands()
+            .find(|sub| sub.get_name() == token)
+            .cloned()
+        else {
+            break;
+        };
+        command = next;
+        found = true;
+        index += 1;
+    }
+    if !found {
+        return None;
+    }
+    Some(if short_help {
+        command.render_help().to_string()
+    } else {
+        command.render_long_help().to_string()
+    })
 }
 
 mod commands;
@@ -381,7 +479,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 anyhow::bail!("diff needs exact versions on both sides");
             }
             let http = Arc::new(HttpClient::from_env(cli.no_cache));
-            let limits = allowlist.inspect().limits();
+            let limits = allowlist.inspect_limits();
             let old = dep_vet::inspect::inspect_archive(
                 &http,
                 &router,
@@ -506,8 +604,13 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let options = dep_vet::workflows::WorkflowOptions {
                 allow_unsafe_pr_checkout: *allow_unsafe_pr_checkout,
             };
-            let report =
-                dep_vet::workflows::scan_with_options(path.as_deref().unwrap_or(default), options)?;
+            let report = if path.is_none() && !default.is_dir() {
+                // A missing default directory is "nothing to scan", not an
+                // error; an explicit missing path is still exit 3.
+                dep_vet::workflows::WorkflowReport::empty()
+            } else {
+                dep_vet::workflows::scan_with_options(path.as_deref().unwrap_or(default), options)?
+            };
             let output = if *json {
                 dep_vet::report::render_workflows_json(&report)?
             } else {
@@ -524,7 +627,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let ecosystem = commands::audit::inspect_ecosystem(ecosystem)?;
             let spec = commands::audit::inspect_spec(ecosystem, package)?;
             let http = Arc::new(HttpClient::from_env(cli.no_cache));
-            let limits = allowlist.inspect().limits();
+            let limits = allowlist.inspect_limits();
             let prepared = dep_vet::inspect::inspect_archive(
                 &http,
                 &router,
@@ -661,7 +764,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
         ),
 
         Command::Completions { shell } => {
-            let mut command = Cli::command();
+            let mut command = dep_vet::cli::command();
             // Generate into memory first: clap_complete panics when stdout is a
             // pipe that closed early, and bash/fish/PowerShell output exceeds a
             // pipe buffer.
@@ -676,7 +779,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
         }
         Command::Man { roff } => {
             let mut source = Vec::new();
-            clap_mangen::Man::new(Cli::command()).render(&mut source)?;
+            clap_mangen::Man::new(dep_vet::cli::command()).render(&mut source)?;
             if *roff || !io::stdout().is_terminal() {
                 // roff is the machine form: pipes and `man -l -` get it.
                 let text = String::from_utf8_lossy(&source);
@@ -689,7 +792,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             // A terminal gets the readable form, not `.TH` and escape codes.
             let text = format!(
                 "dep-vet manual\n\nThe roff page is printed when this output is piped:\n  dep-vet man | man -l -\nUse --roff to print the source here.\n\n{}",
-                Cli::command().render_long_help()
+                dep_vet::cli::command().render_long_help()
             );
             emit(&text, 0)
         }
@@ -706,10 +809,10 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let path = match lockfile {
                 Some(path) => path.clone(),
                 None => lockfile::nearest(std::path::Path::new(".")).ok_or_else(|| {
-                    anyhow::anyhow!("no package-lock.json found; pass a lockfile path")
+                    anyhow::anyhow!("no supported lockfile found; pass a lockfile path")
                 })?,
             };
-            let lock_format = lockfile::detect(&path)?;
+            let lock_format = lockfile::detect_existing(&path)?;
             let contents = lockfile::read(&path)?;
             let body = std::fs::read_to_string(&path)?;
             let project = if lock_format == lockfile::Format::Npm {
@@ -749,52 +852,43 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let path = match lockfile {
                 Some(path) => path.clone(),
                 None => lockfile::nearest(std::path::Path::new(".")).ok_or_else(|| {
-                    anyhow::anyhow!("no package-lock.json found; pass a lockfile path")
+                    anyhow::anyhow!("no supported lockfile found; pass a lockfile path")
                 })?,
+            };
+            // A bad path must fail before the banner and the watcher: a typo
+            // used to print "watching" and then loop forever on every event.
+            lockfile::detect_existing(&path)?;
+            let report = |path: &std::path::Path| {
+                commands::audit::run_audit(
+                    &auditor,
+                    &allowlist,
+                    path,
+                    commands::audit::Output {
+                        format: OutputFormat::Human,
+                        destination: None,
+                    },
+                    commands::audit::BaselineArgs {
+                        read: None,
+                        write: None,
+                    },
+                    cli,
+                    jobs,
+                )
             };
             dep_vet::watch::watch(
                 &path,
                 || {
+                    report(&path).map_err(|error| format!("{error:#}"))?;
                     let _ = commands::output::write_stdout(&format!(
                         "watching {} (Ctrl-C to stop)",
                         path.display()
                     ));
-                    if let Err(error) = commands::audit::run_audit(
-                        &auditor,
-                        &allowlist,
-                        &path,
-                        commands::audit::Output {
-                            format: OutputFormat::Human,
-                            destination: None,
-                        },
-                        commands::audit::BaselineArgs {
-                            read: None,
-                            write: None,
-                        },
-                        cli,
-                        jobs,
-                    ) {
-                        eprintln!("dep-vet: {error:#}");
-                    }
+                    Ok(())
                 },
                 || {
                     let _ = commands::output::write_stdout("\n── change detected ──");
-                    if let Err(error) = commands::audit::run_audit(
-                        &auditor,
-                        &allowlist,
-                        &path,
-                        commands::audit::Output {
-                            format: OutputFormat::Human,
-                            destination: None,
-                        },
-                        commands::audit::BaselineArgs {
-                            read: None,
-                            write: None,
-                        },
-                        cli,
-                        jobs,
-                    ) {
-                        eprintln!("dep-vet: {error:#}");
+                    if let Err(error) = report(&path) {
+                        eprintln!("dep-vet: audit failed: {error:#}; still watching");
                     }
                 },
             )?;
@@ -807,26 +901,12 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
         } => {
             let path = match path {
                 Some(path) => path.clone(),
-                None => lockfile::nearest(std::path::Path::new("."))
-                    .or_else(|| {
-                        let mut directory = Some(std::path::Path::new("."));
-                        while let Some(current) = directory {
-                            let candidate = current.join("Cargo.lock");
-                            if candidate.is_file() {
-                                return Some(candidate);
-                            }
-                            directory = current.parent();
-                        }
-                        None
-                    })
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "no package-lock.json or Cargo.lock found; pass a lockfile path"
-                        )
-                    })?,
+                None => lockfile::nearest(std::path::Path::new(".")).ok_or_else(|| {
+                    anyhow::anyhow!("no supported lockfile found; pass a lockfile path")
+                })?,
             };
+            let format = lockfile::detect_existing(&path)?;
             let body = std::fs::read_to_string(&path)?;
-            let format = lockfile::detect(&path)?;
             let graph = dep_vet::graph::tree_from_lock(&format, &body)
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
             let text = if *json {
@@ -848,8 +928,12 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             base,
             json,
         } => {
+            let base = match base {
+                Some(base) => base.clone(),
+                None => lockfile::default_base(path),
+            };
             let report =
-                commands::audit::diff_lockfile(&auditor, &allowlist, path, base, true, jobs)?;
+                commands::audit::diff_lockfile(&auditor, &allowlist, path, &base, true, jobs)?;
             let fail_on = cli.fail_threshold();
             let output = if *json {
                 render_lock_json_with(&report, fail_on)?
@@ -945,6 +1029,7 @@ fn run_guard(
         parse: parsed,
         packages,
         errors,
+        checked: check,
     };
     let output = if json {
         report.to_json()

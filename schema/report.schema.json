@@ -225,6 +225,13 @@
             "type": "object"
           }
         },
+        "not_checked": {
+          "type": "array",
+          "description": "Signals this run could not evaluate, such as an advisory source that was unreachable.",
+          "items": {
+            "type": "string"
+          }
+        },
         "notes": {
           "type": "array",
           "description": "Facts that are not findings, such as an advisory source that could not be reached.",

@@ -1078,8 +1078,8 @@ fn render_tree(view: TreeView<'_>) -> String {
         "\n  {}\n",
         verdict_line(
             paint(
-                view.verdict.label(),
-                verdict_color(view.verdict),
+                outcome_label(view.verdict, view.exit_code),
+                outcome_color(view.verdict, view.exit_code),
                 view.color
             ),
             view.exit_code,
@@ -1158,6 +1158,25 @@ fn verdict_color(severity: Severity) -> fn(&str) -> String {
     }
 }
 
+/// The verdict word for a report. Exit 3 means "could not check", so an
+/// otherwise-empty report must say INCOMPLETE rather than INFO: the label is
+/// what a reader sees first, and it cannot contradict the exit code.
+pub fn outcome_label(severity: Severity, exit_code: u8) -> &'static str {
+    if exit_code == crate::model::TOOL_ERROR_EXIT_CODE {
+        "INCOMPLETE"
+    } else {
+        severity.label()
+    }
+}
+
+fn outcome_color(severity: Severity, exit_code: u8) -> fn(&str) -> String {
+    if exit_code == crate::model::TOOL_ERROR_EXIT_CODE {
+        verdict_color(Severity::Warn)
+    } else {
+        verdict_color(severity)
+    }
+}
+
 fn truncate(value: &str, limit: usize) -> String {
     let single_line = value.replace(['\n', '\r'], " ");
     if single_line.chars().count() <= limit {
@@ -1208,6 +1227,7 @@ pub fn render_mcp_config_json(
         servers: usize,
         #[serde(serialize_with = "serialize_findings")]
         findings: &'a [crate::model::Finding],
+        not_checked: &'a [String],
         verdict: Severity,
         exit_code: u8,
     }
@@ -1216,6 +1236,7 @@ pub fn render_mcp_config_json(
         files: &report.files,
         servers: report.servers,
         findings: &report.findings,
+        not_checked: &report.not_checked,
         verdict: report.verdict(),
         exit_code: report.exit_code(),
     })
@@ -1279,6 +1300,9 @@ pub fn render_mcp_config_human(report: &crate::mcp_config::McpConfigReport, colo
             out.push('\n');
         }
     }
+    if !report.not_checked.is_empty() {
+        out.push_str(&format!("  scope: {}\n\n", report.not_checked.join("; ")));
+    }
     let verdict = report.verdict();
     out.push_str(&format!(
         "  {}\n",
@@ -1299,6 +1323,7 @@ pub fn render_workflows_json(
         files: &'a [String],
         #[serde(serialize_with = "serialize_findings")]
         findings: &'a [crate::model::Finding],
+        not_checked: &'a [String],
         verdict: Severity,
         exit_code: u8,
     }
@@ -1306,6 +1331,7 @@ pub fn render_workflows_json(
     serde_json::to_string_pretty(&Json {
         files: &report.files,
         findings: &report.findings,
+        not_checked: &report.not_checked,
         verdict: report.verdict(),
         exit_code: report.exit_code(),
     })
@@ -1366,6 +1392,9 @@ pub fn render_workflows_human(report: &crate::workflows::WorkflowReport, color: 
             }
             out.push('\n');
         }
+    }
+    if !report.not_checked.is_empty() {
+        out.push_str(&format!("  scope: {}\n\n", report.not_checked.join("; ")));
     }
     let verdict = report.verdict();
     out.push_str(&format!(
@@ -1860,7 +1889,13 @@ mod tests {
             serde_json::from_str(&render_audit_json(&audit).unwrap()).unwrap();
         assert_eq!(value["errors"][0]["package"], "ghost@1.0.0");
         assert_eq!(value["exit_code"], 3);
-        assert!(render_audit_human(&audit, false).contains("incomplete"));
+        let text = render_audit_human(&audit, false);
+        assert!(text.contains("incomplete"));
+        assert!(
+            text.contains("INCOMPLETE (exit 3)"),
+            "an exit-3 report must not wear an INFO label: {text}"
+        );
+        assert!(!text.contains("INFO (exit 3)"), "{text}");
     }
 
     #[test]
@@ -1936,7 +1971,7 @@ mod tests {
         assert!(text.contains("could not check 1 package"));
         assert!(text.contains("ghost@1.0.0"));
         assert!(text.contains("incomplete"));
-        assert!(text.contains("exit 3"));
+        assert!(text.contains("INCOMPLETE (exit 3)"), "{text}");
     }
 
     #[test]

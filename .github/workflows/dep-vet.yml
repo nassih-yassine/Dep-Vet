@@ -4,7 +4,7 @@ name: dep-vet
 #
 #   jobs:
 #     dep-vet:
-#       uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@main
+#       uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.6.0
 #       permissions:
 #         contents: read
 #         pull-requests: write
@@ -16,8 +16,8 @@ name: dep-vet
 #
 # Set `upload_sarif: true` and grant `security-events: write` to also upload a
 # SARIF report of the whole lockfile to code scanning, so findings annotate the
-# PR and stay visible after merge. It is opt-in because the full-tree audit
-# costs more than the diff.
+# PR and stay visible after merge. The upload runs in its own job with that
+# permission; it is opt-in because the full-tree audit costs more than the diff.
 
 on:
   workflow_call:
@@ -33,9 +33,9 @@ on:
       ref:
         description: Dep-Vet release tag or branch (a tag is what makes `uses:` pinning meaningful)
         type: string
-        default: v1.5.0
+        default: v1.6.0
       upload_sarif:
-        description: Upload SARIF to GitHub code scanning (needs `security-events: write` from the caller)
+        description: 'Upload SARIF to GitHub code scanning (needs `security-events: write` from the caller)'
         type: boolean
         default: false
 
@@ -52,6 +52,17 @@ jobs:
         with:
           # `dep-vet lock` reads the base revision with `git show`.
           fetch-depth: 0
+
+      # A warm HTTP cache turns a repeat audit from ~47s into ~1s. The key
+      # follows the lockfile, so a changed dependency list starts cold and a
+      # policy-only change reuses it.
+      - name: Cache dep-vet HTTP responses
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/dep-vet
+          key: dep-vet-${{ runner.os }}-${{ inputs.ref }}-${{ hashFiles(inputs.lockfile) }}
+          restore-keys: |
+            dep-vet-${{ runner.os }}-${{ inputs.ref }}-
 
       - name: Install dep-vet
         env:
@@ -87,27 +98,6 @@ jobs:
           else
             cargo install --git "https://github.com/$repo.git" --branch "$REF" --locked
           fi
-
-      - name: Write a SARIF report
-        if: ${{ inputs.upload_sarif }}
-        env:
-          LOCKFILE: ${{ inputs.lockfile }}
-        run: |
-          # The diff above decides the job's exit code; this report is for
-          # code scanning, so a finding here must not fail the step early.
-          set +e
-          dep-vet audit "$LOCKFILE" --format sarif -o dep-vet.sarif --no-color
-          echo "sarif exit: $?"
-          set -e
-          test -s dep-vet.sarif
-
-      - name: Upload SARIF to code scanning
-        if: ${{ inputs.upload_sarif }}
-        # Pinned to v3.39.6's commit: this repo's workflow scan requires a sha.
-        uses: github/codeql-action/upload-sarif@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
-        with:
-          sarif_file: dep-vet.sarif
-          category: dep-vet
 
       - name: Vet new dependencies
         env:
@@ -213,3 +203,70 @@ jobs:
           if [ "$status" -ge 2 ]; then
             exit "$status"
           fi
+
+  sarif:
+    # Code scanning upload needs `security-events: write`. A called workflow
+    # can only downgrade its caller's token, so the upload runs in its own job
+    # whose job-level permissions replace the workflow-level block for this
+    # job only. The vet job never holds the code-scanning scope.
+    if: github.event_name == 'pull_request' && inputs.upload_sarif
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dep-vet
+        env:
+          REF: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Never execute a downloaded installer. Take the musl archive, check
+          # that its SLSA attestation names this repository and tag, then run
+          # the binary. Anything that fails verification falls back to a locked
+          # source build at the same ref.
+          repo=nassih-yassine/Dep-Vet
+          target=x86_64-unknown-linux-musl
+          if printf '%s' "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            tmp=$(mktemp -d)
+            archive="$tmp/dep-vet-$target.tar.xz"
+            if curl --proto '=https' --tlsv1.2 -fsSL -o "$archive" \
+                "https://github.com/$repo/releases/download/$REF/dep-vet-$target.tar.xz" \
+              && gh attestation verify "$archive" \
+                  --repo "$repo" \
+                  --signer-workflow "$repo/.github/workflows/release.yml" \
+                  --source-ref "refs/tags/$REF"; then
+              tar -xJf "$archive" -C "$tmp"
+              mkdir -p "$RUNNER_TEMP/bin"
+              install -m 0755 "$tmp/dep-vet-$target/dep-vet" "$RUNNER_TEMP/bin/dep-vet"
+              echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+              "$RUNNER_TEMP/bin/dep-vet" --version
+              exit 0
+            fi
+            echo "release $REF is missing or its attestation did not verify; building from source"
+          fi
+          if printf '%s' "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            cargo install --git "https://github.com/$repo.git" --tag "$REF" --locked
+          else
+            cargo install --git "https://github.com/$repo.git" --branch "$REF" --locked
+          fi
+
+      - name: Write a SARIF report
+        env:
+          LOCKFILE: ${{ inputs.lockfile }}
+        run: |
+          # The diff job decides the exit code; this report is for code
+          # scanning, so a finding here must not fail the step early.
+          set +e
+          dep-vet audit "$LOCKFILE" --format sarif -o dep-vet.sarif --no-color
+          echo "sarif exit: $?"
+          set -e
+          test -s dep-vet.sarif
+
+      - name: Upload SARIF to code scanning
+        # Pinned to v3.39.6's commit: this repo's workflow scan requires a sha.
+        uses: github/codeql-action/upload-sarif@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
+        with:
+          sarif_file: dep-vet.sarif
+          category: dep-vet

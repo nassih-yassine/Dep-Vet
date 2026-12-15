@@ -321,6 +321,10 @@ pub fn tools() -> Value {
                     "lockfile": {
                         "type": "string",
                         "description": "Lockfile path, relative to the working directory and inside it."
+                    },
+                    "base": {
+                        "type": "string",
+                        "description": "Audit only packages this lockfile change adds, comparing against this git ref."
                     }
                 }
             }

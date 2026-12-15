@@ -47,11 +47,17 @@ pub enum McpConfigError {
     NotADirectory(String),
 }
 
+/// What the scan cannot see. Printed even on a clean scan so an empty finding
+/// list never reads as a full verification of the configs.
+pub const SCOPE: &str =
+    "text pass only; servers are never started and environment-variable values are not resolved";
+
 #[derive(Debug, serde::Serialize)]
 pub struct McpConfigReport {
     pub files: Vec<String>,
     pub servers: usize,
     pub findings: Vec<Finding>,
+    pub not_checked: Vec<String>,
 }
 
 impl McpConfigReport {
@@ -88,7 +94,7 @@ pub fn scan(path: Option<&Path>) -> Result<McpConfigReport, McpConfigError> {
 
 pub fn scan_with(options: ScanOptions) -> Result<McpConfigReport, McpConfigError> {
     let mut files = match options.path.as_deref() {
-        Some(path) if path.is_file() => vec![path.to_path_buf()],
+        Some(path) if regular_file(path) => vec![path.to_path_buf()],
         Some(path) if path.is_dir() => known_files(path),
         Some(path) => return Err(McpConfigError::NotADirectory(path.display().to_string())),
         None => known_files(Path::new(".")),
@@ -110,6 +116,7 @@ pub fn scan_with(options: ScanOptions) -> Result<McpConfigReport, McpConfigError
         files: Vec::new(),
         servers: 0,
         findings: Vec::new(),
+        not_checked: vec![SCOPE.to_string()],
     };
     for file in files {
         let size = std::fs::metadata(&file)
@@ -152,11 +159,19 @@ fn config_of(finding: &Finding) -> String {
         .unwrap_or_default()
 }
 
+/// A real file, not a symlink: a scan must not be steered outside the tree it
+/// was asked to read.
+fn regular_file(path: &Path) -> bool {
+    path.symlink_metadata()
+        .map(|metadata| metadata.file_type().is_file())
+        .unwrap_or(false)
+}
+
 fn known_files(directory: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = CONFIG_NAMES
         .iter()
         .map(|name| directory.join(name))
-        .filter(|path| path.is_file())
+        .filter(|path| regular_file(path))
         .collect();
     files.sort();
     files
@@ -709,7 +724,7 @@ fn scan_servers(path: &str, raw: BTreeMap<String, serde_json::Value>) -> (usize,
     (raw.len(), findings)
 }
 
-const HEADER_FLAGS: &[&str] = &["header", "http-header", "h"];
+const HEADER_FLAGS: &[&str] = &["header", "http-header"];
 
 const SECRET_FLAGS: &[&str] = &[
     "token",

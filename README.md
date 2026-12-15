@@ -41,7 +41,7 @@ runs your package manager, and it prints each command before running it.
 
 ## Install
 
-User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.5.0.
+User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.6.0.
 
 macOS/Linux:
 
@@ -62,7 +62,7 @@ dep-vet --version
 ```
 
 ```text
-dep-vet 1.5.0
+dep-vet 1.6.0
 ```
 
 No install at all — needs Node only:
@@ -216,10 +216,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.5.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.6.0
     with:
       lockfile: package-lock.json
-      ref: v1.5.0
+      ref: v1.6.0
 ```
 
 One sticky comment per PR; fails on exit 2/3, warnings pass with findings visible. Details: [CI/CD Integration](#cicd-integration-github-actions).
@@ -329,9 +329,12 @@ package-lock.json (every installed package)
 | `2` | high risk: a HIGH finding such as malware-shaped install behavior or a near-identical name |
 | `3` | the check could not run or could not finish (bad input, a registry request that failed, unreadable response, a lockfile package that could not be fetched) |
 
-If only the advisory service is unreachable, the report carries a `WARN`
-(`advisory check unavailable`) and exits `1`: the result is incomplete, so it
-must not read as clean. `3` exists so CI can tell "this package is risky" from
+If only the advisory service is unreachable, the report lists
+`advisories (source unavailable)` under `not checked` (the reason also lands in
+the JSON `notes`) and the default `--fail-on warn` exits `1`; `--fail-on high`
+lets that outage pass instead. `not checked` never reads as clean, and a
+report whose packages could not be checked says `INCOMPLETE` on its verdict
+line rather than `INFO`. `3` exists so CI can tell "this package is risky" from
 "the scanner broke or was called wrong". clap's own usage-error exit is `2`, which would read as "high
 risk", so parse failures are remapped to `3`; `--help` and `--version` still
 exit `0`.
@@ -445,7 +448,9 @@ bounded and exit `3` on a required unresolved edge or truncation.
 `yarn.lock` classic, `composer.lock`, `poetry.lock`, `uv.lock`,
 `packages.lock.json`, and `Gemfile.lock`; the resolver never fetches anything.
 `go.mod` and `gradle.lockfile` record no edges, so they are refused rather than
-guessed.
+guessed. `tree`, `sbom`, and `watch` all default to the nearest supported
+lockfile (walking up from the current directory, npm first), so a Yarn, Cargo,
+or Python repository needs no path argument.
 
 ### After the verdict: fixing what it finds
 
@@ -461,10 +466,14 @@ to the ecosystem's own resolver (`npm install --package-lock-only`,
 valid instead of being rewritten by hand. Package-manager scripts stay off:
 npm/pnpm/Bun get `--ignore-scripts`, Composer gets `--no-scripts --no-plugins
 --no-install`, Yarn Classic gets `--ignore-scripts`, and Yarn Berry gets
-`--mode=skip-build`. Yarn Classic is detected by the absence of `.yarnrc.yml`
-and uses `yarn upgrade`; Berry uses `yarn up`. `go get` writes `go.mod` and
-downloads modules, and Yarn Berry runs the project install (`yarn up`), so those
-two do more than touch a lockfile.
+`--mode=skip-build`. Yarn's dialect is read from `packageManager`, `yarnPath`,
+and `.yarnrc.yml`; if those disagree or are unreadable the package is left out
+of the plan with manual instructions, because a wrong dialect would run a
+project script. Classic uses `yarn upgrade`; Berry uses `yarn up`. Bun gets
+`--lockfile-only --exact`: it rewrites `package.json` to the exact pin and
+`bun.lock` without installing into `node_modules`. `go get` writes `go.mod` and
+downloads modules, and Yarn Berry runs the project install (`yarn up`), so
+those do more than touch a lockfile.
 
 `--apply` runs the plan in order, stops at the first failing command so the tree
 stays consistent, and then re-audits to prove the finding is gone. Transitive
@@ -546,7 +555,7 @@ so a repo can commit its baseline.
 # Exceptions keep the evidence and stop affecting the exit code.
 [[allow]]
 package = "crossenv"
-finding = "typosquat"          # optional; omit to allow every finding
+finding = "typosquat"          # required: an unscoped allow is refused
 version = "4.17.21"            # optional; only this version is allowed
 expires = "2027-01-31"         # optional; after this day the finding returns
 reason = "internal fork, reviewed 2026-11"
@@ -578,7 +587,9 @@ number is an error, not a wrapped limit.
 
 ### Private registries
 
-Route a scope or a name prefix to a company registry in `.depvet.toml`:
+Route a scope or a name prefix to a company registry in
+`~/.config/dep-vet/.depvet.toml`, or in a repository file passed with
+`--config` (a project file is not trusted to route on its own):
 
 ```toml
 [[registries]]
@@ -638,10 +649,11 @@ silence. The probe is unauthenticated, always asks the public registry itself
 The same rule applies to PyPI: the probe asks public PyPI, and
 `DEPVET_PUBLIC_PYPI_BASE` exists only as a gated test/mirror override.
 
-Trust is split by where a route came from. A repository file may route names to
-a **public** host; only your own configuration (`~/.config/dep-vet/registries.toml`,
-your `~/.npmrc`, or pip's own config) may point at a private address or switch
-the probe off. Mirror the entry into the user file when a company registry
+Trust is split by where a route came from. A project `.depvet.toml` is ignored
+for routing and for `[inspect] disabled_rules` unless it is passed with
+`--config`; only your own configuration (`~/.config/dep-vet/registries.toml`,
+`~/.config/dep-vet/.depvet.toml`, your `~/.npmrc`, or pip's own config) may
+route names, point at a private address, or switch the probe off. Mirror the entry into the user file when a company registry
 lives on an internal address.
 
 `https` is required; `http` only works under `DEPVET_ALLOW_INSECURE_BASES=1`
@@ -665,10 +677,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.5.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.6.0
     with:
       lockfile: package-lock.json
-      ref: v1.5.0
+      ref: v1.6.0
 ```
 
 The action also evaluates `.depvet.toml` from the **base** revision, so a pull
@@ -700,8 +712,8 @@ The JSON shape is documented in
 schema in the same change. Fields may be added for new ecosystems or signals;
 existing fields are not removed or renamed within a major version, so consumers
 should ignore unknown keys. `verdict` is the worst severity found and
-`exit_code` is what the process returned. Every report also carries a `kind`
-(`package`, `audit`, or `lock`), and a single-package report exposes its
+`exit_code` is what the process returned. Package, audit, and lock reports
+carry a `kind` (`package`, `audit`, or `lock`), and a single-package report exposes its
 package as a one-element `packages[]`, the same envelope an audit uses; the
 package fields are also flattened at the top level for older consumers.
 
@@ -722,16 +734,19 @@ bot-condition gates, `write-all`, pipe-to-shell installers, secret echoes and
 self-hosted PRs, `secrets: inherit`, `$GITHUB_ENV` writes, unpinned
 container/service images, hardcoded container credentials, and local actions
 after an untrusted checkout (`--allow-unsafe-pr-checkout` accepts that last
-one). It documents what it cannot see and points at zizmor/actionlint for a
-deeper review.
+one). Every report carries its `not_checked` scope (anchors, includes, and
+expressions are not evaluated) and points at zizmor/actionlint for a deeper
+review. With no explicit path and no `.github/workflows` directory it exits `0`
+with "nothing to scan"; a missing explicit path still exits `3`.
 
 The MCP scan never starts a server. It reads JSON/JSONC/TOML configs - Gemini's
 `httpUrl`, OpenCode's array `command` with an environment map (disabled servers
 skipped), and Codex's `[mcp_servers.*]`, where `bearer_token_env_var` is a safe
 reference - and reports network launchers, unpinned packages, literal secrets
 (redacted), non-https URLs, unknown script hosts, text aimed at a model, and
-entries it cannot read. The resolved command line is never printed because its
-arguments can carry secrets.
+entries it cannot read. Its report states the same scope: servers are never
+started and environment variables are not resolved. The resolved command line is
+never printed because its arguments can carry secrets.
 
 The instruction scan applies the same injection, invisible-character, and
 secret rules to the files agents are told to trust. Hidden Unicode tag text is
@@ -746,7 +761,8 @@ narrow: a miss is not proof of safety.
 ## Agents and MCP
 
 `dep-vet guard --check -- npm i foo` parses an install command, audits the named
-packages, and returns the normal verdict codes; `guard --stdin` reads the command
+packages, and returns the normal verdict codes; without `--check` it only parses
+the command, vets nothing, and exits `3`; `guard --stdin` reads the command
 from standard input when an agent has it there. It is a best-effort parser, not
 a shell: `$(...)`, `eval`, nested shells, URLs, VCS/path specs, and bare
 `npm install` are noted, not silently passed.
@@ -775,9 +791,10 @@ that calls `dep-vet guard --check --json --stdin` and refuses HIGH (any failure
 in strict mode). A plugin file dep-vet did not write is never replaced or
 removed, and a malformed existing config is an error rather than an overwrite.
 
-The MCP server exposes `vet_package`, `vet_command`, `vet_fix`, and
-`vet_lockfile_change`. `vet_fix` turns a verdict into the exact-pin command that
-closes it (build scripts off), so an agent that gets blocked also gets the fix.
+The MCP server exposes `vet_package`, `vet_command`, `vet_fix`,
+`vet_lockfile_change`, `vet_lockfile`, `scan_workflows`, and `scan_mcp_config`.
+`vet_fix` turns a verdict into the exact-pin command that closes it (build
+scripts off), so an agent that gets blocked also gets the fix.
 It is listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`, and in the
 [Glama MCP directory](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet).
@@ -867,8 +884,8 @@ the network, so `cache clear` is always safe.
 <summary>Benchmarks and jobs</summary>
 
 What that buys, measured on a 1,090-package lockfile (OWASP NodeGoat pinned at
-`c5cb68a`, release build, i7-11800H, 16 threads): 47.21 s cold at `--jobs 8` (the default
-when measured) and 0.74 s warm, with 1,864 cache entries and 115 MiB after the cold
+`c5cb68a`, release build, i7-11800H, 16 threads): 47.21 s cold at `--jobs 8` in
+that measurement and 0.74 s warm, with 1,864 cache entries and 115 MiB after the cold
 run. The same tree takes 56.61 s at `--jobs 4`, 27.90 s at `--jobs 16`, and
 21.88 s at `--jobs 32`, with the same 1,090 packages and 305 advisories; the
 previous 4-at-a-time build took 118.26 s. The script and method are in

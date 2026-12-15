@@ -243,6 +243,17 @@ where
         .collect()
 }
 
+/// Distinct names in a frontier, in first-seen order, so one level fetches
+/// each package once even when several parents require it.
+fn frontier_names(frontier: &[(usize, String, String, PlanEdgeKind, usize)]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    frontier
+        .iter()
+        .filter(|entry| seen.insert(entry.1.clone()))
+        .map(|entry| entry.1.clone())
+        .collect()
+}
+
 fn resolve(
     client: &RegistryClient,
     spec: &PackageSpec,
@@ -308,11 +319,26 @@ fn resolve(
     enqueue(&mut queue, 0, &root_document.versions[root_version], 1);
 
     'frontier: while !queue.is_empty() {
-        let frontier: Vec<_> = queue.drain(..).collect();
-        let names: Vec<String> = frontier.iter().map(|entry| entry.1.clone()).collect();
+        let mut frontier: Vec<_> = queue.drain(..).collect();
+        // The cap bounds work, not just inserted nodes: never fetch more than
+        // there is room to store.
+        let remaining = MAX_NODES.saturating_sub(nodes.len());
+        if frontier.len() > remaining {
+            frontier.truncate(remaining);
+            truncated = true;
+        }
+        let names = frontier_names(&frontier);
         let fetched = fetch_frontier(&fetch, &names, jobs);
-        for (entry, document) in frontier.into_iter().zip(fetched) {
+        let documents: HashMap<String, Result<PlanPackument, String>> =
+            names.into_iter().zip(fetched).collect();
+        for entry in frontier {
             let (from, name, range, kind, depth) = entry;
+            // One fetch per name: many parents can require the same package.
+            let document = match documents.get(&name) {
+                Some(Ok(document)) => Ok(document.clone()),
+                Some(Err(error)) => Err(error.clone()),
+                None => fetch(&name),
+            };
             let required = kind == PlanEdgeKind::Normal;
             if nodes.len() >= MAX_NODES {
                 truncated = true;
@@ -726,6 +752,22 @@ mod tests {
                 "{id} must be rendered once:\n{out}"
             );
         }
+    }
+
+    /// Many parents can require the same package; a level fetches it once.
+    #[test]
+    fn a_frontier_fetches_each_name_once_in_first_seen_order() {
+        let entry = |name: &str| {
+            (
+                0usize,
+                name.to_string(),
+                "^1".to_string(),
+                PlanEdgeKind::Normal,
+                1usize,
+            )
+        };
+        let names = frontier_names(&[entry("a"), entry("b"), entry("a"), entry("c")]);
+        assert_eq!(names, vec!["a", "b", "c"]);
     }
 
     /// Two fetches must overlap, and the results must stay in queue order.

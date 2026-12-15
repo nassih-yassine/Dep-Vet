@@ -27,12 +27,15 @@
       "registry_url": "https://registry.npmjs.org/chalk",
       "findings": [],
       "notes": [
-        "advisories: OSV could not be reached"
+        "OSV could not be reached, so this report says nothing about known vulnerabilities"
+      ],
+      "not_checked": [
+        "advisories (source unavailable)"
       ]
     }
   ],
   "errors": [],
   "verdict": "info",
-  "exit_code": 0,
+  "exit_code": 1,
   "kind": "audit"
 }

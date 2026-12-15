@@ -17,7 +17,12 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     };
     // The guard caps at the same boundary; do it before argv so a huge hook
     // input cannot hit E2BIG.
-    let (command, _) = dep_vet::intent::cap_command(command);
+    let (command, truncated) = dep_vet::intent::cap_command(command);
+    if truncated {
+        // The child cannot see the cut: it would receive exactly the cap and
+        // read as complete. Answer "could not check" here instead.
+        return (3, None);
+    }
     let mut child = Process::new(executable);
     // Pass the command on stdin: Windows caps a process command line at about
     // 32,767 characters, so a large command cannot be one argv element.
@@ -229,10 +234,26 @@ done
 exit "$status"
 "#;
 
+fn git_root() -> anyhow::Result<std::path::PathBuf> {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()?;
+    if !output.status.success() {
+        anyhow::bail!("not inside a git repository");
+    }
+    Ok(std::path::PathBuf::from(
+        String::from_utf8_lossy(&output.stdout).trim(),
+    ))
+}
+
 fn install_git(write: bool) -> anyhow::Result<u8> {
-    std::fs::create_dir_all(".githooks")?;
+    let root = git_root()?;
+    let directory = root.join(".githooks");
+    if write {
+        std::fs::create_dir_all(&directory)?;
+    }
     for (name, body) in [("pre-commit", GIT_PRE_COMMIT), ("pre-push", GIT_PRE_PUSH)] {
-        let path = std::path::Path::new(".githooks").join(name);
+        let path = directory.join(name);
         let _ = crate::commands::output::write_stdout(&format!("{}\n{body}", path.display()));
         if write {
             std::fs::write(&path, body)?;
@@ -261,8 +282,9 @@ fn install_git(write: bool) -> anyhow::Result<u8> {
 }
 
 fn uninstall_git(write: bool) -> anyhow::Result<u8> {
+    let root = git_root()?;
     for name in ["pre-commit", "pre-push"] {
-        let path = std::path::Path::new(".githooks").join(name);
+        let path = root.join(".githooks").join(name);
         if !path.exists() {
             continue;
         }
@@ -449,7 +471,7 @@ pub fn run_agent(agent: Agent, strict: bool) -> anyhow::Result<u8> {
     if body.len() as u64 > dep_vet::hook::MAX_STDIN_BYTES {
         let decision = dep_vet::hook::decide(3, None, strict);
         let unchecked = (!matches!(&decision, dep_vet::hook::Decision::Deny(_)))
-            .then(|| "the hook request was larger than dep-vet reads".to_string());
+            .then(|| dep_vet::hook::unchecked_reason(None, 3));
         return Ok(answer(agent, decision, unchecked));
     }
     let command = match agent {

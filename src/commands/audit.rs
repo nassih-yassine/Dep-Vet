@@ -163,7 +163,10 @@ pub fn run_audit(
     let fail_on = cli.fail_threshold();
     let output = match format {
         OutputFormat::Human => {
-            render_audit_human_full(&report, use_color(cli), fail_on, cli.verbose)
+            // A report written to a file outlives the terminal; ANSI escapes
+            // there corrupt grep/less and archived output.
+            let color = use_color(cli) && destination.is_none();
+            render_audit_human_full(&report, color, fail_on, cli.verbose)
         }
         OutputFormat::Json => render_audit_json_with(&report, fail_on)?,
         OutputFormat::Sarif => dep_vet::sarif::render_with(&report, fail_on)?,
@@ -203,7 +206,7 @@ pub fn audit_report(
     jobs: usize,
 ) -> anyhow::Result<AuditReport> {
     auditor.start_deadline(AUDIT_BUDGET);
-    let lock_format = lockfile::detect(path)?;
+    let lock_format = lockfile::detect_existing(path)?;
     let (contents, body) = lockfile::read_with_body(path)?;
     // No tree context: every package would otherwise look suspicious
     // to every other one. The seed list is the comparison set.
@@ -263,7 +266,7 @@ pub fn diff_lockfile(
     jobs: usize,
 ) -> anyhow::Result<LockReport> {
     auditor.start_deadline(AUDIT_BUDGET);
-    let format = lockfile::detect(path)?;
+    let format = lockfile::detect_existing(path)?;
     let ecosystem = format.ecosystem();
     let (current, body) = lockfile::read_with_body(path)?;
     let base_contents = lockfile::at_ref(path, base)?;
@@ -367,7 +370,9 @@ pub fn inspect_ecosystem(value: &str) -> anyhow::Result<Ecosystem> {
         "maven" => Ecosystem::Maven,
         "composer" => Ecosystem::Composer,
         "pub" | "dart" | "flutter" => Ecosystem::Pub,
-        other => anyhow::bail!("unknown ecosystem '{other}'"),
+        other => anyhow::bail!(
+            "unknown ecosystem '{other}'; use npm, pypi, crates, go, jsr, gem, nuget, maven, composer, or pub"
+        ),
     })
 }
 
