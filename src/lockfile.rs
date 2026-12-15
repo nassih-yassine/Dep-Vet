@@ -121,6 +121,35 @@ pub fn detect(path: &Path) -> Result<Format, LockError> {
     Err(LockError::UnsupportedFormat(name.to_string()))
 }
 
+/// Detect the parser for a path that must exist on disk. Name-only detection
+/// would call a missing or mistyped path an "unsupported format" and send the
+/// user to a list of formats instead of their typo.
+pub fn detect_existing(path: &Path) -> Result<Format, LockError> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {
+            return Err(LockError::IsDirectory(path.display().to_string()));
+        }
+        Ok(_) => {}
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Err(LockError::Missing(path.display().to_string()));
+        }
+        Err(source) => {
+            return Err(LockError::Io {
+                path: path.display().to_string(),
+                source,
+            });
+        }
+    }
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "package.json")
+    {
+        return Err(LockError::Manifest(path.display().to_string()));
+    }
+    detect(path)
+}
+
 /// The text for an unrecognised file name: every supported name, built from
 /// the same table `detect` reads so the two cannot drift apart.
 fn unsupported_format_message(name: &str) -> String {
@@ -205,12 +234,20 @@ impl LockedPackage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
-    #[error("could not read {path}: {source}")]
+    #[error("could not read {path}")]
     Io {
         path: String,
         #[source]
         source: std::io::Error,
     },
+    #[error("no such file: {0}")]
+    Missing(String),
+    #[error("{0} is a directory, not a lockfile")]
+    IsDirectory(String),
+    #[error(
+        "{0} is the project manifest, not a lockfile; generate a lockfile with your package manager or vet one package by name"
+    )]
+    Manifest(String),
     #[error("{path} is larger than {limit} bytes; refusing to parse it")]
     TooLarge { path: String, limit: u64 },
     #[error(
@@ -234,7 +271,7 @@ pub fn read(path: &Path) -> Result<LockContents, LockError> {
 /// `read` plus the body it parsed, so a caller that needs the raw lockfile
 /// (the dependency graph) does not have to read and parse it again.
 pub fn read_with_body(path: &Path) -> Result<(LockContents, String), LockError> {
-    let format = detect(path)?;
+    let format = detect_existing(path)?;
     let metadata = std::fs::metadata(path).map_err(|source| LockError::Io {
         path: path.display().to_string(),
         source,
@@ -3089,6 +3126,17 @@ sdks:
                 "accepted {body:?}"
             );
         }
+    }
+
+    #[test]
+    fn io_errors_keep_the_cause_once_when_chained() {
+        let error = LockError::Io {
+            path: "Cargo.lock".to_string(),
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        };
+        assert_eq!(error.to_string(), "could not read Cargo.lock");
+        let chained = anyhow::Error::from(error);
+        assert_eq!(format!("{chained:#}"), "could not read Cargo.lock: denied");
     }
 
     #[test]

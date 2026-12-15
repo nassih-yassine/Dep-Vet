@@ -327,9 +327,12 @@ package-lock.json (every installed package)
 | `2` | high risk: a HIGH finding such as malware-shaped install behavior or a near-identical name |
 | `3` | the check could not run or could not finish (bad input, a registry request that failed, unreadable response, a lockfile package that could not be fetched) |
 
-If only the advisory service is unreachable, the report carries a `WARN`
-(`advisory check unavailable`) and exits `1`: the result is incomplete, so it
-must not read as clean. `3` exists so CI can tell "this package is risky" from
+If only the advisory service is unreachable, the report lists
+`advisories (source unavailable)` under `not checked` (the reason also lands in
+the JSON `notes`) and the default `--fail-on warn` exits `1`; `--fail-on high`
+lets that outage pass instead. `not checked` never reads as clean, and a
+report whose packages could not be checked says `INCOMPLETE` on its verdict
+line rather than `INFO`. `3` exists so CI can tell "this package is risky" from
 "the scanner broke or was called wrong". clap's own usage-error exit is `2`, which would read as "high
 risk", so parse failures are remapped to `3`; `--help` and `--version` still
 exit `0`.
@@ -734,7 +737,8 @@ secrets.
 ## Agents and MCP
 
 `dep-vet guard --check -- npm i foo` parses an install command, audits the named
-packages, and returns the normal verdict codes; `guard --stdin` reads the command
+packages, and returns the normal verdict codes; without `--check` it only parses
+the command, vets nothing, and exits `3`; `guard --stdin` reads the command
 from standard input when an agent has it there. It is a best-effort parser, not
 a shell: `$(...)`, `eval`, nested shells, URLs, VCS/path specs, and bare
 `npm install` are noted, not silently passed.

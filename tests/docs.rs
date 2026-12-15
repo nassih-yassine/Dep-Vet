@@ -347,6 +347,43 @@ fn release_workflow_keeps_its_least_privilege_edits() {
     );
 }
 
+/// SARIF upload needs `security-events: write`. A called workflow can only
+/// downgrade the caller's token, so the upload must run in its own job that
+/// requests exactly that permission, never in the job that holds the comment
+/// token or the diff's exit code.
+#[test]
+fn sarif_upload_runs_in_a_least_privilege_job() {
+    let body = read(".github/workflows/dep-vet.yml");
+    let jobs = jobs_of(&body);
+    let uploaders: Vec<&(String, String)> = jobs
+        .iter()
+        .filter(|(_, block)| block.contains("upload-sarif"))
+        .collect();
+    assert_eq!(
+        uploaders.len(),
+        1,
+        "expected one SARIF upload job, found {:?}",
+        uploaders.iter().map(|(name, _)| name).collect::<Vec<_>>()
+    );
+    let (uploader, upload_block) = uploaders[0];
+    assert!(
+        upload_block.contains("security-events: write"),
+        "{uploader} uploads SARIF without security-events: write"
+    );
+    assert!(
+        !upload_block.contains("pull-requests: write"),
+        "{uploader} must not also hold the PR comment permission"
+    );
+    for (name, block) in &jobs {
+        if name != uploader {
+            assert!(
+                !block.contains("security-events: write"),
+                "{name} must not request security-events: write"
+            );
+        }
+    }
+}
+
 /// The top-level `jobs:` block, split into `(name, body)` pairs.
 fn jobs_of(workflow: &str) -> Vec<(String, String)> {
     let mut jobs: Vec<(String, String)> = Vec::new();

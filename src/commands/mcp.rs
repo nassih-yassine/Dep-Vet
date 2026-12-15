@@ -161,6 +161,7 @@ pub fn mcp_call(
                 parse: dep_vet::intent::ParseOutcome::default(),
                 packages: vec![report],
                 errors: Vec::new(),
+                checked: true,
             };
             let structured: serde_json::Value =
                 serde_json::from_str(&guard.to_json()).unwrap_or_else(|_| serde_json::json!({}));
@@ -232,6 +233,7 @@ pub fn mcp_call(
                 parse: parsed,
                 packages,
                 errors,
+                checked: true,
             };
             let structured: serde_json::Value =
                 serde_json::from_str(&report.to_json()).unwrap_or_else(|_| serde_json::json!({}));

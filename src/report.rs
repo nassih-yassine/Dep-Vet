@@ -1078,8 +1078,8 @@ fn render_tree(view: TreeView<'_>) -> String {
         "\n  {}\n",
         verdict_line(
             paint(
-                view.verdict.label(),
-                verdict_color(view.verdict),
+                outcome_label(view.verdict, view.exit_code),
+                outcome_color(view.verdict, view.exit_code),
                 view.color
             ),
             view.exit_code,
@@ -1155,6 +1155,25 @@ fn verdict_color(severity: Severity) -> fn(&str) -> String {
         Severity::High => |text: &str| text.red().bold().to_string(),
         Severity::Warn => |text: &str| text.yellow().bold().to_string(),
         Severity::Info => |text: &str| text.cyan().to_string(),
+    }
+}
+
+/// The verdict word for a report. Exit 3 means "could not check", so an
+/// otherwise-empty report must say INCOMPLETE rather than INFO: the label is
+/// what a reader sees first, and it cannot contradict the exit code.
+pub fn outcome_label(severity: Severity, exit_code: u8) -> &'static str {
+    if exit_code == crate::model::TOOL_ERROR_EXIT_CODE {
+        "INCOMPLETE"
+    } else {
+        severity.label()
+    }
+}
+
+fn outcome_color(severity: Severity, exit_code: u8) -> fn(&str) -> String {
+    if exit_code == crate::model::TOOL_ERROR_EXIT_CODE {
+        verdict_color(Severity::Warn)
+    } else {
+        verdict_color(severity)
     }
 }
 
@@ -1860,7 +1879,13 @@ mod tests {
             serde_json::from_str(&render_audit_json(&audit).unwrap()).unwrap();
         assert_eq!(value["errors"][0]["package"], "ghost@1.0.0");
         assert_eq!(value["exit_code"], 3);
-        assert!(render_audit_human(&audit, false).contains("incomplete"));
+        let text = render_audit_human(&audit, false);
+        assert!(text.contains("incomplete"));
+        assert!(
+            text.contains("INCOMPLETE (exit 3)"),
+            "an exit-3 report must not wear an INFO label: {text}"
+        );
+        assert!(!text.contains("INFO (exit 3)"), "{text}");
     }
 
     #[test]
@@ -1936,7 +1961,7 @@ mod tests {
         assert!(text.contains("could not check 1 package"));
         assert!(text.contains("ghost@1.0.0"));
         assert!(text.contains("incomplete"));
-        assert!(text.contains("exit 3"));
+        assert!(text.contains("INCOMPLETE (exit 3)"), "{text}");
     }
 
     #[test]

@@ -173,7 +173,7 @@ fn usage_exit(error: clap::Error) -> ExitCode {
         eprintln!("Start with one of:");
         eprintln!("  dep-vet npm express@5.3.0        vet one package");
         eprintln!("  dep-vet audit package-lock.json  audit a whole tree");
-        eprintln!("  dep-vet guard -- npm install x   vet an install command");
+        eprintln!("  dep-vet guard --check -- npm install x   vet an install command");
         eprintln!();
         eprintln!("All commands: dep-vet --help");
         eprintln!(
@@ -682,7 +682,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                     anyhow::anyhow!("no package-lock.json found; pass a lockfile path")
                 })?,
             };
-            let lock_format = lockfile::detect(&path)?;
+            let lock_format = lockfile::detect_existing(&path)?;
             let contents = lockfile::read(&path)?;
             let mut graph = None;
             let mut project = None;
@@ -806,8 +806,8 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                         )
                     })?,
             };
+            let format = lockfile::detect_existing(&path)?;
             let body = std::fs::read_to_string(&path)?;
-            let format = lockfile::detect(&path)?;
             let graph = dep_vet::graph::tree_from_lock(&format, &body)
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
             let text = if *json {
@@ -909,6 +909,7 @@ fn run_guard(
         parse: parsed,
         packages,
         errors,
+        checked: check,
     };
     let output = if json {
         report.to_json()

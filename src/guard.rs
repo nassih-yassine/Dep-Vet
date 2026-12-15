@@ -10,6 +10,9 @@ pub struct GuardReport {
     pub parse: ParseOutcome,
     pub packages: Vec<PackageReport>,
     pub errors: Vec<String>,
+    /// False for `guard` without `--check`: the command was parsed, but no
+    /// package was vetted, so the report must not print a verdict.
+    pub checked: bool,
 }
 
 impl GuardReport {
@@ -98,6 +101,10 @@ impl GuardReport {
         for error in &self.errors {
             out.push_str(&format!("  error: {error}\n"));
         }
+        if !self.checked && self.packages.is_empty() {
+            out.push_str("\n  parse only: nothing was vetted; add --check\n");
+            return out;
+        }
         out.push('\n');
         for package in &self.packages {
             let verdict = package
@@ -143,7 +150,7 @@ impl GuardReport {
         out.push_str(&format!(
             "\n  {}\n",
             crate::report::verdict_line(
-                self.verdict().label(),
+                crate::report::outcome_label(self.verdict(), self.exit_code()),
                 self.exit_code(),
                 &format!(
                     " · {} package{}, {} finding{}",
@@ -313,7 +320,39 @@ mod tests {
             },
             packages: vec![clean("clean-pkg")],
             errors: Vec::new(),
+            checked: true,
         };
         assert_eq!(report.exit_code(), 3);
+    }
+
+    #[test]
+    fn an_incomplete_guard_report_is_not_labelled_info() {
+        let report = GuardReport {
+            command: "npm i guard-ok guard-missing".to_string(),
+            parse: crate::intent::parse("npm i guard-ok guard-missing"),
+            packages: vec![clean("guard-ok")],
+            errors: vec!["guard-missing was not found".to_string()],
+            checked: true,
+        };
+        let text = report.to_human();
+        assert!(text.contains("INCOMPLETE (exit 3)"), "{text}");
+        assert!(!text.contains("INFO (exit 3)"), "{text}");
+    }
+
+    #[test]
+    fn a_parse_only_guard_report_has_no_verdict() {
+        let report = GuardReport {
+            command: "npm install express".to_string(),
+            parse: crate::intent::parse("npm install express"),
+            packages: Vec::new(),
+            errors: Vec::new(),
+            checked: false,
+        };
+        let text = report.to_human();
+        assert!(
+            text.contains("parse only: nothing was vetted; add --check"),
+            "{text}"
+        );
+        assert!(!text.contains("(exit"), "{text}");
     }
 }
