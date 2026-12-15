@@ -121,6 +121,21 @@ Usage: dep-vet [OPTIONS] <COMMAND>
 }
 
 fn main() -> ExitCode {
+    // Clap's generated command tree is stack-heavy in debug builds (over the
+    // 1 MB Windows main-thread default). Run on an explicit stack instead of
+    // relying on the platform default.
+    const STACK_BYTES: usize = 16 * 1024 * 1024;
+    match std::thread::Builder::new()
+        .name("dep-vet".to_string())
+        .stack_size(STACK_BYTES)
+        .spawn(run)
+    {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
+        Err(_) => run(),
+    }
+}
+
+fn run() -> ExitCode {
     if wants_grouped_help() {
         print!("{}", grouped_help());
         return ExitCode::from(0);
