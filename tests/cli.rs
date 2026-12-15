@@ -11358,6 +11358,42 @@ fn hook_install_opencode_writes_a_marked_plugin_and_is_idempotent() {
 }
 
 #[test]
+fn hook_project_install_does_not_need_a_home_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    dep_vet()
+        .current_dir(directory.path())
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .args(["hook", "install", "claude", "--write"])
+        .assert()
+        .code(0);
+    assert!(directory.path().join(".claude/settings.json").is_file());
+}
+
+#[test]
+fn hook_user_install_uses_explicit_environment_overrides_before_home() {
+    let codex = tempfile::tempdir().unwrap();
+    dep_vet()
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .env("CODEX_HOME", codex.path())
+        .args(["hook", "install", "codex", "--user", "--write"])
+        .assert()
+        .code(0);
+    assert!(codex.path().join("hooks.json").is_file());
+
+    let xdg = tempfile::tempdir().unwrap();
+    dep_vet()
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .env("XDG_CONFIG_HOME", xdg.path())
+        .args(["hook", "install", "opencode", "--user", "--write"])
+        .assert()
+        .code(0);
+    assert!(xdg.path().join("opencode/plugins/dep-vet.ts").is_file());
+}
+
+#[test]
 fn hook_install_opencode_refuses_a_plugin_file_it_does_not_own() {
     let directory = tempfile::tempdir().unwrap();
     let plugins = directory.path().join(".opencode").join("plugins");

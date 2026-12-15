@@ -221,6 +221,7 @@ fn parse_versions(
 
     Ok(PackageMeta {
         public: Default::default(),
+        routed: false,
         name: spec.name.clone(),
         version: release.number.clone(),
         first_published_at,

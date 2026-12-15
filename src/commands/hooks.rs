@@ -154,44 +154,44 @@ fn hook_settings_path(
     if project && user {
         anyhow::bail!("choose either --project or --user");
     }
-    let home = home_directory()?;
     Ok(match target {
         "claude" => {
             if user {
-                home.join(".claude").join("settings.json")
+                home_directory()?.join(".claude").join("settings.json")
             } else {
                 std::path::PathBuf::from(".claude").join("settings.json")
             }
         }
         "cursor" => {
             if user {
-                home.join(".cursor").join("hooks.json")
+                home_directory()?.join(".cursor").join("hooks.json")
             } else {
                 std::path::PathBuf::from(".cursor").join("hooks.json")
             }
         }
         "codex" => {
             if user {
-                std::env::var_os("CODEX_HOME")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| home.join(".codex"))
-                    .join("hooks.json")
+                let directory = match std::env::var_os("CODEX_HOME") {
+                    Some(directory) => std::path::PathBuf::from(directory),
+                    None => home_directory()?.join(".codex"),
+                };
+                directory.join("hooks.json")
             } else {
                 std::path::PathBuf::from(".codex").join("hooks.json")
             }
         }
         "opencode" => {
+            let file = std::path::Path::new(dep_vet::hook::opencode::FILE_NAME);
             if user {
-                std::env::var_os("XDG_CONFIG_HOME")
-                    .map(std::path::PathBuf::from)
-                    .map(|config| config.join("opencode"))
-                    .unwrap_or_else(|| home.join(".config").join("opencode"))
-                    .join("plugins")
-                    .join(dep_vet::hook::opencode::FILE_NAME)
+                let directory = match std::env::var_os("XDG_CONFIG_HOME") {
+                    Some(config) => std::path::PathBuf::from(config).join("opencode"),
+                    None => home_directory()?.join(".config").join("opencode"),
+                };
+                directory.join("plugins").join(file)
             } else {
                 std::path::PathBuf::from(".opencode")
                     .join("plugins")
-                    .join(dep_vet::hook::opencode::FILE_NAME)
+                    .join(file)
             }
         }
         other => anyhow::bail!("unknown hook target '{other}'; supported: {TARGETS}"),

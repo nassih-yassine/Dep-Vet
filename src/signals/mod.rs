@@ -312,11 +312,22 @@ fn upgrade_advice(
     // One bump then closes every advisory; the lowest union member may satisfy
     // only the first one and leave the rest open.
     let mut recommended: Option<String> = None;
+    let routed = meta.routed;
 
     if let Some(list) = advisories {
+        // A confirmed malicious package is removed, not upgraded: even a GHSA
+        // fix on another record must not become an install command.
+        if !routed
+            && list
+                .advisories
+                .iter()
+                .any(crate::osv::Advisory::is_malicious)
+        {
+            return None;
+        }
         for advisory in &list.advisories {
-            // Malware is removed, never upgraded: the "fixed" version of a
-            // malicious package is still the same malicious package.
+            // On a routed private name the MAL record is a public-name
+            // cross-reference, so it neither blocks nor suggests a fix.
             if advisory.is_malicious() {
                 continue;
             }
@@ -492,7 +503,7 @@ pub fn is_automation_publisher(publisher: &str) -> bool {
 /// public package instead: that case is cross-referenced, not presented as a
 /// verdict on the private one.
 pub fn advisory_findings(advisories: &[Advisory], meta: &PackageMeta) -> Vec<Finding> {
-    let routed = !matches!(meta.public, crate::registry::PublicProbe::NotApplicable);
+    let routed = meta.routed;
     let mut findings = Vec::new();
     for advisory in advisories {
         let mut evidence = vec![Evidence {

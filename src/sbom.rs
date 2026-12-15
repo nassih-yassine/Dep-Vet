@@ -35,6 +35,19 @@ pub enum Scope {
     Optional,
 }
 
+fn combine_scope(left: Scope, right: Scope) -> Scope {
+    match (left, right) {
+        (Scope::Runtime, _) | (_, Scope::Runtime) => Scope::Runtime,
+        (Scope::Dev, _) | (_, Scope::Dev) => Scope::Dev,
+        _ => Scope::Optional,
+    }
+}
+
+fn merge_scope(scopes: &mut BTreeMap<usize, Scope>, position: usize, scope: Scope) {
+    let entry = scopes.entry(position).or_insert(scope);
+    *entry = combine_scope(*entry, scope);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Component {
     pub ecosystem: Ecosystem,
@@ -44,6 +57,8 @@ pub struct Component {
     pub bom_ref: String,
     pub checksums: Vec<Checksum>,
     pub scope: Scope,
+    /// A local workspace member or editable project, not a registry package.
+    pub local_root: bool,
 }
 
 /// One dependency relationship, with the lockfile's scope for it.
@@ -159,6 +174,7 @@ pub fn component(ecosystem: Ecosystem, name: &str, version: &str) -> Component {
         purl,
         checksums: Vec::new(),
         scope: Scope::Runtime,
+        local_root: false,
     }
 }
 
@@ -249,66 +265,133 @@ pub fn inventory(
         add(Ecosystem::Jsr, package);
     }
     let mut components: Vec<Component> = components.into_values().collect();
-    let index: HashMap<(&str, &str), usize> = components
+    let mut index: HashMap<(String, String), usize> = components
         .iter()
         .enumerate()
-        .map(|(position, item)| ((item.name.as_str(), item.version.as_str()), position))
+        .map(|(position, item)| ((item.name.clone(), item.version.clone()), position))
         .collect();
+
+    // Local workspace members and editable projects are graph roots with no
+    // registry package entry; keep them as application components so their
+    // outgoing edges survive the export.
+    if let Some(graph) = graph {
+        for node in &graph.nodes {
+            if node.version.is_empty()
+                || index.contains_key(&(node.name.clone(), node.version.clone()))
+            {
+                continue;
+            }
+            let mut item = component(ecosystem, &node.name, &node.version);
+            item.purl = None;
+            item.bom_ref = format!(
+                "dep-vet:local/{}/{}@{}",
+                ecosystem.cli_name(),
+                encode(&node.name),
+                encode(&node.version)
+            );
+            item.local_root = true;
+            components.push(item);
+            let position = components.len() - 1;
+            index.insert((node.name.clone(), node.version.clone()), position);
+        }
+    }
 
     let mut edges = BTreeSet::new();
     let mut roots = BTreeSet::new();
     let mut scopes: BTreeMap<usize, Scope> = BTreeMap::new();
     if let Some(graph) = graph {
+        let position_of = |node: &crate::graph::DependencyNode| {
+            index
+                .get(&(node.name.clone(), node.version.clone()))
+                .copied()
+        };
         for edge in &graph.edges {
             let from = graph
                 .nodes
                 .iter()
                 .find(|node| node.path == edge.from)
-                .and_then(|node| index.get(&(node.name.as_str(), node.version.as_str())));
+                .and_then(position_of);
             let to = graph
                 .nodes
                 .iter()
                 .find(|node| node.path == edge.to)
-                .and_then(|node| index.get(&(node.name.as_str(), node.version.as_str())));
+                .and_then(position_of);
             if let (Some(from), Some(to)) = (from, to)
                 && from != to
             {
                 edges.insert(Relationship {
-                    from: *from,
-                    to: *to,
+                    from,
+                    to,
                     kind: edge.kind,
                 });
             }
         }
         for root in &graph.roots {
             if let Some(node) = graph.nodes.iter().find(|node| &node.path == root)
-                && let Some(position) = index.get(&(node.name.as_str(), node.version.as_str()))
+                && let Some(position) = position_of(node)
             {
-                roots.insert(*position);
+                roots.insert(position);
             }
         }
         for node in &graph.nodes {
-            let Some(position) = index.get(&(node.name.as_str(), node.version.as_str())) else {
+            let Some(position) = position_of(node) else {
                 continue;
             };
-            let scope = if node.dev {
-                Scope::Dev
-            } else if node.optional {
-                Scope::Optional
-            } else {
-                Scope::Runtime
-            };
-            let entry = scopes.entry(*position).or_insert(scope);
-            *entry = match (*entry, scope) {
-                (Scope::Runtime, _) | (_, Scope::Runtime) => Scope::Runtime,
-                (Scope::Dev, _) | (_, Scope::Dev) => Scope::Dev,
-                _ => Scope::Optional,
-            };
+            if node.dev {
+                merge_scope(&mut scopes, position, Scope::Dev);
+            }
+            if node.optional {
+                merge_scope(&mut scopes, position, Scope::Optional);
+            }
         }
-    }
-    for (position, scope) in scopes {
-        if let Some(component) = components.get_mut(position) {
-            component.scope = scope;
+        // Propagate scope along the graph (uv marks dev groups only on edges):
+        // runtime wins over dev, which wins over optional.
+        let mut adjacency: BTreeMap<usize, Vec<(usize, EdgeKind)>> = BTreeMap::new();
+        for edge in &edges {
+            adjacency
+                .entry(edge.from)
+                .or_default()
+                .push((edge.to, edge.kind));
+        }
+        let mut final_scopes: BTreeMap<usize, Scope> = BTreeMap::new();
+        let mut queue: Vec<(usize, Scope)> = Vec::new();
+        for root in &roots {
+            let scope = scopes.get(root).copied().unwrap_or(Scope::Runtime);
+            final_scopes.insert(*root, scope);
+            queue.push((*root, scope));
+        }
+        while let Some((position, scope)) = queue.pop() {
+            let Some(next) = adjacency.get(&position) else {
+                continue;
+            };
+            for (child, kind) in next {
+                let child_scope = match kind {
+                    EdgeKind::Dev => Scope::Dev,
+                    EdgeKind::Optional => Scope::Optional,
+                    EdgeKind::Normal | EdgeKind::Peer => scope,
+                };
+                let merged = match final_scopes.get(child).copied() {
+                    Some(existing) => combine_scope(existing, child_scope),
+                    None => child_scope,
+                };
+                if final_scopes.get(child).copied() != Some(merged) {
+                    final_scopes.insert(*child, merged);
+                    queue.push((*child, merged));
+                }
+            }
+        }
+        for (position, component) in components.iter_mut().enumerate() {
+            component.scope = final_scopes
+                .get(&position)
+                .copied()
+                .or_else(|| scopes.get(&position).copied())
+                .unwrap_or(Scope::Runtime);
+        }
+    } else {
+        for (position, scope) in scopes {
+            if let Some(component) = components.get_mut(position) {
+                component.scope = scope;
+            }
         }
     }
 
@@ -442,7 +525,7 @@ pub fn cyclonedx(
         .iter()
         .map(|item| {
             let mut component = json!({
-                "type": "library",
+                "type": if item.local_root { "application" } else { "library" },
                 "bom-ref": item.bom_ref,
                 "name": item.name,
                 "version": item.version,
@@ -450,10 +533,10 @@ pub fn cyclonedx(
             if let Some(purl) = &item.purl {
                 component["purl"] = json!(purl);
             }
-            // CycloneDX only has required/excluded. A dev-only package is not
-            // part of the shipped artifact; an optional one may still be.
             if item.scope == Scope::Dev {
                 component["scope"] = json!("excluded");
+            } else if item.scope == Scope::Optional {
+                component["scope"] = json!("optional");
             }
             if !item.checksums.is_empty() {
                 component["hashes"] = Value::Array(
@@ -475,6 +558,10 @@ pub fn cyclonedx(
     let mut depends: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for edge in &inventory.edges {
         depends.entry(edge.from).or_default().push(edge.to);
+    }
+    for children in depends.values_mut() {
+        children.sort_unstable();
+        children.dedup();
     }
     let mut dependencies: Vec<Value> = Vec::new();
     if inventory.project.is_some() {
@@ -912,6 +999,156 @@ mod tests {
                 .any(|relationship| relationship["relationshipType"] == "DEV_DEPENDENCY_OF"),
             "{document}"
         );
+    }
+
+    #[test]
+    fn local_project_roots_keep_their_outgoing_edges() {
+        let uv_body = r#"
+[[package]]
+name = "app"
+version = "0.1.0"
+source = { editable = "." }
+
+[package.dev-dependencies]
+dev = [{ name = "pytest" }]
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+source = { registry = "https://pypi.org/simple" }
+"#;
+        let contents = crate::lockfile::parse(crate::lockfile::Format::Uv, uv_body).unwrap();
+        let inventory = inventory_for(crate::lockfile::Format::Uv, uv_body, &contents, None);
+        let app = inventory
+            .components
+            .iter()
+            .position(|item| item.name == "app")
+            .expect("the editable project is kept as a local root");
+        assert!(inventory.components[app].local_root);
+        assert!(inventory.components[app].purl.is_none());
+        assert!(
+            inventory
+                .edges
+                .iter()
+                .any(|edge| edge.from == app && edge.kind == EdgeKind::Dev),
+            "{:?}",
+            inventory.edges
+        );
+        let document: Value =
+            serde_json::from_str(&cyclonedx(&inventory, "uv.lock", 0).unwrap()).unwrap();
+        let app_component = document["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["name"] == "app")
+            .unwrap();
+        assert_eq!(app_component["type"], "application");
+        assert_eq!(
+            document["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|component| component["name"] == "pytest")
+                .unwrap()["scope"],
+            "excluded"
+        );
+
+        let cargo_body = r#"
+version = 3
+
+[[package]]
+name = "member"
+version = "0.1.0"
+dependencies = ["serde"]
+
+[[package]]
+name = "serde"
+version = "1.0.229"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let contents = crate::lockfile::parse(crate::lockfile::Format::Cargo, cargo_body).unwrap();
+        let inventory = inventory_for(crate::lockfile::Format::Cargo, cargo_body, &contents, None);
+        let member = inventory
+            .components
+            .iter()
+            .position(|item| item.name == "member")
+            .expect("the workspace member is kept as a local root");
+        assert!(inventory.components[member].local_root);
+        assert!(
+            inventory.edges.iter().any(|edge| edge.from == member),
+            "{:?}",
+            inventory.edges
+        );
+    }
+
+    #[test]
+    fn cyclonedx_deduplicates_dependencies_and_marks_optional_scope() {
+        let contents = LockContents {
+            packages: vec![
+                crate::lockfile::LockedPackage::new("a", "1.0.0"),
+                crate::lockfile::LockedPackage::new("b", "2.0.0"),
+                crate::lockfile::LockedPackage::new("c", "3.0.0"),
+            ],
+            jsr: Vec::new(),
+            skipped: Vec::new(),
+            notes: Vec::new(),
+            sources: Default::default(),
+        };
+        let graph = crate::graph::npm_from_package_lock(
+            r#"{"lockfileVersion":3,"packages":{
+              "":{"dependencies":{"a":"1"}},
+              "node_modules/a":{"version":"1.0.0","dependencies":{"b":"2"},"peerDependencies":{"b":"2"},"optionalDependencies":{"c":"3"}},
+              "node_modules/b":{"version":"2.0.0"},
+              "node_modules/c":{"version":"3.0.0","optional":true}
+            }}"#,
+        )
+        .unwrap();
+        let inventory = inventory(
+            Ecosystem::Npm,
+            &contents,
+            Some(&graph),
+            None,
+            &HashMap::new(),
+        );
+        let document: Value =
+            serde_json::from_str(&cyclonedx(&inventory, "package-lock.json", 0).unwrap()).unwrap();
+        let a_ref = document["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["name"] == "a")
+            .unwrap()["bom-ref"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let entry = document["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["ref"] == a_ref)
+            .unwrap();
+        let depends: Vec<&str> = entry["dependsOn"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            depends
+                .iter()
+                .filter(|target| **target == "pkg:npm/b@2.0.0")
+                .count(),
+            1,
+            "{entry}"
+        );
+        assert_eq!(depends.len(), 2, "{entry}");
+        let optional = document["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["name"] == "c")
+            .unwrap();
+        assert_eq!(optional["scope"], "optional", "{optional}");
     }
 
     #[test]

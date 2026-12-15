@@ -63,6 +63,9 @@ pub struct PackageMeta {
     pub license: Option<String>,
     /// For a routed name: whether the same name exists on the public registry.
     pub public: PublicProbe,
+    /// True when a configured route selected a private registry for this name,
+    /// whether or not its public-confusion probe was enabled.
+    pub routed: bool,
 }
 
 /// What the public registry says about a privately routed name.
@@ -372,10 +375,11 @@ impl RegistryClient {
         let mut meta = parse_packument(spec, &body, &url, Some(&self.http))?;
         // A routed name that also exists publicly is the dependency-confusion
         // setup: the public copy is what an unpinned resolver would install.
-        if let Some(route) = self.route(&spec.name)
-            && route.probe_public
-        {
-            meta.public = self.probe_public_name(&spec.name);
+        if let Some(route) = self.route(&spec.name) {
+            meta.routed = true;
+            if route.probe_public {
+                meta.public = self.probe_public_name(&spec.name);
+            }
         }
         Ok(meta)
     }
@@ -964,6 +968,7 @@ fn parse_packument(
 
     Ok(PackageMeta {
         public: Default::default(),
+        routed: false,
         name: packument.name.unwrap_or_else(|| spec.name.clone()),
         version,
         first_published_at: packument

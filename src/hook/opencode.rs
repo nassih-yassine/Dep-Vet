@@ -35,10 +35,21 @@ export default Plugin.define({
       if (event.tool !== "bash" && event.tool !== "shell") return
       const input = event.input as { command?: string }
       if (typeof input?.command !== "string" || input.command.trim() === "") return
+      const env = Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([key]) =>
+            !key.startsWith("DEPVET_") ||
+            ["DEPVET_CACHE_DIR", "DEPVET_DEBUG", "DEPVET_CA_BUNDLE"].includes(key),
+        ),
+      )
+      if (process.env.DEPVET_HOOK_TRUST_PROJECT_CONFIG === undefined) {
+        env.DEPVET_IGNORE_PROJECT_CONFIG = "1"
+      }
       const result = spawnSync(binary, ["guard", "--check", "--json", "--stdin"], {
         input: input.command,
         encoding: "utf8",
         timeout: 30000,
+        env,
       })
       // No status means the guard did not answer: could not check, which is
       // never an allow in strict mode.
@@ -85,5 +96,20 @@ mod tests {
             .find(|line| line.starts_with("const binary = "))
             .unwrap();
         assert!(line.contains(r#"\"b\\c"#), "{line}");
+    }
+
+    #[test]
+    fn the_guard_child_does_not_inherit_checkout_policy() {
+        let source = plugin_source(Path::new("/opt/dep-vet"), true);
+        assert!(source.contains(r#"!key.startsWith("DEPVET_")"#), "{source}");
+        assert!(
+            source.contains("DEPVET_IGNORE_PROJECT_CONFIG = \"1\""),
+            "{source}"
+        );
+        assert!(
+            source.contains("process.env.DEPVET_HOOK_TRUST_PROJECT_CONFIG === undefined"),
+            "{source}"
+        );
+        assert!(source.contains("env,"), "{source}");
     }
 }

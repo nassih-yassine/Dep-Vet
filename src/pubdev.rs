@@ -162,6 +162,7 @@ fn parse_package(
 
     Ok(PackageMeta {
         public: Default::default(),
+        routed: false,
         name: spec.name.clone(),
         version: release.version.clone(),
         first_published_at,

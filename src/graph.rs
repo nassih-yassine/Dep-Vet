@@ -561,6 +561,8 @@ fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
         name: String,
         version: String,
         #[serde(default)]
+        source: Option<toml::Value>,
+        #[serde(default)]
         dependencies: Vec<Dependency>,
         /// `[package.dev-dependencies]`, one list per group.
         #[serde(default, rename = "dev-dependencies")]
@@ -569,6 +571,12 @@ fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
     #[derive(serde::Deserialize)]
     struct Dependency {
         name: String,
+        /// Present when uv locked multiple versions of one name under
+        /// different environment markers.
+        #[serde(default)]
+        version: Option<String>,
+        #[serde(default)]
+        source: Option<toml::Value>,
     }
 
     let document: Document =
@@ -576,11 +584,25 @@ fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
     if document.package.is_empty() {
         return Err("uv.lock has no packages".to_string());
     }
-    let by_name: std::collections::HashMap<String, String> = document
-        .package
-        .iter()
-        .map(|package| (package.name.to_ascii_lowercase(), package.version.clone()))
-        .collect();
+    let resolve = |dependency: &Dependency| -> Option<(String, String)> {
+        let mut candidates: Vec<&Package> = document
+            .package
+            .iter()
+            .filter(|package| package.name.eq_ignore_ascii_case(&dependency.name))
+            .collect();
+        if let Some(source) = &dependency.source {
+            candidates.retain(|package| package.source.as_ref() == Some(source));
+        }
+        if let Some(version) = &dependency.version {
+            candidates.retain(|package| &package.version == version);
+        } else if candidates.len() != 1 {
+            // A name-only reference is safe only when it is unambiguous.
+            return None;
+        }
+        candidates
+            .first()
+            .map(|package| (package.name.clone(), package.version.clone()))
+    };
     let nodes = document
         .package
         .iter()
@@ -590,12 +612,12 @@ fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
     for package in &document.package {
         let from = format!("{}@{}", package.name, package.version);
         for dependency in &package.dependencies {
-            let Some(version) = by_name.get(&dependency.name.to_ascii_lowercase()) else {
+            let Some((name, version)) = resolve(dependency) else {
                 continue;
             };
             edges.push(DependencyEdge {
                 from: from.clone(),
-                to: format!("{}@{version}", dependency.name),
+                to: format!("{name}@{version}"),
                 name: dependency.name.clone(),
                 kind: EdgeKind::Normal,
             });
@@ -603,12 +625,12 @@ fn uv_from_lock(body: &str) -> Result<DependencyGraph, String> {
         // Dev group dependencies are resolved by uv but are not runtime scope.
         for dependencies in package.dev_dependencies.values() {
             for dependency in dependencies {
-                let Some(version) = by_name.get(&dependency.name.to_ascii_lowercase()) else {
+                let Some((name, version)) = resolve(dependency) else {
                     continue;
                 };
                 edges.push(DependencyEdge {
                     from: from.clone(),
-                    to: format!("{}@{version}", dependency.name),
+                    to: format!("{name}@{version}"),
                     name: dependency.name.clone(),
                     kind: EdgeKind::Dev,
                 });
@@ -1641,6 +1663,49 @@ version = "8.0.0"
                 .iter()
                 .any(|edge| edge.name == "runtime" && edge.kind == EdgeKind::Normal)
         );
+    }
+
+    #[test]
+    fn uv_edges_keep_explicit_versions_under_markers() {
+        let body = r#"
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = [
+  { name = "lib", version = "1.0.0", marker = "python_version < '3.12'" },
+  { name = "lib", version = "2.0.0", marker = "python_version >= '3.12'" },
+]
+
+[package.dev-dependencies]
+dev = [
+  { name = "lib", version = "1.0.0", marker = "python_version < '3.12'" },
+  { name = "devtool" },
+]
+
+[[package]]
+name = "lib"
+version = "1.0.0"
+
+[[package]]
+name = "lib"
+version = "2.0.0"
+
+[[package]]
+name = "devtool"
+version = "3.0.0"
+"#;
+        let graph = tree_from_lock(&crate::lockfile::Format::Uv, body).unwrap();
+        let targets: Vec<&str> = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.name == "lib" && edge.kind == EdgeKind::Normal)
+            .map(|edge| edge.to.as_str())
+            .collect();
+        assert!(targets.contains(&"lib@1.0.0"), "{targets:?}");
+        assert!(targets.contains(&"lib@2.0.0"), "{targets:?}");
+        assert!(graph.edges.iter().any(|edge| {
+            edge.name == "devtool" && edge.kind == EdgeKind::Dev && edge.to == "devtool@3.0.0"
+        }));
     }
 
     /// npm records a workspace as a `link` entry pointing at the directory

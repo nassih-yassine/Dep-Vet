@@ -897,8 +897,10 @@ const EVENT_FIELDS: &[&str] = &[
 fn event_field(text: &str) -> Option<(&'static str, usize)> {
     let folded = text.to_ascii_lowercase();
     EVENT_FIELDS.iter().find_map(|pattern| {
-        let index = field_match(&folded, pattern)?;
-        (!boolean_function_exempt(&folded, index, pattern.len())).then_some((*pattern, index))
+        field_matches(&folded, pattern)
+            .into_iter()
+            .find(|(index, len)| !boolean_function_exempt(&folded, *index, *len))
+            .map(|(index, _)| (*pattern, index))
     })
 }
 
@@ -946,9 +948,12 @@ fn boolean_function_exempt(text: &str, index: usize, len: usize) -> bool {
     false
 }
 
-fn field_match(text: &str, pattern: &str) -> Option<usize> {
+fn field_matches(text: &str, pattern: &str) -> Vec<(usize, usize)> {
     if !pattern.contains('*') {
-        return text.find(pattern);
+        return text
+            .match_indices(pattern)
+            .map(|(index, _)| (index, pattern.len()))
+            .collect();
     }
     let prefix = pattern
         .split('*')
@@ -956,30 +961,31 @@ fn field_match(text: &str, pattern: &str) -> Option<usize> {
         .unwrap_or_default()
         .trim_end_matches('.');
     if prefix.is_empty() {
-        return None;
+        return Vec::new();
     }
     let pattern_segments: Vec<&str> = pattern.split('.').collect();
+    let mut matches = Vec::new();
     let mut start = 0;
     while let Some(offset) = text[start..].find(prefix) {
         let index = start + offset;
-        let token: String = text[index..]
+        let raw: String = text[index..]
             .chars()
             .take_while(|character| {
                 character.is_ascii_alphanumeric()
                     || matches!(character, '_' | '.' | '-' | '[' | ']')
             })
             .collect();
-        let token = token.replace('[', ".").replace(']', "");
+        let token = raw.replace('[', ".").replace(']', "");
         let segments: Vec<&str> = token
             .split('.')
             .filter(|segment| !segment.is_empty())
             .collect();
         if glob_segments(&pattern_segments, &segments) {
-            return Some(index);
+            matches.push((index, raw.len()));
         }
         start = index + prefix.len().max(1);
     }
-    None
+    matches
 }
 
 fn glob_segments(pattern: &[&str], value: &[&str]) -> bool {
@@ -1145,8 +1151,6 @@ fn contains_substring_gate(text: &str) -> Option<&'static str> {
         "github.triggering_actor",
         "github.actor",
         "github.head_ref",
-        "github.ref",
-        "github.repository",
         "github.event.pull_request.head",
     ]
     .into_iter()
@@ -2049,6 +2053,39 @@ jobs:
         assert_eq!(
             count(&findings, "workflow-contains-gate"),
             1,
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_contains_filter_on_a_release_ref_is_not_a_trust_gate() {
+        let body = r#"
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  release:
+    if: contains(github.ref, 'refs/tags/') && github.repository == 'acme/app'
+    steps:
+      - run: echo hi
+"#;
+        assert!(!ids(&scan_yaml(body)).contains(&"workflow-contains-gate"));
+    }
+
+    #[test]
+    fn a_later_raw_field_use_is_not_hidden_by_an_exempt_contains() {
+        let body = r#"
+on: issues
+jobs:
+  test:
+    steps:
+      - run: echo "${{ contains(github.event.issue.title, 'ok') }} ${{ github.event.issue.title }}"
+      - run: echo "${{ contains(github.event.issue.title, 'ok') && github.event.issue.title || 'x' }}"
+"#;
+        let findings = scan_yaml(body);
+        assert_eq!(
+            count(&findings, "workflow-script-injection"),
+            2,
             "{findings:?}"
         );
     }

@@ -39,6 +39,18 @@
   the bump class, the advisory-fixed version kept separate, deprecation, and a
   vulnerable-first sort; `--check` exits 1 when anything is behind and 3 when a
   package cannot be checked.
+- **Review fixes for phase 1.** Instruction and hook-command findings redact
+  flags, assignments, bearer headers and URL secrets; instruction scans skip
+  symlinks; a routed private name stays a cross-reference even when
+  `probe_public = false` (explicit `PackageMeta.routed`); confirmed malware
+  suppresses upgrade advice everywhere while a private cross-reference keeps
+  real fixes; uv marker versions resolve to their exact locked package; SBOMs
+  keep local project-root edges, emit optional scope, and deduplicate
+  CycloneDX `dependsOn`; later raw workflow field uses are no longer hidden by
+  an exempt `contains()`; hook installers replace a strictness change and
+  remove both variants; project installs no longer require `HOME`; `outdated`
+  ranks exit 3 over 1, normalizes gem platform versions, keeps stale-cache
+  warnings, and does not mark a routed name vulnerable from a public `MAL-`.
 - **Hooks for Cursor, Codex and OpenCode.** `hook install` now writes Cursor's
   fail-closed `beforeShellExecution` JSON, Codex's `PreToolUse` handler, and a
   marked OpenCode plugin alongside Claude and git; a malformed existing config

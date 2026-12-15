@@ -8,6 +8,7 @@ const NOW: i64 = 1_800_000_000; // 2027-01-15
 fn meta() -> PackageMeta {
     PackageMeta {
         public: Default::default(),
+        routed: false,
         name: "some-package".to_string(),
         version: "1.0.0".to_string(),
         first_published_at: Some(NOW - 400 * date::SECONDS_PER_DAY),
@@ -1617,6 +1618,7 @@ fn a_malicious_advisory_is_a_known_malicious_high_with_removal_advice() {
 #[test]
 fn a_routed_private_name_cross_references_a_malicious_public_record() {
     let mut routed = meta();
+    routed.routed = true;
     routed.public = crate::registry::PublicProbe::Known {
         latest: Some("1.0.0".to_string()),
         versions: vec!["1.0.0".to_string()],
@@ -1640,8 +1642,22 @@ fn a_routed_private_name_cross_references_a_malicious_public_record() {
 }
 
 #[test]
+fn a_routed_name_with_the_probe_disabled_is_still_a_cross_reference() {
+    let mut routed = meta();
+    routed.routed = true;
+    // `probe_public = false` leaves the probe at its NotApplicable default.
+    routed.public = crate::registry::PublicProbe::NotApplicable;
+    routed.registry_url = "https://npm.internal.example/some-package".to_string();
+    let findings = advisory_findings(&[advisory("MAL-2024-1", Severity::High)], &routed);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Info);
+    assert!(findings[0].detail.contains("private registry"));
+}
+
+#[test]
 fn an_unchecked_routed_name_still_says_the_public_copy_was_not_checked() {
     let mut routed = meta();
+    routed.routed = true;
     routed.public = crate::registry::PublicProbe::Unchecked;
     let findings = advisory_findings(&[advisory("MAL-2024-1", Severity::High)], &routed);
     assert_eq!(findings[0].severity, Severity::Info);

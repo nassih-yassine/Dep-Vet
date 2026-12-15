@@ -49,12 +49,13 @@ pub fn plan(
     let mut skipped = Vec::new();
 
     for report in reports {
-        // Malware is removed, never upgraded. Checked before the upgrade list so
-        // a malicious package with nothing to bump still gets the advice.
+        // Malware is removed, never upgraded. Checked before the upgrade list
+        // so a malicious package with nothing to bump still gets the advice;
+        // the routed private-name cross-reference does not block a real fix.
         if report
             .findings
             .iter()
-            .any(|finding| finding.id == "known-malicious")
+            .any(crate::model::Finding::is_confirmed_malicious)
         {
             skipped.push(Skipped {
                 package: report.name.clone(),

@@ -831,6 +831,16 @@ impl Finding {
     pub fn is_baselined(&self) -> bool {
         self.baselined
     }
+
+    /// A confirmed malicious verdict, not the INFO cross-reference emitted
+    /// when a routed private name shares a public package's name.
+    pub fn is_confirmed_malicious(&self) -> bool {
+        self.id == "known-malicious"
+            && !self
+                .evidence
+                .iter()
+                .any(|evidence| evidence.label == "private registry")
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

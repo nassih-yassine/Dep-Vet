@@ -43,6 +43,16 @@ fn handler(command: &str, timeout: u32) -> Value {
     json!({"type": "command", "command": command, "timeout": timeout})
 }
 
+/// True for the same dep-vet hook in either strictness, so toggling
+/// `--strict` replaces the registration instead of adding a second one.
+fn same_hook(existing: &str, command: &str) -> bool {
+    if existing == command {
+        return true;
+    }
+    let base = command.strip_suffix(" --strict").unwrap_or(command);
+    existing == base || existing == format!("{base} --strict")
+}
+
 /// Add the handler if absent. Returns the input unchanged when it is already
 /// present with the same timeout, so a second install is a byte-for-byte no-op.
 pub fn merge(
@@ -52,6 +62,7 @@ pub fn merge(
     timeout: u32,
 ) -> Result<String, SettingsError> {
     let mut root = parse(existing, path)?;
+    let original = root.clone();
     let object = root.as_object_mut().ok_or_else(|| SettingsError::Shape {
         path: path.to_string(),
     })?;
@@ -85,14 +96,15 @@ pub fn merge(
         handler["type"] == "command"
             && handler["command"]
                 .as_str()
-                .is_some_and(|value| value == command)
+                .is_some_and(|value| same_hook(value, command))
     }) {
-        if found["timeout"] == json!(timeout) {
-            return Ok(existing.to_string());
-        }
+        found["command"] = json!(command);
         found["timeout"] = json!(timeout);
     } else {
         handlers.push(handler(command, timeout));
+    }
+    if root == original {
+        return Ok(existing.to_string());
     }
     render(&root)
 }
@@ -118,7 +130,7 @@ pub fn remove(path: &str, existing: &str, command: &str) -> Result<String, Setti
                     !(handler["type"] == "command"
                         && handler["command"]
                             .as_str()
-                            .is_some_and(|value| value == command))
+                            .is_some_and(|value| same_hook(value, command)))
                 });
                 !handlers.is_empty()
             } else {
@@ -140,12 +152,17 @@ pub fn remove(path: &str, existing: &str, command: &str) -> Result<String, Setti
 
 pub fn atomic_write(path: &Path, contents: &str) -> Result<(), SettingsError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    // A planted symlink for the config directory would redirect the write.
-    if std::fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(SettingsError::Write {
-            path: path.display().to_string(),
-            error: "refusing to write through a symlinked directory".to_string(),
-        });
+    // A planted symlink anywhere in the ancestor chain would redirect the
+    // write, including `.opencode` above `.opencode/plugins/dep-vet.ts`.
+    let mut ancestor = Some(parent);
+    while let Some(directory) = ancestor {
+        if std::fs::symlink_metadata(directory).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(SettingsError::Write {
+                path: path.display().to_string(),
+                error: "refusing to write through a symlinked directory".to_string(),
+            });
+        }
+        ancestor = directory.parent();
     }
     std::fs::create_dir_all(parent).map_err(|error| SettingsError::Write {
         path: path.display().to_string(),
@@ -301,6 +318,7 @@ pub fn merge_cursor(
     timeout: u32,
 ) -> Result<String, SettingsError> {
     let mut root = parse(existing, path)?;
+    let original = root.clone();
     let object = root.as_object_mut().ok_or_else(|| SettingsError::Shape {
         path: path.to_string(),
     })?;
@@ -333,13 +351,11 @@ pub fn merge_cursor(
     if let Some(found) = handlers.iter_mut().find(|handler| {
         handler["command"]
             .as_str()
-            .is_some_and(|value| value == command)
+            .is_some_and(|value| same_hook(value, command))
     }) {
         // `failClosed` is what keeps a crash or timeout from becoming an
         // allow, so it is enforced, not merely defaulted.
-        if found["timeout"] == json!(timeout) && found["failClosed"] == json!(true) {
-            return Ok(existing.to_string());
-        }
+        found["command"] = json!(command);
         found["timeout"] = json!(timeout);
         found["failClosed"] = json!(true);
     } else {
@@ -348,6 +364,9 @@ pub fn merge_cursor(
             "timeout": timeout,
             "failClosed": true,
         }));
+    }
+    if root == original {
+        return Ok(existing.to_string());
     }
     render(&root)
 }
@@ -368,7 +387,11 @@ pub fn remove_cursor(path: &str, existing: &str, command: &str) -> Result<String
             .get_mut("beforeShellExecution")
             .and_then(Value::as_array_mut)
         {
-            handlers.retain(|handler| handler["command"].as_str() != Some(command));
+            handlers.retain(|handler| {
+                !handler["command"]
+                    .as_str()
+                    .is_some_and(|value| same_hook(value, command))
+            });
             if handlers.is_empty() {
                 hooks.remove("beforeShellExecution");
             }
@@ -508,6 +531,61 @@ mod tests {
         assert_eq!(handlers[0]["command"], "audit.sh");
         let twice = merge_cursor("hooks.json", &once, "dep-vet hook cursor", 30).unwrap();
         assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn switching_strictness_replaces_one_registration_and_removes_both() {
+        let merged = merge("s.json", "{}", "/opt/dep-vet hook claude", 30).unwrap();
+        let strict = merge("s.json", &merged, "/opt/dep-vet hook claude --strict", 30).unwrap();
+        let value: Value = serde_json::from_str(&strict).unwrap();
+        let handlers = value["hooks"]["PreToolUse"][0]["hooks"].as_array().unwrap();
+        assert_eq!(handlers.len(), 1, "{value}");
+        assert_eq!(handlers[0]["command"], "/opt/dep-vet hook claude --strict");
+        let removed = remove("s.json", &strict, "/opt/dep-vet hook claude").unwrap();
+        let value: Value = serde_json::from_str(&removed).unwrap();
+        assert!(value["hooks"].get("PreToolUse").is_none(), "{value}");
+    }
+
+    #[test]
+    fn cursor_merge_preserves_the_inserted_version_when_the_handler_exists() {
+        let existing = r#"{"hooks":{"beforeShellExecution":[{"command":"dep-vet hook cursor","timeout":30,"failClosed":true}]}}"#;
+        let merged = merge_cursor("hooks.json", existing, "dep-vet hook cursor", 30).unwrap();
+        let value: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(value["version"], 1, "{merged}");
+        let handlers = value["hooks"]["beforeShellExecution"].as_array().unwrap();
+        assert_eq!(handlers.len(), 1, "{merged}");
+    }
+
+    #[test]
+    fn cursor_merge_switching_strictness_replaces_and_removes() {
+        let merged = merge_cursor("hooks.json", "", "dep-vet hook cursor", 30).unwrap();
+        let strict =
+            merge_cursor("hooks.json", &merged, "dep-vet hook cursor --strict", 30).unwrap();
+        let value: Value = serde_json::from_str(&strict).unwrap();
+        let handlers = value["hooks"]["beforeShellExecution"].as_array().unwrap();
+        assert_eq!(handlers.len(), 1, "{value}");
+        assert_eq!(handlers[0]["command"], "dep-vet hook cursor --strict");
+        let removed = remove_cursor("hooks.json", &strict, "dep-vet hook cursor").unwrap();
+        let value: Value = serde_json::from_str(&removed).unwrap();
+        assert!(
+            value["hooks"].get("beforeShellExecution").is_none(),
+            "{value}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_refuses_a_symlinked_ancestor_directory() {
+        let outside = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join(".opencode")).unwrap();
+        let error = atomic_write(
+            &root.path().join(".opencode/plugins/dep-vet.ts"),
+            "// managed by dep-vet",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("symlinked directory"), "{error}");
+        assert!(!outside.path().join("plugins/dep-vet.ts").exists());
     }
 
     #[test]

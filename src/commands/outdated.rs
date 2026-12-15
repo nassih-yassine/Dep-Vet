@@ -102,9 +102,9 @@ impl OutdatedReport {
             .count()
     }
 
-    /// `--check` is the only mode with a verdict: 1 when something is behind,
-    /// 3 when the answer cannot be known. Without it the report always
-    /// succeeds unless the tree could not be read.
+    /// `--check` is the only mode with a freshness verdict: 1 when something
+    /// is behind, 3 when the answer cannot be known. Without it the report
+    /// succeeds unless the lockfile or a package could not be read.
     pub fn exit_code(&self, check: bool) -> u8 {
         if !self.errors.is_empty() {
             return TOOL_ERROR_EXIT_CODE;
@@ -112,13 +112,13 @@ impl OutdatedReport {
         if !check {
             return 0;
         }
+        // "Could not check" outranks "outdated": one unknown package makes
+        // the verdict incomplete even when another row is behind.
+        if self.rows.iter().any(|row| row.latest.is_none()) {
+            return TOOL_ERROR_EXIT_CODE;
+        }
         if self.rows.iter().any(|row| row.outdated) {
             return 1;
-        }
-        if self.rows.iter().any(|row| row.latest.is_none()) {
-            // Nothing is known to be outdated, but some package was never
-            // compared: never answer "up to date" from silence.
-            return TOOL_ERROR_EXIT_CODE;
         }
         0
     }
@@ -163,16 +163,22 @@ fn segments(version: &str) -> Vec<u64> {
 /// own lowest fixed version above `current`, exactly as the audit's upgrade
 /// advice computes it. `fix_unknown` means an advisory could not be read, so
 /// its fix is unknown rather than absent.
-fn advisory_fix(current: &str, list: &AdvisoryList) -> (Option<String>, bool) {
+fn advisory_fix(current: &str, list: &AdvisoryList, routed: bool) -> (Option<String>, bool) {
     let mut recommended: Option<String> = None;
     let mut fix_unknown = false;
+    let mut every_fixed = true;
     for advisory in &list.advisories {
         // Malware is removed, never upgraded: its "fix" is the same package.
+        // On a routed private name it is only a public-name cross-reference.
         if advisory.is_malicious() {
+            if !routed {
+                every_fixed = false;
+            }
             continue;
         }
         if advisory.details_missing {
             fix_unknown = true;
+            every_fixed = false;
             continue;
         }
         let mut above: Vec<&String> = advisory
@@ -181,15 +187,44 @@ fn advisory_fix(current: &str, list: &AdvisoryList) -> (Option<String>, bool) {
             .filter(|version| compare_versions(version, current).is_gt())
             .collect();
         above.sort_by(|left, right| compare_versions(left, right));
-        if let Some(first) = above.first()
-            && recommended
-                .as_ref()
-                .is_none_or(|known| compare_versions(first, known).is_gt())
+        let Some(first) = above.first() else {
+            // An advisory with no usable fix means no single version closes
+            // every advisory; a partial fix must not be reported as combined.
+            every_fixed = false;
+            continue;
+        };
+        if recommended
+            .as_ref()
+            .is_none_or(|known| compare_versions(first, known).is_gt())
         {
             recommended = Some((*first).clone());
         }
     }
-    (recommended, fix_unknown)
+    (if every_fixed { recommended } else { None }, fix_unknown)
+}
+
+/// Advisory ids that count as this package's own vulnerabilities, and whether
+/// a routed private name only cross-referenced a public MAL record.
+fn confirmed_advisory_ids(list: &AdvisoryList, routed: bool) -> (Vec<String>, bool) {
+    let mut ids = Vec::new();
+    let mut cross_referenced = false;
+    for item in &list.advisories {
+        if item.is_malicious() && routed {
+            cross_referenced = true;
+            continue;
+        }
+        ids.push(item.id.clone());
+    }
+    (ids, cross_referenced)
+}
+
+fn comparison_version(ecosystem: Ecosystem, current: &str) -> String {
+    if ecosystem == Ecosystem::RubyGems {
+        // Gemfile.lock records `number-platform`; compare the registry number.
+        dep_vet::rubygems::osv_version(current).to_string()
+    } else {
+        current.to_string()
+    }
 }
 
 impl Row {
@@ -201,13 +236,15 @@ impl Row {
         advisory_note: Option<&str>,
     ) -> Self {
         let latest = meta.and_then(|meta| meta.latest_version.clone());
+        let compared_current = comparison_version(ecosystem, &package.version);
         let bump = latest
             .as_deref()
-            .and_then(|latest| bump_class(&package.version, latest));
+            .and_then(|latest| bump_class(&compared_current, latest));
         let outdated = latest
             .as_deref()
-            .is_some_and(|latest| compare_versions(latest, &package.version).is_gt());
+            .is_some_and(|latest| compare_versions(latest, &compared_current).is_gt());
         let deprecated = meta.and_then(|meta| meta.deprecated.clone());
+        let routed = meta.is_some_and(|meta| meta.routed);
 
         let mut not_checked = Vec::new();
         if meta.is_none() {
@@ -221,8 +258,16 @@ impl Row {
         let mut fix_unknown = false;
         match advisories {
             Some(list) => {
-                advisory_ids = list.advisories.iter().map(|item| item.id.clone()).collect();
-                let (recommended, unknown) = advisory_fix(&package.version, list);
+                let (ids, cross_referenced) = confirmed_advisory_ids(list, routed);
+                advisory_ids = ids;
+                if cross_referenced {
+                    not_checked.push(
+                        "advisories: a public MAL record matches this private name but may \
+                         describe a different package"
+                            .to_string(),
+                    );
+                }
+                let (recommended, unknown) = advisory_fix(&compared_current, list, routed);
                 fix = recommended;
                 fix_unknown = unknown;
                 if fix_unknown {
@@ -230,6 +275,11 @@ impl Row {
                 }
                 if list.hidden > 0 {
                     not_checked.push(format!("advisories: {} past the per-run cap", list.hidden));
+                }
+                if let Some(age) = list.stale_seconds {
+                    not_checked.push(format!(
+                        "advisories: served from a {age}s old cache after a failed refresh"
+                    ));
                 }
             }
             None => {
@@ -481,7 +531,7 @@ pub fn run(
     );
     let osv = OsvClient::from_env(Arc::clone(environment.http));
     environment.http.start_deadline(AUDIT_BUDGET);
-    let format = lockfile::detect(path)?;
+    let format = lockfile::detect_existing(path)?;
     let contents = lockfile::read(path)?;
     let mut report = compare(&clients, &osv, format.ecosystem(), &contents, !json, jobs);
     report.lockfile = path.display().to_string();
@@ -644,9 +694,45 @@ mod tests {
             ],
             ..AdvisoryList::default()
         };
-        let (fix, unknown) = advisory_fix("1.0.0", &list);
+        let (fix, unknown) = advisory_fix("1.0.0", &list, false);
         assert_eq!(fix.as_deref(), Some("1.0.7"));
         assert!(!unknown);
+    }
+
+    #[test]
+    fn a_partial_fix_is_not_reported_as_a_combined_fix() {
+        let list = AdvisoryList {
+            advisories: vec![
+                advisory("GHSA-a", &["1.0.5"], false),
+                advisory("GHSA-b", &[], false),
+            ],
+            ..AdvisoryList::default()
+        };
+        assert_eq!(advisory_fix("1.0.0", &list, false), (None, false));
+        let unknown = AdvisoryList {
+            advisories: vec![
+                advisory("GHSA-a", &["1.0.5"], false),
+                advisory("GHSA-b", &[], true),
+            ],
+            ..AdvisoryList::default()
+        };
+        assert_eq!(advisory_fix("1.0.0", &unknown, false), (None, true));
+    }
+
+    #[test]
+    fn a_malicious_companion_suppresses_a_combined_fix_except_on_a_routed_name() {
+        let list = AdvisoryList {
+            advisories: vec![
+                advisory("MAL-2024-1", &["9.9.9"], false),
+                advisory("GHSA-a", &["1.0.5"], false),
+            ],
+            ..AdvisoryList::default()
+        };
+        assert_eq!(advisory_fix("1.0.0", &list, false), (None, false));
+        assert_eq!(
+            advisory_fix("1.0.0", &list, true),
+            (Some("1.0.5".to_string()), false)
+        );
     }
 
     #[test]
@@ -655,7 +741,7 @@ mod tests {
             advisories: vec![advisory("GHSA-a", &[], true)],
             ..AdvisoryList::default()
         };
-        let (fix, unknown) = advisory_fix("1.0.0", &list);
+        let (fix, unknown) = advisory_fix("1.0.0", &list, false);
         assert_eq!(fix, None);
         assert!(unknown);
     }
@@ -666,7 +752,12 @@ mod tests {
             advisories: vec![advisory("MAL-2024-1", &["9.9.9"], false)],
             ..AdvisoryList::default()
         };
-        assert_eq!(advisory_fix("1.0.0", &list), (None, false));
+        assert_eq!(advisory_fix("1.0.0", &list, false), (None, false));
+        assert_eq!(
+            advisory_fix("1.0.0", &list, true),
+            (None, false),
+            "a routed MAL-only record is ignored"
+        );
     }
 
     #[test]
@@ -700,6 +791,58 @@ mod tests {
         let unknown = report(vec![row("a", "1.0.0", None, false)], Vec::new());
         assert_eq!(unknown.exit_code(true), TOOL_ERROR_EXIT_CODE);
         assert_eq!(unknown.exit_code(false), 0);
+    }
+
+    #[test]
+    fn an_unknown_latest_outranks_an_outdated_row() {
+        let mixed = report(
+            vec![
+                row("behind", "1.0.0", Some("1.1.0"), false),
+                row("unknown", "1.0.0", None, false),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(mixed.exit_code(true), TOOL_ERROR_EXIT_CODE);
+    }
+
+    #[test]
+    fn a_platform_gem_version_compares_its_release_number() {
+        assert_eq!(
+            comparison_version(Ecosystem::RubyGems, "1.2.3-x86_64-linux"),
+            "1.2.3"
+        );
+        assert_eq!(bump_class("1.2.3", "1.2.3"), None);
+    }
+
+    #[test]
+    fn a_public_mal_record_does_not_mark_a_routed_name_vulnerable() {
+        let list = AdvisoryList {
+            advisories: vec![advisory("MAL-2024-1", &[], false)],
+            ..AdvisoryList::default()
+        };
+        let (ids, cross) = confirmed_advisory_ids(&list, true);
+        assert!(ids.is_empty(), "{ids:?}");
+        assert!(cross);
+        let (ids, cross) = confirmed_advisory_ids(&list, false);
+        assert_eq!(ids, vec!["MAL-2024-1".to_string()]);
+        assert!(!cross);
+    }
+
+    #[test]
+    fn a_stale_advisory_cache_is_reported_as_not_checked() {
+        let package = LockedPackage::new("demo", "1.0.0");
+        let list = AdvisoryList {
+            stale_seconds: Some(900),
+            ..AdvisoryList::default()
+        };
+        let row = Row::build(Ecosystem::Npm, &package, None, Some(&list), None);
+        assert!(
+            row.not_checked
+                .iter()
+                .any(|note| note.contains("old cache")),
+            "{:?}",
+            row.not_checked
+        );
     }
 
     #[test]
