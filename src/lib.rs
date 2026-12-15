@@ -2,6 +2,7 @@
 
 pub mod allowlist;
 pub mod archive;
+pub mod ascii;
 pub mod auditor;
 pub mod baseline;
 pub mod branding;

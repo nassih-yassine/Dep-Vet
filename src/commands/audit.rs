@@ -5,7 +5,7 @@ use std::io::{self, IsTerminal as _};
 
 use anyhow::Context as _;
 
-use crate::commands::output::{emit, now_seconds, use_color};
+use crate::commands::output::{emit, human, now_seconds, use_color};
 use dep_vet::auditor::{Auditor, Pre};
 use dep_vet::cli::Cli;
 use dep_vet::cli::OutputFormat;
@@ -166,7 +166,10 @@ pub fn run_audit(
             // A report written to a file outlives the terminal; ANSI escapes
             // there corrupt grep/less and archived output.
             let color = use_color(cli) && destination.is_none();
-            render_audit_human_full(&report, color, fail_on, cli.verbose)
+            human(
+                cli,
+                render_audit_human_full(&report, color, fail_on, cli.verbose),
+            )
         }
         OutputFormat::Json => render_audit_json_with(&report, fail_on)?,
         OutputFormat::Sarif => dep_vet::sarif::render_with(&report, fail_on)?,

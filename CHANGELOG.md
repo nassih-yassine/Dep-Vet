@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.7.0 — 2026-12-16
 
+- **Polished human output.** `FORCE_COLOR=0` and `FORCE_COLOR=false` now
+  disable ANSI colors; `--ascii` and `DEPVET_ASCII=1` (or a non-UTF-8 locale
+  or `TERM=dumb`) fall back to ASCII symbols in human reports and the audit
+  progress bar; overlong package labels are truncated in the tree table and
+  long evidence links wrap with an indented continuation.
+- **Smaller CLI cleanups.** `--config` is described as the config file instead
+  of an allowlist; `dep-vet help` prints the same grouped index as
+  `dep-vet --help`; the unused `HttpClient::head` helper is gone.
 - **A malicious OSV record is a HIGH finding, not an advisory.** `MAL-` ids
   (and records that alias one) become `known-malicious` with removal advice;
   `fix` never plans an upgrade out of one, and a routed private name
@@ -74,7 +82,7 @@
   `not_checked` in JSON and a `scope:` footer in human output (text pass only;
   workflow semantics are not evaluated; MCP servers are never started).
 - **CI and release automation.** The reusable workflow caches
-  `~/.cache/dep-vet`; `server.json` is back at the crate version (`1.6.0`).
+  `~/.cache/dep-vet`; `server.json` stays at the crate version (`1.7.0`).
   The weekly seed guard compares name sets rather than line positions, so
   download-order churn no longer fails the refresh before its PR opens.
 - **Trust fixes from the repo scan.** The first-run hint now shows

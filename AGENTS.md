@@ -17,19 +17,27 @@ These override convenience. Do not shortcut them.
    into one and merge the PR. Always squash before merging — `main` gets one
    commit per PR. Stop and ask only when a decision would change scope, or when
    a green build needs a judgement call.
-2. Every change ships with tests. Actively try to break the app: malformed
+2. After a PR is merged, suggest whether to cut a release and recommend the
+   bump: patch when only fixes/docs changed, minor for backwards-compatible
+   features, major for breaking changes (or a batch of changes that warrants
+   the larger step). Wait for the
+   user's confirmation before tagging or publishing anything; once confirmed,
+   prepare and create the release: bump versions, update `CHANGELOG.md`,
+   `server.json`, docs pins and workflow defaults, push the `vX.Y.Z` tag, and
+   watch the release workflows finish.
+3. Every change ships with tests. Actively try to break the app: malformed
    registry JSON, future timestamps, path traversal in specs, huge packuments,
    closed pipes, missing fields.
-3. Keep `README.md`, `SECURITY.md`, `CHANGELOG.md`, the wiki, and the GitHub
+4. Keep `README.md`, `SECURITY.md`, `CHANGELOG.md`, the wiki, and the GitHub
    repository About description in sync with what ships. A feature or security
    change is not done until the docs no longer state an old limit. Update the
    About with `gh repo edit ... --description` in the same pass as the README.
-4. Bug found → write the failing test first, watch it fail, then fix. See
+5. Bug found → write the failing test first, watch it fail, then fix. See
    `ci_publishers_are_not_maintainer_mismatches` in `src/signals/tests.rs` for the
    shape of a regression test.
-5. Before writing code against a crate, fetch its docs with Context7. The ureq
+6. Before writing code against a crate, fetch its docs with Context7. The ureq
    3 API and the 10 MB default body limit both came from docs, not memory.
-6. Every finding must cite evidence with a URL. A rule that cannot be linked
+7. Every finding must cite evidence with a URL. A rule that cannot be linked
    does not ship, and no LLM belongs in a verdict.
 
 ## Dogfooding
@@ -84,6 +92,10 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 |------|------|
 | `src/model.rs` | `PackageSpec` parsing/validation, `Severity`, `Finding`, `PackageReport` |
 | `src/allowlist.rs` | `.depvet.toml` parsing, validation, finding downgrades |
+| `src/ascii.rs` | ASCII fallback folding and locale/`TERM` detection for human output |
+| `src/auditor.rs` | per-package audit with shared clients, policy, and tree prefetch |
+| `src/baseline.rs` | `--baseline` snapshot read/write and finding suppression |
+| `src/branding.rs` | the wordmark and banner |
 | `src/lockfile.rs` | npm/PyPI/Cargo/Go lockfile parsing, flat diff against a git ref |
 | `src/registries.rs` | private-registry routing config: match, url, auth trust boundary |
 | `src/registry.rs` | npm packument fetch + parsing, download counts, repo URL normalization |
@@ -99,6 +111,10 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 | `src/maven.rs` | Maven Central search: versions, timestamps |
 | `src/maven_plan.rs` | POM fetch, effective model (parents/properties/BOMs), Maven tree resolution |
 | `src/composer.rs` | Packagist p2 versions, maintainers, abandoned flag |
+| `src/pubdev.rs` | pub.dev metadata, publish times, publishers |
+| `src/fix.rs` | pure fix plan: ecosystem update commands and skip reasons |
+| `src/guard.rs` | guard report: command intents, audits, human/JSON rendering |
+| `src/intent.rs` | shell command parser into install intents |
 | `src/osv.rs` | advisory IDs from `querybatch`, details per advisory, severity mapping, EPSS/KEV enrichment |
 | `src/exploit.rs` | EPSS and CISA KEV parsing, CVE extraction, the two feeds' client |
 | `src/license.rs` | SPDX normalisation, alias table, allowed/denied matching |
@@ -114,6 +130,14 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 | `src/watch.rs` | `watch` command: notify watcher, target filtering, debounce |
 | `src/workflows.rs` | line-wise GitHub Actions scan: triggers, `uses`, `run`, permissions |
 | `src/mcp_config.rs` | MCP server config scan: launchers, pins, secrets, URLs, text |
+| `src/mcp.rs` | stdio MCP server and JSON-RPC transport |
+| `src/npmrc.rs` | `.npmrc` scope route discovery |
+| `src/pip_config.rs` | pip index configuration discovery |
+| `src/sbom.rs` | CycloneDX and SPDX inventories built from a lockfile |
+| `src/update.rs` | `update` latest release and install-channel command |
+| `src/hook/mod.rs` | agent hook runtime and decision JSON shapes |
+| `src/hook/opencode.rs` | generated OpenCode plugin writer |
+| `src/hook/settings.rs` | atomic, idempotent agent settings merges |
 | `src/report.rs` | human rendering and JSON envelope |
 | `src/cli.rs` | clap command surface |
 | `src/jobs.rs` | `--jobs`/`DEPVET_JOBS` resolution, cap, and error text |
@@ -122,7 +146,9 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 | `src/progress.rs` | stderr-only progress bar for `audit`/`lock` |
 | `src/version.rs` | major-line helper for upgrade advice |
 | `src/date.rs` | hand-rolled RFC 3339 → epoch (deliberately no date crate) |
-| `src/commands/` | `audit` pipeline, `hooks`, `mcp`, stdout reporting |
+| `src/commands/` | `audit`, `fix`, `outdated`, `cache`, `init`, `hooks`, `mcp`, and stdout reporting |
+| `src/commands/outdated.rs` | `outdated` lockfile-versus-latest report |
+| `src/commands/output.rs` | stdout writing, colour and ASCII decisions |
 | `src/main.rs` | parse, dispatch, exit-code mapping |
 | `tests/cli.rs` | real binary against a local fake registry |
 | `.agents/skills/` | project skills for coding agents, pinned in `skills-lock.json` |
@@ -208,7 +234,10 @@ pre-push hook plus CI on every push.
   `contents: write` only in `host`.
 - A release is a tag `vX.Y.Z` matching the version in `Cargo.toml`. The workflow
   builds archives plus shell and PowerShell installers and publishes them.
-- Tagging publishes publicly and cannot be quietly undone: ask before tagging.
+- Tagging publishes publicly and cannot be quietly undone: after a PR merges,
+  suggest the next patch, minor, or major release and wait for the user's
+  confirmation before tagging. Once confirmed, create the release and watch
+  every release workflow finish.
 - After a release, bump the reusable workflow's default `ref` to the new tag;
   `main` moving is not a version. The action downloads the prebuilt installer
   for that ref and only builds from source when no release exists.

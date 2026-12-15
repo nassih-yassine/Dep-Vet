@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use commands::output::{emit, emit_package, now_seconds, use_color};
+use commands::output::{emit, emit_package, human, now_seconds, use_color};
 use dep_vet::auditor::Auditor;
 use dep_vet::cli::{Cli, Command, OutputFormat, SbomFormat};
 use dep_vet::http::HttpClient;
@@ -19,7 +19,7 @@ use dep_vet::report::{render_lock_human_with, render_lock_json_with};
 /// command, and an agent integration.
 fn wants_grouped_help() -> bool {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    args.len() == 2 && matches!(args[1].to_str(), Some("-h" | "--help"))
+    args.len() == 2 && matches!(args[1].to_str(), Some("-h" | "--help" | "help"))
 }
 
 fn grouped_help() -> String {
@@ -149,6 +149,13 @@ fn run() -> ExitCode {
         // SAFETY: set before any worker or client is created.
         unsafe {
             std::env::set_var("DEPVET_ALLOW_INSECURE_BASES", "1");
+        }
+    }
+    if cli.ascii {
+        // Progress and other library-rendered human lines read the same switch.
+        // SAFETY: set before any worker is created.
+        unsafe {
+            std::env::set_var("DEPVET_ASCII", "1");
         }
     }
     // The hook runtime runs on every shell tool call. It must read stdin and
@@ -465,7 +472,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 anyhow::bail!("pass a command after `--`, or use --stdin");
             }
             auditor.skip_scorecard();
-            run_guard(&auditor, &allowlist, *check, *json, &command, jobs)
+            run_guard(&auditor, &allowlist, *check, *json, &command, jobs, cli)
         }
 
         Command::Npm { package, json } => {
@@ -530,7 +537,10 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let output = if *json {
                 dep_vet::report::render_diff_json(&report)?
             } else {
-                dep_vet::report::render_diff_human(&report, use_color(cli))
+                human(
+                    cli,
+                    dep_vet::report::render_diff_human(&report, use_color(cli)),
+                )
             };
             emit(&output, report.exit_code())
         }
@@ -579,7 +589,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let output = if *json {
                 dep_vet::plan::render_json(&report)?
             } else {
-                dep_vet::plan::render(&report)
+                human(cli, dep_vet::plan::render(&report))
             };
             emit(&output, report.exit_code())
         }
@@ -592,7 +602,10 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let output = if *json {
                 dep_vet::report::render_mcp_config_json(&report)?
             } else {
-                dep_vet::report::render_mcp_config_human(&report, use_color(cli))
+                human(
+                    cli,
+                    dep_vet::report::render_mcp_config_human(&report, use_color(cli)),
+                )
             };
             emit(&output, report.exit_code())
         }
@@ -605,7 +618,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let output = if *json {
                 report.render_json()?
             } else {
-                report.render_human()
+                human(cli, report.render_human())
             };
             emit(&output, report.exit_code())
         }
@@ -629,7 +642,10 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let output = if *json {
                 dep_vet::report::render_workflows_json(&report)?
             } else {
-                dep_vet::report::render_workflows_human(&report, use_color(cli))
+                human(
+                    cli,
+                    dep_vet::report::render_workflows_human(&report, use_color(cli)),
+                )
             };
             emit(&output, report.exit_code())
         }
@@ -661,7 +677,10 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let output = if *json {
                 dep_vet::report::render_inspection_json(&report)?
             } else {
-                dep_vet::report::render_inspection_human(&report, use_color(cli))
+                human(
+                    cli,
+                    dep_vet::report::render_inspection_human(&report, use_color(cli)),
+                )
             };
             emit(&output, report.exit_code())
         }
@@ -894,14 +913,17 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 &path,
                 || {
                     report(&path).map_err(|error| format!("{error:#}"))?;
-                    let _ = commands::output::write_stdout(&format!(
-                        "watching {} (Ctrl-C to stop)",
-                        path.display()
+                    let _ = commands::output::write_stdout(&human(
+                        cli,
+                        format!("watching {} (Ctrl-C to stop)", path.display()),
                     ));
                     Ok(())
                 },
                 || {
-                    let _ = commands::output::write_stdout("\n── change detected ──");
+                    let _ = commands::output::write_stdout(&human(
+                        cli,
+                        "\n── change detected ──".to_string(),
+                    ));
                     if let Err(error) = report(&path) {
                         eprintln!("dep-vet: audit failed: {error:#}; still watching");
                     }
@@ -927,7 +949,10 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let text = if *json {
                 serde_json::to_string_pretty(&graph)?
             } else {
-                dep_vet::graph::render_tree(&graph, &path.display().to_string())
+                human(
+                    cli,
+                    dep_vet::graph::render_tree(&graph, &path.display().to_string()),
+                )
             };
             // A dropped package is an incomplete graph, not a clean one.
             let code = if graph.has_missing_versions() {
@@ -953,7 +978,10 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             let output = if *json {
                 render_lock_json_with(&report, fail_on)?
             } else {
-                render_lock_human_with(&report, use_color(cli), fail_on)
+                human(
+                    cli,
+                    render_lock_human_with(&report, use_color(cli), fail_on),
+                )
             };
             emit(&output, report.exit_code_with(fail_on))
         }
@@ -973,6 +1001,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             *check,
             *json,
             jobs,
+            cli,
         ),
     }
 }
@@ -1000,6 +1029,7 @@ fn run_guard(
     json: bool,
     command: &str,
     jobs: usize,
+    cli: &Cli,
 ) -> anyhow::Result<u8> {
     let parsed = dep_vet::intent::parse(command);
     let specs: Vec<(Ecosystem, PackageSpec)> = parsed
@@ -1049,7 +1079,7 @@ fn run_guard(
     let output = if json {
         report.to_json()
     } else {
-        report.to_human()
+        human(cli, report.to_human())
     };
     emit(&output, report.exit_code())
 }

@@ -41,7 +41,7 @@ runs your package manager, and it prints each command before running it.
 
 ## Install
 
-User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.6.0.
+User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.7.0.
 
 macOS/Linux:
 
@@ -62,7 +62,7 @@ dep-vet --version
 ```
 
 ```text
-dep-vet 1.6.0
+dep-vet 1.7.0
 ```
 
 No install at all — needs Node only:
@@ -216,10 +216,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.6.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.7.0
     with:
       lockfile: package-lock.json
-      ref: v1.6.0
+      ref: v1.7.0
 ```
 
 One sticky comment per PR; fails on exit 2/3, warnings pass with findings visible. Details: [CI/CD Integration](#cicd-integration-github-actions).
@@ -548,8 +548,8 @@ same evidence digest. Bump a version or move an advisory URL and the finding
 comes back, because that is new information. Paths resolve next to the lockfile,
 so a repo can commit its baseline.
 
-`dep-vet` reads the nearest `.depvet.toml` walking up, or the path passed to
-`--config`. Unknown keys and invalid values are exit `3`.
+`dep-vet` reads the nearest `.depvet.toml` walking up, or the config path
+passed to `--config`. Unknown keys and invalid values are exit `3`.
 
 ```toml
 # Exceptions keep the evidence and stop affecting the exit code.
@@ -677,10 +677,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.6.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.7.0
     with:
       lockfile: package-lock.json
-      ref: v1.6.0
+      ref: v1.7.0
 ```
 
 The action also evaluates `.depvet.toml` from the **base** revision, so a pull
@@ -832,7 +832,12 @@ dep-vet lock package-lock.json --base main --json
 
 JSON findings include `severity` and `confidence`: how bad the finding would
 be, and how sure the rule is. Human output is the default; colors appear only on
-a terminal (`--no-color`/`NO_COLOR` off, `FORCE_COLOR` on). The SBOM is an
+a terminal (`--no-color`/`NO_COLOR` off, `FORCE_COLOR` on, and
+`FORCE_COLOR=0` or `FORCE_COLOR=false` turning them off). `--ascii` (or
+`DEPVET_ASCII=1`) replaces box-drawing and status symbols with ASCII; a
+non-UTF-8 locale or `TERM=dumb` selects the same fallback. Long package labels
+are shortened in the tree table, and long evidence links wrap with an indented
+continuation. The SBOM is an
 inventory from lockfile data: licenses it cannot read stay `NOASSERTION`, and
 provenance is never invented. Every checksum the lockfile records is carried
 into it, components keep their dev/optional scope, and dependency relationships

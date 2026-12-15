@@ -622,14 +622,6 @@ impl HttpClient {
 
     /// True when the URL answers 2xx. Used for cheap existence checks
     /// (provenance endpoints) where the body is irrelevant.
-    pub fn head(&self, url: &str) -> Result<bool, HttpError> {
-        self.guard()?;
-        match self.head_request(&self.agent, url).call() {
-            Ok(response) => Ok((200..300).contains(&response.status().as_u16())),
-            Err(error) => Err(network_error(error, url)),
-        }
-    }
-
     /// Advisories need the source to disclose stale data.
     pub fn post_json_with_source(
         &self,

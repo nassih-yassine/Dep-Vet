@@ -134,7 +134,10 @@ pub fn run_fix(
     if json {
         crate::commands::output::emit(&render_json(&planned), 0)?;
     } else {
-        crate::commands::output::emit(&render_human(&planned, path), 0)?;
+        crate::commands::output::emit(
+            &crate::commands::output::human(cli, render_human(&planned, path)),
+            0,
+        )?;
     }
 
     if planned.entries.is_empty() {
