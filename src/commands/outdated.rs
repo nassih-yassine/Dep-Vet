@@ -31,7 +31,7 @@ use dep_vet::rubygems::GemClient;
 use dep_vet::version::compare_versions;
 
 use crate::commands::audit::{AUDIT_BUDGET, skipped_errors, spec_for};
-use crate::commands::output::emit;
+use crate::commands::output::{emit, human};
 
 /// How far behind the latest release a locked version is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -522,6 +522,7 @@ pub fn run(
     check: bool,
     json: bool,
     jobs: usize,
+    cli: &dep_vet::cli::Cli,
 ) -> anyhow::Result<u8> {
     let clients = Clients::new(
         environment.http,
@@ -538,7 +539,7 @@ pub fn run(
     let output = if json {
         render_json(&report, check)?
     } else {
-        render_human(&report)
+        human(cli, render_human(&report))
     };
     emit(&output, report.exit_code(check))
 }

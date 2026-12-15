@@ -298,6 +298,7 @@ impl MockRegistry {
         set("DEPVET_NO_NPMRC", Some("1".to_string()));
         set("DEPVET_NO_PIP_CONFIG", Some("1".to_string()));
         set("NO_COLOR", Some("1".to_string()));
+        set("DEPVET_ASCII", None);
         for (key, value) in Self::base_env(base) {
             set(key, Some(value));
         }
@@ -4138,6 +4139,63 @@ fn force_color_produces_ansi() {
     assert!(text.contains('\u{1b}'), "expected ANSI escapes");
 }
 
+#[test]
+fn force_color_zero_and_false_disable_ansi() {
+    let package = PackageFixture::clean("unpainted-pkg");
+    let registry = registry_with(&[package], None);
+    for value in ["0", "false"] {
+        let output = registry
+            .command()
+            .env("FORCE_COLOR", value)
+            .env_remove("NO_COLOR")
+            .args(["npm", "unpainted-pkg"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let text = String::from_utf8_lossy(&output);
+        assert!(!text.contains('\u{1b}'), "FORCE_COLOR={value}: {text}");
+    }
+}
+
+#[test]
+fn ascii_flag_and_env_fold_human_symbols() {
+    let package = PackageFixture::clean("ascii-pkg");
+    let registry = registry_with(&[package], None);
+
+    let plain = registry
+        .command()
+        .args(["npm", "ascii-pkg"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let plain = String::from_utf8_lossy(&plain);
+    assert!(plain.contains('·'), "{plain}");
+
+    for mut command in [
+        {
+            let mut command = registry.command();
+            command.args(["npm", "ascii-pkg", "--ascii"]);
+            command
+        },
+        {
+            let mut command = registry.command();
+            command.env("DEPVET_ASCII", "1");
+            command.args(["npm", "ascii-pkg"]);
+            command
+        },
+    ] {
+        let output = command.assert().success().get_output().stdout.clone();
+        let text = String::from_utf8_lossy(&output);
+        assert!(!text.contains('·'), "{text}");
+        assert!(!text.contains('—'), "{text}");
+        assert!(text.contains(" - npm"), "{text}");
+    }
+}
+
 fn binary() -> Command {
     dep_vet()
 }
@@ -4267,6 +4325,29 @@ fn help_groups_ecosystems_and_automation() {
             "{flag} must be printed once:\n{audit}"
         );
     }
+}
+
+#[test]
+fn help_subcommand_matches_grouped_help() {
+    let grouped = binary()
+        .arg("--help")
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let help = binary()
+        .arg("help")
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(help, grouped, "`dep-vet help` should be the grouped index");
+
+    let grouped = String::from_utf8(grouped).unwrap();
+    assert!(grouped.contains("config file"), "{grouped}");
+    assert!(!grouped.contains("allowlist"), "{grouped}");
 }
 
 #[test]

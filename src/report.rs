@@ -238,7 +238,7 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
                     truncate(&evidence.value, 140)
                 ));
                 if let Some(url) = &evidence.url {
-                    out.push_str(&format!("        -> {url}\n"));
+                    push_link(&mut out, url);
                 }
             }
             out.push('\n');
@@ -499,7 +499,7 @@ pub fn render_inspection_human(report: &crate::inspect::InspectionReport, color:
             }
             out.push_str(&format!("        {}\n", finding.recommendation));
             if let Some(reference) = finding.references.first() {
-                out.push_str(&format!("        -> {reference}\n"));
+                push_link(&mut out, reference);
             }
             out.push('\n');
         }
@@ -625,7 +625,7 @@ pub fn render_diff_human(report: &crate::inspect::DiffReport, color: bool) -> St
                 out.push_str(&format!("        {line}\n"));
             }
             if let Some(reference) = finding.references.first() {
-                out.push_str(&format!("        -> {reference}\n"));
+                push_link(&mut out, reference);
             }
             out.push('\n');
         }
@@ -665,7 +665,8 @@ pub fn render_diff_human(report: &crate::inspect::DiffReport, color: bool) -> St
                     kev.date_added
                 ));
             }
-            out.push_str(&format!("        -> {}\n\n", advisory.url));
+            push_link(&mut out, &advisory.url);
+            out.push('\n');
         }
     }
     if !report.resolved_advisories.is_empty() {
@@ -993,9 +994,10 @@ fn render_tree(view: TreeView<'_>) -> String {
         for package in &visible {
             let severity = package.verdict();
             let found = package.findings.len();
+            let label = truncate(&format!("{}@{}", package.name, package.version), name_width);
             out.push_str(&format!(
                 "  {:<name_width$}  {:<7}  {:<8}  {}\n",
-                format!("{}@{}", package.name, package.version),
+                label,
                 paint(severity.label(), verdict_color(severity), view.color),
                 if found == 0 {
                     "—".to_string()
@@ -1187,6 +1189,35 @@ fn truncate(value: &str, limit: usize) -> String {
     truncated
 }
 
+/// Break a URL at a fixed width: unlike prose it has no spaces to wrap on.
+fn wrap_hard(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if current.chars().count() >= width {
+            lines.push(std::mem::take(&mut current));
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+/// Print a reference URL with an indented continuation so long entries do
+/// not stretch the report past the terminal edge.
+fn push_link(out: &mut String, reference: &str) {
+    for (index, chunk) in wrap_hard(reference, 76).into_iter().enumerate() {
+        if index == 0 {
+            out.push_str(&format!("        -> {chunk}\n"));
+        } else {
+            out.push_str(&format!("           {chunk}\n"));
+        }
+    }
+}
+
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = String::new();
@@ -1295,7 +1326,7 @@ pub fn render_mcp_config_human(report: &crate::mcp_config::McpConfigReport, colo
                 .iter()
                 .find_map(|evidence| evidence.url.as_deref())
             {
-                out.push_str(&format!("        -> {reference}\n"));
+                push_link(&mut out, reference);
             }
             out.push('\n');
         }
@@ -1388,7 +1419,7 @@ pub fn render_workflows_human(report: &crate::workflows::WorkflowReport, color: 
                 .iter()
                 .find_map(|evidence| evidence.url.as_deref())
             {
-                out.push_str(&format!("        -> {reference}\n"));
+                push_link(&mut out, reference);
             }
             out.push('\n');
         }
@@ -1719,6 +1750,38 @@ mod tests {
         finding.evidence[0].value = "line one\nline two".to_string();
         let text = render_human(&report(vec![finding]), false);
         assert!(text.contains("postinstall: line one line two"));
+    }
+
+    #[test]
+    fn long_package_labels_are_truncated_in_the_tree_table() {
+        let mut audit = audit_report();
+        let mut long = report(vec![finding(Severity::High)]);
+        long.name = "a".repeat(60);
+        audit.packages = vec![long];
+        let text = render_audit_human(&audit, false);
+        let expected = format!("{}…", "a".repeat(39));
+        assert!(text.contains(&expected), "{text}");
+        let row = text
+            .lines()
+            .find(|line| line.contains(&expected))
+            .unwrap_or_default();
+        assert!(row.chars().count() < 120, "{row}");
+    }
+
+    #[test]
+    fn long_reference_urls_are_wrapped() {
+        let mut finding = finding(Severity::Warn);
+        let url = format!("https://example.com/{}", "a".repeat(160));
+        finding.evidence[0].url = Some(url);
+        let text = render_human(&report(vec![finding]), false);
+        let link_lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("example.com") || line.starts_with("           aaa"))
+            .collect();
+        assert!(link_lines.len() > 1, "{text}");
+        for line in link_lines {
+            assert!(line.chars().count() <= 88, "{line}");
+        }
     }
 
     #[test]

@@ -19,6 +19,10 @@ pub struct Cli {
     #[arg(long, global = true, help_heading = "Global options")]
     pub no_color: bool,
 
+    /// Use ASCII-only symbols in human output (env: DEPVET_ASCII=1)
+    #[arg(long, global = true, help_heading = "Global options")]
+    pub ascii: bool,
+
     /// Show every package's detail block and full evidence
     #[arg(long, global = true, help_heading = "Global options")]
     pub verbose: bool,
@@ -31,7 +35,7 @@ pub struct Cli {
     #[arg(long, global = true, help_heading = "Global options")]
     pub no_local: bool,
 
-    /// Path to a .depvet.toml allowlist (default: nearest, walking up)
+    /// Path to a dep-vet config file (default: nearest .depvet.toml, walking up)
     #[arg(
         long,
         global = true,

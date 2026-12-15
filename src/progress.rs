@@ -8,10 +8,19 @@ const BAR_WIDTH: usize = 20;
 /// The line for `done` of `total`. Pure so the wording is testable without a
 /// terminal. Blocks are single-width, and `TERM=dumb` never reaches here.
 pub fn line(done: usize, total: usize) -> String {
+    line_for(done, total, false)
+}
+
+fn line_for(done: usize, total: usize, ascii: bool) -> String {
     let filled = (done.min(total) * BAR_WIDTH)
         .checked_div(total)
         .unwrap_or(0);
-    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(BAR_WIDTH - filled));
+    let (full, empty) = if ascii { ("#", ".") } else { ("█", "░") };
+    let bar = format!(
+        "{}{}",
+        full.repeat(filled),
+        empty.repeat(BAR_WIDTH - filled)
+    );
     format!("  auditing [{bar}] {done}/{total}")
 }
 
@@ -73,7 +82,11 @@ impl Progress {
     }
 
     pub(crate) fn render_to(&self, writer: &mut impl Write) -> std::io::Result<()> {
-        write!(writer, "\r{}", line(self.done, self.total))
+        write!(
+            writer,
+            "\r{}",
+            line_for(self.done, self.total, crate::ascii::requested_by_env())
+        )
     }
 
     /// Erase the line so the report starts on a clean terminal.
@@ -146,5 +159,13 @@ mod tests {
         assert_eq!(line(1, 1), "  auditing [████████████████████] 1/1");
         assert_eq!(line(245, 245), "  auditing [████████████████████] 245/245");
         assert_eq!(line(0, 0), "  auditing [░░░░░░░░░░░░░░░░░░░░] 0/0");
+    }
+
+    #[test]
+    fn ascii_bar_uses_hash_and_dot() {
+        assert_eq!(
+            line_for(2, 4, true),
+            "  auditing [##########..........] 2/4"
+        );
     }
 }

@@ -12,7 +12,7 @@ pub fn emit_package(cli: &Cli, json: bool, report: &PackageReport) -> anyhow::Re
     let output = if json {
         dep_vet::report::render_json_with(report, fail_on)?
     } else {
-        let mut report_text = render_human_with(report, use_color(cli), fail_on);
+        let mut report_text = human(cli, render_human_with(report, use_color(cli), fail_on));
         if dep_vet::netpolicy::insecure_active() {
             report_text = format!(
                 "UNOFFICIAL REGISTRY: a development override is active; results are not production registry data\n\n{report_text}"
@@ -85,10 +85,36 @@ pub fn use_color(cli: &Cli) -> bool {
     if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
         return false;
     }
-    if std::env::var_os("FORCE_COLOR").is_some() {
+    if forced_color(std::env::var_os("FORCE_COLOR").as_deref()) {
         return true;
     }
     io::stdout().is_terminal()
+}
+
+/// `FORCE_COLOR=0` and `FORCE_COLOR=false` disable colour; any other value
+/// (including empty) forces it on, matching the de-facto convention.
+fn forced_color(value: Option<&std::ffi::OsStr>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    !value
+        .to_str()
+        .is_some_and(|text| text.eq_ignore_ascii_case("0") || text.eq_ignore_ascii_case("false"))
+}
+
+/// Whether human output should use ASCII fallbacks (`--ascii`, `DEPVET_ASCII`,
+/// a non-UTF-8 locale, or `TERM=dumb`).
+pub fn use_ascii(cli: &Cli) -> bool {
+    cli.ascii || dep_vet::ascii::requested_by_env()
+}
+
+/// Fold a human report when ASCII mode is active.
+pub fn human(cli: &Cli, text: String) -> String {
+    if use_ascii(cli) {
+        dep_vet::ascii::fold(&text)
+    } else {
+        text
+    }
 }
 
 pub use dep_vet::cache::now_seconds;
@@ -97,6 +123,20 @@ pub use dep_vet::cache::now_seconds;
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn force_color_values_can_disable_colour() {
+        fn value(text: &str) -> &std::ffi::OsStr {
+            std::ffi::OsStr::new(text)
+        }
+        assert!(!forced_color(None));
+        assert!(forced_color(Some(value(""))));
+        assert!(forced_color(Some(value("1"))));
+        assert!(forced_color(Some(value("true"))));
+        assert!(!forced_color(Some(value("0"))));
+        assert!(!forced_color(Some(value("false"))));
+        assert!(!forced_color(Some(value("FALSE"))));
+    }
 
     #[test]
     fn refuses_to_overwrite_the_input_with_the_report() {
