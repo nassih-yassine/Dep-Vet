@@ -156,7 +156,15 @@ pub fn atomic_write(path: &Path, contents: &str) -> Result<(), SettingsError> {
     // write, including `.opencode` above `.opencode/plugins/dep-vet.ts`.
     let mut ancestor = Some(parent);
     while let Some(directory) = ancestor {
-        if std::fs::symlink_metadata(directory).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        // Root-level aliases such as macOS `/var -> /private/var` are part of
+        // the OS path, not a planted ancestor inside the tree being written.
+        let root_level = directory.is_absolute()
+            && directory
+                .parent()
+                .is_some_and(|parent| parent.parent().is_none());
+        if !root_level
+            && std::fs::symlink_metadata(directory).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
             return Err(SettingsError::Write {
                 path: path.display().to_string(),
                 error: "refusing to write through a symlinked directory".to_string(),
