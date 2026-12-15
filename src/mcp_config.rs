@@ -44,11 +44,17 @@ pub enum McpConfigError {
     NotADirectory(String),
 }
 
+/// What the scan cannot see. Printed even on a clean scan so an empty finding
+/// list never reads as a full verification of the configs.
+pub const SCOPE: &str =
+    "text pass only; servers are never started and environment-variable values are not resolved";
+
 #[derive(Debug, serde::Serialize)]
 pub struct McpConfigReport {
     pub files: Vec<String>,
     pub servers: usize,
     pub findings: Vec<Finding>,
+    pub not_checked: Vec<String>,
 }
 
 impl McpConfigReport {
@@ -107,6 +113,7 @@ pub fn scan_with(options: ScanOptions) -> Result<McpConfigReport, McpConfigError
         files: Vec::new(),
         servers: 0,
         findings: Vec::new(),
+        not_checked: vec![SCOPE.to_string()],
     };
     for file in files {
         let size = std::fs::metadata(&file)

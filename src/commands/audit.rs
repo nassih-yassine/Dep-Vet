@@ -350,7 +350,9 @@ pub fn inspect_ecosystem(value: &str) -> anyhow::Result<Ecosystem> {
         "maven" => Ecosystem::Maven,
         "composer" => Ecosystem::Composer,
         "pub" | "dart" | "flutter" => Ecosystem::Pub,
-        other => anyhow::bail!("unknown ecosystem '{other}'"),
+        other => anyhow::bail!(
+            "unknown ecosystem '{other}'; use npm, pypi, crates, go, jsr, gem, nuget, maven, composer, or pub"
+        ),
     })
 }
 

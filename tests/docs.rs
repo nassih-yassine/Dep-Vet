@@ -180,6 +180,26 @@ fn npm_readme_pins_match_the_workflow_default() {
     );
 }
 
+/// The MCP Registry workflow refuses to publish when `server.json` names a
+/// different version than `Cargo.toml`; a release that updates one and not the
+/// other fails only after the tag is pushed.
+#[test]
+fn server_json_matches_the_crate_version() {
+    let cargo = read("Cargo.toml");
+    let version = cargo
+        .lines()
+        .find_map(|line| line.strip_prefix("version = "))
+        .map(|value| value.trim().trim_matches('"'))
+        .expect("Cargo.toml package version");
+    let server: serde_json::Value =
+        serde_json::from_str(&read("server.json")).expect("server.json is valid JSON");
+    assert_eq!(server["version"], version, "server.json version drifted");
+    assert_eq!(
+        server["packages"][0]["version"], version,
+        "server.json package version drifted"
+    );
+}
+
 #[test]
 fn workflow_default_is_a_release_tag() {
     let default = workflow_default_ref();
@@ -381,6 +401,33 @@ fn sarif_upload_runs_in_a_least_privilege_job() {
                 "{name} must not request security-events: write"
             );
         }
+    }
+}
+
+#[test]
+fn reusable_workflow_caches_the_dep_vet_http_cache() {
+    let body = read(".github/workflows/dep-vet.yml");
+    let line = body
+        .lines()
+        .find(|line| line.contains("uses: actions/cache@"))
+        .expect("the vet job should use actions/cache");
+    let reference = line
+        .split("uses:")
+        .nth(1)
+        .unwrap_or_default()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default();
+    let sha = reference.rsplit_once('@').map(|(_, sha)| sha).unwrap_or("");
+    assert!(
+        sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+        "actions/cache must be pinned to a commit sha: {line}"
+    );
+    for needle in ["~/.cache/dep-vet", "hashFiles(inputs.lockfile)"] {
+        assert!(
+            body.contains(needle),
+            "cache step must name {needle}:\n{body}"
+        );
     }
 }
 

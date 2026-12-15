@@ -39,13 +39,25 @@ pub enum WorkflowError {
     NotADirectory(String),
 }
 
+/// What the text pass cannot see. Printed even on a clean scan so an empty
+/// finding list never reads as full YAML analysis.
+pub const SCOPE: &str = "text pass only; anchors, includes, and expressions are not evaluated; use zizmor or actionlint for YAML semantics";
+
 #[derive(Debug, serde::Serialize)]
 pub struct WorkflowReport {
     pub files: Vec<String>,
     pub findings: Vec<Finding>,
+    pub not_checked: Vec<String>,
 }
 
 impl WorkflowReport {
+    pub fn empty() -> Self {
+        Self {
+            files: Vec::new(),
+            findings: Vec::new(),
+            not_checked: vec![SCOPE.to_string()],
+        }
+    }
     pub fn verdict(&self) -> Severity {
         self.findings
             .iter()
@@ -88,10 +100,7 @@ pub fn scan(path: &Path) -> Result<WorkflowReport, WorkflowError> {
         return Err(WorkflowError::NotADirectory(path.display().to_string()));
     }
 
-    let mut report = WorkflowReport {
-        files: Vec::new(),
-        findings: Vec::new(),
-    };
+    let mut report = WorkflowReport::empty();
     for file in files {
         let size = std::fs::metadata(&file)
             .map_err(|source| WorkflowError::Io {

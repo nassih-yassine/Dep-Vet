@@ -11,6 +11,8 @@ use crate::model::{Ecosystem, PackageSpec};
 pub enum InspectError {
     #[error("archive is not available for {0}: {1}")]
     Unavailable(Ecosystem, String),
+    #[error("{0}")]
+    MissingVersion(String),
     #[error("registry request failed: {0}")]
     Http(String),
     #[error("archive could not be inspected: {0}")]
@@ -70,10 +72,13 @@ pub fn inspect_archive(
     limits: Limits,
     use_cache: bool,
 ) -> Result<Prepared, InspectError> {
-    let version = spec
-        .version
-        .as_deref()
-        .ok_or_else(|| InspectError::Unavailable(ecosystem, "pass an exact version".to_string()))?;
+    let version = spec.version.as_deref().ok_or_else(|| {
+        InspectError::MissingVersion(format!(
+            "inspect needs an exact version, e.g. dep-vet inspect {} {}@<version>",
+            ecosystem.cli_name(),
+            spec.name
+        ))
+    })?;
     let source = resolve(http, router, ecosystem, &spec.name, version)?;
     let cached = source
         .checksum

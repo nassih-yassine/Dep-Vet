@@ -20,14 +20,18 @@ pub enum WatchError {
     },
     #[error("the file watcher stopped")]
     Disconnected,
+    /// The first audit failed, so watching never started.
+    #[error("{0}")]
+    StartFailed(String),
 }
 
 /// Registers the watcher, runs `on_start`, then runs `on_change` once per
 /// settled change to `target`. Blocking forever; the watcher is live before
-/// `on_start` runs, so an edit during the first report is not missed.
+/// `on_start` runs, so an edit during the first report is not missed. An error
+/// from `on_start` stops before the loop instead of watching a broken file.
 pub fn watch(
     target: &Path,
-    on_start: impl FnOnce(),
+    on_start: impl FnOnce() -> Result<(), String>,
     mut on_change: impl FnMut(),
 ) -> Result<(), WatchError> {
     let target = target
@@ -53,7 +57,7 @@ pub fn watch(
             source,
         })?;
 
-    on_start();
+    on_start().map_err(WatchError::StartFailed)?;
 
     loop {
         let event = receiver.recv().map_err(|_| WatchError::Disconnected)?;

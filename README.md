@@ -444,7 +444,9 @@ bounded and exit `3` on a required unresolved edge or truncation.
 `yarn.lock` classic, `composer.lock`, `poetry.lock`, `uv.lock`,
 `packages.lock.json`, and `Gemfile.lock`; the resolver never fetches anything.
 `go.mod` and `gradle.lockfile` record no edges, so they are refused rather than
-guessed.
+guessed. `tree`, `sbom`, and `watch` all default to the nearest supported
+lockfile (walking up from the current directory, npm first), so a Yarn, Cargo,
+or Python repository needs no path argument.
 
 ### After the verdict: fixing what it finds
 
@@ -721,14 +723,17 @@ The workflow scan is a text pass, not a YAML engine: it flags unpinned actions,
 `pull_request_target` checkouts, event data in shell scripts, `write-all`,
 pipe-to-shell installers, secret echoes, persisted credentials, `workflow_run`
 artifact downloads, self-hosted PRs, `secrets: inherit`, and `$GITHUB_ENV`
-writes. It documents what it cannot see and points at zizmor/actionlint for a
-deeper review.
+writes. Every report carries its `not_checked` scope (anchors, includes, and
+expressions are not evaluated) and points at zizmor/actionlint for a deeper
+review. With no explicit path and no `.github/workflows` directory it exits `0`
+with "nothing to scan"; a missing explicit path still exits `3`.
 
 The MCP scan never starts a server. It reads JSON/JSONC configs and reports
 network launchers, unpinned packages, literal secrets (redacted), non-https
 URLs, unknown script hosts, text aimed at a model, and entries it cannot read.
-The resolved command line is never printed because its arguments can carry
-secrets.
+Its report states the same scope: servers are never started and environment
+variables are not resolved. The resolved command line is never printed because
+its arguments can carry secrets.
 
 <p align="center">
   <img alt="Dep-Vet scanning an MCP config: plaintext secret, network launcher, unpinned package" src="assets/demo-mcp.gif" width="760">
@@ -847,8 +852,8 @@ the network, so `cache clear` is always safe.
 <summary>Benchmarks and jobs</summary>
 
 What that buys, measured on a 1,090-package lockfile (OWASP NodeGoat pinned at
-`c5cb68a`, release build, i7-11800H, 16 threads): 47.21 s cold at `--jobs 8` (the default
-when measured) and 0.74 s warm, with 1,864 cache entries and 115 MiB after the cold
+`c5cb68a`, release build, i7-11800H, 16 threads): 47.21 s cold at `--jobs 8` in
+that measurement and 0.74 s warm, with 1,864 cache entries and 115 MiB after the cold
 run. The same tree takes 56.61 s at `--jobs 4`, 27.90 s at `--jobs 16`, and
 21.88 s at `--jobs 32`, with the same 1,090 packages and 305 advisories; the
 previous 4-at-a-time build took 118.26 s. The script and method are in

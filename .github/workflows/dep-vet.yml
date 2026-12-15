@@ -4,7 +4,7 @@ name: dep-vet
 #
 #   jobs:
 #     dep-vet:
-#       uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@main
+#       uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.6.0
 #       permissions:
 #         contents: read
 #         pull-requests: write
@@ -16,8 +16,8 @@ name: dep-vet
 #
 # Set `upload_sarif: true` and grant `security-events: write` to also upload a
 # SARIF report of the whole lockfile to code scanning, so findings annotate the
-# PR and stay visible after merge. It is opt-in because the full-tree audit
-# costs more than the diff.
+# PR and stay visible after merge. The upload runs in its own job with that
+# permission; it is opt-in because the full-tree audit costs more than the diff.
 
 on:
   workflow_call:
@@ -52,6 +52,17 @@ jobs:
         with:
           # `dep-vet lock` reads the base revision with `git show`.
           fetch-depth: 0
+
+      # A warm HTTP cache turns a repeat audit from ~47s into ~1s. The key
+      # follows the lockfile, so a changed dependency list starts cold and a
+      # policy-only change reuses it.
+      - name: Cache dep-vet HTTP responses
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/dep-vet
+          key: dep-vet-${{ runner.os }}-${{ inputs.ref }}-${{ hashFiles(inputs.lockfile) }}
+          restore-keys: |
+            dep-vet-${{ runner.os }}-${{ inputs.ref }}-
 
       - name: Install dep-vet
         env:

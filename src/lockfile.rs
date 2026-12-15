@@ -258,6 +258,8 @@ pub enum LockError {
     Malformed(String),
     #[error("git failed: {0}")]
     Git(String),
+    #[error("base ref '{0}' was not found in this clone; run git fetch or pass --base <ref>")]
+    MissingRef(String),
     #[error("{0} is not inside a git repository, so there is no base revision to compare against")]
     NotInRepository(String),
     #[error("{}", unsupported_format_message(.0))]
@@ -415,13 +417,54 @@ pub fn added_with_sources(
     added
 }
 
-/// Walks up from `start` looking for a `package-lock.json`, the way npm does.
+/// Walks up from `start` looking for any supported lockfile. Within one
+/// directory the [`LOCKFILES`] order decides (npm first), and a
+/// `*requirements*.txt` file comes after the named lockfiles.
 pub fn nearest(start: &Path) -> Option<std::path::PathBuf> {
     let start = start.canonicalize().ok()?;
-    start
-        .ancestors()
-        .map(|directory| directory.join("package-lock.json"))
-        .find(|candidate| candidate.is_file())
+    for directory in start.ancestors() {
+        for (name, _) in LOCKFILES {
+            let candidate = directory.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(directory) {
+            let mut requirements: Vec<std::path::PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_file())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.ends_with(".txt") && name.contains("requirement"))
+                })
+                .collect();
+            requirements.sort();
+            if let Some(first) = requirements.into_iter().next() {
+                return Some(first);
+            }
+        }
+    }
+    None
+}
+
+/// The default base for `lock`: the repository's `origin/HEAD` (for example
+/// `origin/main`) when a clone knows it, otherwise `HEAD`. Hard-coding `main`
+/// made the default fail on every `master`/`trunk` repository.
+pub fn default_base(lockfile: &Path) -> String {
+    let directory = lockfile
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    git(
+        directory,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .ok()
+    .map(|name| name.trim().to_string())
+    .filter(|name| !name.is_empty())
+    .unwrap_or_else(|| "HEAD".to_string())
 }
 
 /// Reads the same lockfile at a git revision, so the diff needs no second
@@ -439,6 +482,9 @@ pub fn at_ref(lockfile: &Path, git_ref: &str) -> Result<LockContents, LockError>
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    if !ref_exists(directory, git_ref)? {
+        return Err(LockError::MissingRef(git_ref.to_string()));
+    }
     let root = git(directory, &["rev-parse", "--show-toplevel"])?;
     // Canonicalize the root too: `git rev-parse` may print a Windows short
     // path (`RUNNER~1`) or a macOS `/var` alias, while canonicalize resolves
@@ -477,6 +523,35 @@ fn git_path(path: &Path) -> String {
         })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// Whether `name` resolves to a commit in `directory`. Distinguishes a missing
+/// base ref (exit 3 with advice) from a broken git invocation.
+fn ref_exists(directory: &Path, name: &str) -> Result<bool, LockError> {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{name}^{{commit}}"),
+        ])
+        .current_dir(directory);
+    for variable in GIT_ENV_TO_CLEAR {
+        command.env_remove(variable);
+    }
+    let output = command
+        .output()
+        .map_err(|error| LockError::Git(format!("could not run git: {error}")))?;
+    if output.status.success() {
+        return Ok(true);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("not a git repository") {
+        return Err(LockError::NotInRepository(directory.display().to_string()));
+    }
+    Ok(false)
 }
 
 /// Repo-pointer variables a surrounding git process (a hook exports

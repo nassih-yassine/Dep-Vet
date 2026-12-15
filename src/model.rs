@@ -21,6 +21,8 @@ pub enum SpecError {
     TooLong,
     #[error("package name contains characters the registry does not allow: {0}")]
     InvalidName(String),
+    #[error("version or tag is empty")]
+    EmptyVersion,
     #[error("version or tag contains characters dep-vet will not send to the registry: {0}")]
     InvalidVersion(String),
     #[error("dep-vet needs an exact PyPI version: write {0}==<version>, not a range")]
@@ -318,7 +320,10 @@ fn validate_version(version: &str) -> Result<String, SpecError> {
     let trimmed = version.trim();
     let allowed =
         |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '-' | '+' | '^' | '!');
-    if trimmed.is_empty() || !trimmed.chars().all(allowed) {
+    if trimmed.is_empty() {
+        return Err(SpecError::EmptyVersion);
+    }
+    if !trimmed.chars().all(allowed) {
         return Err(SpecError::InvalidVersion(version.to_string()));
     }
     Ok(trimmed.to_string())

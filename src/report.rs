@@ -1227,6 +1227,7 @@ pub fn render_mcp_config_json(
         servers: usize,
         #[serde(serialize_with = "serialize_findings")]
         findings: &'a [crate::model::Finding],
+        not_checked: &'a [String],
         verdict: Severity,
         exit_code: u8,
     }
@@ -1235,6 +1236,7 @@ pub fn render_mcp_config_json(
         files: &report.files,
         servers: report.servers,
         findings: &report.findings,
+        not_checked: &report.not_checked,
         verdict: report.verdict(),
         exit_code: report.exit_code(),
     })
@@ -1298,6 +1300,9 @@ pub fn render_mcp_config_human(report: &crate::mcp_config::McpConfigReport, colo
             out.push('\n');
         }
     }
+    if !report.not_checked.is_empty() {
+        out.push_str(&format!("  scope: {}\n\n", report.not_checked.join("; ")));
+    }
     let verdict = report.verdict();
     out.push_str(&format!(
         "  {}\n",
@@ -1318,6 +1323,7 @@ pub fn render_workflows_json(
         files: &'a [String],
         #[serde(serialize_with = "serialize_findings")]
         findings: &'a [crate::model::Finding],
+        not_checked: &'a [String],
         verdict: Severity,
         exit_code: u8,
     }
@@ -1325,6 +1331,7 @@ pub fn render_workflows_json(
     serde_json::to_string_pretty(&Json {
         files: &report.files,
         findings: &report.findings,
+        not_checked: &report.not_checked,
         verdict: report.verdict(),
         exit_code: report.exit_code(),
     })
@@ -1385,6 +1392,9 @@ pub fn render_workflows_human(report: &crate::workflows::WorkflowReport, color: 
             }
             out.push('\n');
         }
+    }
+    if !report.not_checked.is_empty() {
+        out.push_str(&format!("  scope: {}\n\n", report.not_checked.join("; ")));
     }
     let verdict = report.verdict();
     out.push_str(&format!(

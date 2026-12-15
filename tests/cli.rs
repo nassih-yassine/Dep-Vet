@@ -4244,13 +4244,141 @@ fn help_groups_ecosystems_and_automation() {
         .clone();
     let npm = String::from_utf8_lossy(&npm);
     assert!(npm.contains("Global options:"), "{npm}");
-    for flag in ["--no-cache", "--config", "--jobs", "--fail-on"] {
+    for flag in ["--no-cache", "--config", "--no-local", "--fail-on"] {
         assert_eq!(
             npm.matches(flag).count(),
             1,
             "{flag} must be printed once:\n{npm}"
         );
     }
+
+    let audit = dep_vet()
+        .args(["audit", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let audit = String::from_utf8_lossy(&audit);
+    for flag in ["--no-cache", "--config", "--jobs", "--fail-on"] {
+        assert_eq!(
+            audit.matches(flag).count(),
+            1,
+            "{flag} must be printed once:\n{audit}"
+        );
+    }
+}
+
+#[test]
+fn top_level_help_shows_value_names_possible_values_and_version() {
+    let output = binary()
+        .args(["--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    for expected in [
+        "-V, --version",
+        "--config <PATH>",
+        "--jobs <N>",
+        "--fail-on <FAIL_ON>",
+        "possible values: info, warn, high",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}:\n{text}");
+    }
+}
+
+#[test]
+fn subcommand_help_hides_flags_the_command_rejects() {
+    let output = binary()
+        .args(["fix", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let fix = String::from_utf8(output).unwrap();
+    assert!(!fix.contains("--fail-on"), "{fix}");
+    assert!(!fix.contains("--no-local"), "{fix}");
+
+    let output = binary()
+        .args(["tree", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let tree = String::from_utf8(output).unwrap();
+    assert!(!tree.contains("--fail-on"), "{tree}");
+    assert!(!tree.contains("--jobs"), "{tree}");
+
+    let output = binary()
+        .args(["hook", "install", "--help"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let hook = String::from_utf8(output).unwrap();
+    assert!(hook.contains("claude or git"), "{hook}");
+}
+
+#[test]
+fn inspect_input_errors_say_what_to_pass() {
+    binary()
+        .args(["inspect", "npm", "lodash"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains(
+            "inspect needs an exact version, e.g. dep-vet inspect npm lodash@<version>",
+        ));
+
+    binary()
+        .args(["inspect", "cargo", "serde@1.0.0"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("crates"))
+        .stderr(predicate::str::contains("unknown ecosystem"));
+
+    dep_vet()
+        .args(["npm", "express@"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("version or tag is empty"));
+}
+
+#[test]
+fn default_lockfile_discovery_finds_non_npm_lockfiles() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("Cargo.lock"),
+        r#"version = 3
+
+[[package]]
+name = "serde"
+version = "1.0.229"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#,
+    )
+    .unwrap();
+    let output = dep_vet()
+        .current_dir(directory.path())
+        .args(["sbom", "--format", "cyclonedx"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let components = value["components"].as_array().unwrap();
+    assert!(
+        components
+            .iter()
+            .any(|component| component["purl"] == "pkg:cargo/serde@1.0.229"),
+        "{value}"
+    );
 }
 
 #[test]
@@ -5041,7 +5169,61 @@ fn lock_reports_a_missing_base_revision() {
         .args(["lock", "package-lock.json", "--base", "no-such-ref"])
         .assert()
         .code(3)
-        .stderr(predicate::str::contains("git failed"));
+        .stderr(predicate::str::contains(
+            "base ref 'no-such-ref' was not found in this clone",
+        ))
+        .stderr(predicate::str::contains("git fetch"))
+        .stderr(predicate::str::contains("--base <ref>"));
+}
+
+#[test]
+fn lock_defaults_to_origin_head_when_base_is_omitted() {
+    let repo = Repo::new();
+    repo.write("package-lock.json", &lockfile_json(&[("express", "5.1.0")]));
+    repo.commit("base");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write(
+        "package-lock.json",
+        &lockfile_json(&[("express", "5.1.0"), ("clean-pkg", "1.0.0")]),
+    );
+    repo.commit("add package");
+
+    let registry = registry_with(&[PackageFixture::clean("clean-pkg")], None);
+    registry
+        .command()
+        .current_dir(repo.path())
+        .args(["lock", "package-lock.json"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("1 new package"))
+        .stdout(predicate::str::contains("origin/main"));
+}
+
+#[test]
+fn lock_falls_back_to_head_when_there_is_no_origin_head() {
+    let repo = Repo::new();
+    repo.write("package-lock.json", &lockfile_json(&[("express", "5.1.0")]));
+    repo.commit("base");
+    repo.write(
+        "package-lock.json",
+        &lockfile_json(&[("express", "5.1.0"), ("clean-pkg", "1.0.0")]),
+    );
+
+    let registry = registry_with(&[PackageFixture::clean("clean-pkg")], None);
+    registry
+        .command()
+        .current_dir(repo.path())
+        .args(["lock", "package-lock.json"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("vs HEAD"))
+        .stdout(predicate::str::contains("1 new package"));
 }
 
 #[test]
@@ -8692,6 +8874,26 @@ fn audit_reads_deno_lock_and_audits_jsr_entries() {
     assert_eq!(value["errors"].as_array().unwrap().len(), 0);
 }
 
+#[test]
+fn watch_of_a_bad_lockfile_exits_before_watching() {
+    let directory = tempfile::tempdir().unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["watch", "nope.lock"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("no such file"))
+        .stdout(predicate::str::is_empty());
+
+    std::fs::write(directory.path().join("package-lock.json"), "{ not json").unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["watch", "package-lock.json"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("watching").not());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn watch_reruns_after_the_lockfile_changes() {
@@ -8746,8 +8948,9 @@ fn watch_reruns_after_the_lockfile_changes() {
         }
     }
 
-    wait_for(&receiver, "watching");
+    // The first audit runs before the watch banner is printed.
     wait_for(&receiver, "(exit ");
+    wait_for(&receiver, "watching");
     std::fs::write(
         &lockfile,
         format!("{}\n", lockfile_json(&[("clean-pkg", "1.0.0")])),
@@ -9895,14 +10098,25 @@ fn workflows_scan_takes_an_explicit_file() {
 }
 
 #[test]
-fn workflows_scan_of_a_missing_path_is_a_tool_error() {
+fn workflows_scan_of_a_missing_explicit_path_is_a_tool_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("nope");
+    dep_vet()
+        .args(["workflows", missing.to_str().unwrap()])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("not a file or directory"));
+}
+
+#[test]
+fn workflows_scan_without_a_default_directory_is_clean_and_says_nothing_to_scan() {
     let directory = tempfile::tempdir().unwrap();
     dep_vet()
         .current_dir(directory.path())
         .args(["workflows"])
         .assert()
-        .code(3)
-        .stderr(predicate::str::contains(".github/workflows"));
+        .code(0)
+        .stdout(predicate::str::contains("no .yml or .yaml files"));
 }
 
 #[test]
@@ -9913,6 +10127,65 @@ fn workflows_scan_of_an_empty_directory_is_clean() {
         .assert()
         .code(0)
         .stdout(predicate::str::contains("no .yml or .yaml files"));
+}
+
+#[test]
+fn both_scanners_state_the_scope_they_cannot_cover() {
+    let directory = tempfile::tempdir().unwrap();
+    let workflows = directory.path().join(".github").join("workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    std::fs::write(workflows.join("ci.yml"), "name: ci\non: push\njobs: {}\n").unwrap();
+    std::fs::write(
+        directory.path().join(".mcp.json"),
+        r#"{"mcpServers":{"local":{"command":"node","args":["server.js"]}}}"#,
+    )
+    .unwrap();
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["workflows"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("zizmor"))
+        .stdout(predicate::str::contains("text pass only"));
+    let output = dep_vet()
+        .current_dir(directory.path())
+        .args(["workflows", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["not_checked"][0]
+            .as_str()
+            .is_some_and(|scope| scope.contains("text pass only")),
+        "{value}"
+    );
+
+    dep_vet()
+        .current_dir(directory.path())
+        .args(["mcp-config"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("servers are never started"))
+        .stdout(predicate::str::contains("text pass only"));
+    let output = dep_vet()
+        .current_dir(directory.path())
+        .args(["mcp-config", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["not_checked"][0]
+            .as_str()
+            .is_some_and(|scope| scope.contains("servers are never started")),
+        "{value}"
+    );
 }
 
 const UNSAFE_MCP_CONFIG: &str = r#"{

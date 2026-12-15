@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **CLI dead ends closed.** `watch` validates the lockfile and ends with exit
+  `3` before printing "watching" when the first audit fails; later failures
+  say "audit failed; still watching". `lock` defaults to `origin/HEAD` (or
+  `HEAD`) instead of hard-coding `main`, and a missing ref names the ref with
+  `git fetch` / `--base` advice. `tree`, `sbom`, and `watch` share one nearest
+  lockfile resolver over every supported format. A missing default
+  `.github/workflows` directory is exit `0` ("nothing to scan"); explicit
+  missing paths stay exit `3`.
+- **Help and error wording match the code.** Top-level `--help` prints value
+  names, possible values, and `-V, --version`; subcommand help no longer
+  advertises `--fail-on`, `--jobs`, or `--no-local` where they do nothing;
+  `hook install`/`uninstall` name both `claude` and `git`; `inspect` without a
+  version says what to pass, an unknown ecosystem lists the accepted names,
+  and an empty version says it is empty.
+- **Both scans state their scope.** Workflow and MCP config reports carry
+  `not_checked` in JSON and a `scope:` footer in human output (text pass only;
+  workflow semantics are not evaluated; MCP servers are never started).
+- **CI and release automation.** The reusable workflow caches
+  `~/.cache/dep-vet`; `server.json` is back at the crate version (`1.6.0`).
 - **Trust fixes from the repo scan.** The first-run hint now shows
   `guard --check -- npm install x` (without `--check` guard only parses and
   says so instead of printing a fake `INFO (exit 3)` verdict); incomplete

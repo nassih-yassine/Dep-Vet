@@ -98,7 +98,7 @@ pub enum HookAction {
 
     /// Merge the hook into Claude settings
     Install {
-        /// Hook target (claude)
+        /// Hook target: claude or git
         target: String,
 
         /// Project settings: .claude/settings.json
@@ -120,7 +120,7 @@ pub enum HookAction {
 
     /// Remove the hook from Claude settings
     Uninstall {
-        /// Hook target (claude)
+        /// Hook target: claude or git
         target: String,
 
         /// Project settings: .claude/settings.json
@@ -292,7 +292,7 @@ pub enum Command {
 
     /// Re-audit a lockfile every time it changes on disk
     Watch {
-        /// Lockfile to watch (default: nearest package-lock.json)
+        /// Lockfile to watch (default: nearest supported lockfile)
         lockfile: Option<std::path::PathBuf>,
     },
 
@@ -395,7 +395,7 @@ pub enum Command {
         /// Ecosystem: npm, pypi, crates, go, jsr, gem, nuget, maven, composer, pub
         ecosystem: String,
 
-        /// Package with optional exact version: lodash@4.17.20
+        /// Package with an exact version: lodash@4.17.20
         package: String,
 
         /// Print machine-readable JSON instead of a human report
@@ -466,14 +466,74 @@ pub enum Command {
         /// Lockfile to read: package-lock.json, Cargo.lock, uv.lock, pnpm-lock.yaml, …
         lockfile: std::path::PathBuf,
 
-        /// Git revision to compare against
-        #[arg(long, default_value = "main")]
-        base: String,
+        /// Git revision to compare against (default: origin's default branch, else HEAD)
+        #[arg(long)]
+        base: Option<String>,
 
         /// Print machine-readable JSON instead of a human report
         #[arg(long)]
         json: bool,
     },
+}
+
+/// The clap command tree with help scoped to what each subcommand honours.
+/// Global flags stay parseable everywhere (main rejects them where they would
+/// be ignored); they are hidden from the help of commands that do not use
+/// them, so a copied `--help` line cannot fail.
+pub fn command() -> clap::Command {
+    let mut command = <Cli as clap::CommandFactory>::command();
+    command.build();
+    let names: Vec<String> = command
+        .get_subcommands()
+        .filter(|sub| {
+            sub.get_arguments()
+                .any(|arg| arg.get_id().as_str() == "fail_on")
+        })
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    for name in names {
+        let honours_fail_on = matches!(
+            name.as_str(),
+            "audit"
+                | "lock"
+                | "npm"
+                | "pypi"
+                | "crates"
+                | "go"
+                | "jsr"
+                | "gem"
+                | "nuget"
+                | "maven"
+                | "composer"
+                | "pub"
+        );
+        let uses_jobs = matches!(
+            name.as_str(),
+            "audit" | "lock" | "watch" | "guard" | "mcp" | "fix"
+        );
+        let uses_local = name == "npm";
+        let mut hide: Vec<&str> = Vec::new();
+        if !honours_fail_on {
+            hide.push("fail_on");
+        }
+        if !uses_jobs {
+            hide.push("jobs");
+        }
+        if !uses_local {
+            hide.push("no_local");
+        }
+        if hide.is_empty() {
+            continue;
+        }
+        command = command.mut_subcommand(&name, move |sub| {
+            let mut sub = sub;
+            for id in &hide {
+                sub = sub.mut_arg(*id, |arg| arg.hide(true));
+            }
+            sub
+        });
+    }
+    command
 }
 
 impl Cli {
@@ -905,7 +965,7 @@ mod tests {
                 json,
             } => {
                 assert_eq!(lockfile, std::path::PathBuf::from("package-lock.json"));
-                assert_eq!(base, "main");
+                assert_eq!(base, None);
                 assert!(!json);
             }
             _ => panic!("expected lock command"),
@@ -925,7 +985,7 @@ mod tests {
         .unwrap();
         match cli.command {
             Command::Lock { base, json, .. } => {
-                assert_eq!(base, "origin/main");
+                assert_eq!(base.as_deref(), Some("origin/main"));
                 assert!(json);
             }
             _ => panic!("expected lock command"),
