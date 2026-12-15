@@ -21,6 +21,8 @@
   workflow semantics are not evaluated; MCP servers are never started).
 - **CI and release automation.** The reusable workflow caches
   `~/.cache/dep-vet`; `server.json` is back at the crate version (`1.6.0`).
+  The weekly seed guard compares name sets rather than line positions, so
+  download-order churn no longer fails the refresh before its PR opens.
 - **Trust fixes from the repo scan.** The first-run hint now shows
   `guard --check -- npm install x` (without `--check` guard only parses and
   says so instead of printing a fake `INFO (exit 3)` verdict); incomplete
