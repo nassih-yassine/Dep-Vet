@@ -330,6 +330,21 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "vet_manifest",
+            "description": "Vet every dependency declared by an npm package.json before a lockfile exists. Resolves declared ranges and their transitive tree from registry metadata, audits each resolved version, and reports unresolved or non-registry specs as not checked. Read-only: nothing is installed or executed. An incomplete check reports 3 and sets isError.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["manifest"],
+                "properties": {
+                    "manifest": {
+                        "type": "string",
+                        "description": "Path to an npm package.json, relative to the working directory and inside it."
+                    }
+                }
+            }
+        },
+        {
             "name": "scan_workflows",
             "description": "Scan GitHub Actions workflow files for supply-chain risks: unpinned actions, script injection, curl-pipe-shell, secrets in logs. The path must be inside the working directory.",
             "inputSchema": {
@@ -596,13 +611,14 @@ mod tests {
     fn tools_are_strict_schemas() {
         let tools = tools();
         let list = tools["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 7);
+        assert_eq!(list.len(), 8);
         for expected in [
             "vet_package",
             "vet_command",
             "vet_fix",
             "vet_lockfile_change",
             "vet_lockfile",
+            "vet_manifest",
             "scan_workflows",
             "scan_mcp_config",
         ] {

@@ -13,7 +13,10 @@ use dep_vet::lockfile;
 use dep_vet::model::{
     AuditReport, Ecosystem, LockFetchError, LockReport, PackageReport, PackageSpec,
 };
-use dep_vet::report::{render_audit_human_full, render_audit_json_with};
+use dep_vet::report::{
+    render_audit_human_full, render_audit_json_with, render_manifest_human_full,
+    render_manifest_json_with,
+};
 
 pub fn audit_intent(
     auditor: &Auditor,
@@ -129,7 +132,12 @@ pub fn run_audit(
     let destination = output_options.destination;
     let baseline_path = baseline_args.read;
     let write_baseline = baseline_args.write;
-    let mut report = audit_report(auditor, allowlist, path, jobs)?;
+    let manifest = is_manifest_path(path)?;
+    let mut report = if manifest {
+        audit_manifest_report(auditor, allowlist, path, jobs)?
+    } else {
+        audit_report(auditor, allowlist, path, jobs)?
+    };
     let now = now_seconds();
     if let Some(record) = write_baseline {
         let snapshot = dep_vet::baseline::Baseline::from_reports(&report.packages, now);
@@ -166,12 +174,20 @@ pub fn run_audit(
             // A report written to a file outlives the terminal; ANSI escapes
             // there corrupt grep/less and archived output.
             let color = use_color(cli) && destination.is_none();
-            human(
-                cli,
-                render_audit_human_full(&report, color, fail_on, cli.verbose),
-            )
+            let rendered = if manifest {
+                render_manifest_human_full(&report, color, fail_on, cli.verbose)
+            } else {
+                render_audit_human_full(&report, color, fail_on, cli.verbose)
+            };
+            human(cli, rendered)
         }
-        OutputFormat::Json => render_audit_json_with(&report, fail_on)?,
+        OutputFormat::Json => {
+            if manifest {
+                render_manifest_json_with(&report, fail_on)?
+            } else {
+                render_audit_json_with(&report, fail_on)?
+            }
+        }
         OutputFormat::Sarif => dep_vet::sarif::render_with(&report, fail_on)?,
     };
     if let Some(destination) = destination {
@@ -237,6 +253,113 @@ pub fn audit_report(
         packages: reports,
         errors,
         notes: contents.notes,
+    })
+}
+
+/// Whether `path` is an npm `package.json` manifest rather than a lockfile.
+/// Missing paths and directories keep their normal lockfile errors.
+pub fn is_manifest_path(path: &std::path::Path) -> Result<bool, lockfile::LockError> {
+    match lockfile::detect_existing(path) {
+        Ok(_) => Ok(false),
+        Err(lockfile::LockError::Manifest(_)) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+/// Vet every dependency a `package.json` declares: resolve the ranges and the
+/// transitive tree through the planner, then audit every resolved version.
+/// Unresolved specs stay in `errors` (not checked, never clean).
+pub fn audit_manifest_report(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    path: &std::path::Path,
+    jobs: usize,
+) -> anyhow::Result<AuditReport> {
+    auditor.start_deadline(AUDIT_BUDGET);
+    let manifest = dep_vet::manifest::read_npm(path)?;
+    let plan = auditor.resolve_manifest(&manifest, jobs);
+    let packages: Vec<lockfile::LockedPackage> = plan
+        .nodes
+        .iter()
+        .map(|node| lockfile::LockedPackage::new(node.name.clone(), node.version.clone()))
+        .collect();
+    let now = now_seconds();
+    let (mut reports, mut errors) =
+        audit_packages(auditor, Ecosystem::Npm, &packages, &[], now, true, jobs);
+    for entry in &plan.unresolved {
+        let package = format!("{}@{}", entry.name, entry.range);
+        let message = if entry.from == "package.json" {
+            entry.reason.clone()
+        } else {
+            format!("required by {}: {}", entry.from, entry.reason)
+        };
+        errors.push(LockFetchError { package, message });
+    }
+    if plan.truncated {
+        errors.push(LockFetchError {
+            package: "dependency tree".to_string(),
+            message: format!(
+                "resolution was truncated at {} packages or {} levels; the report is incomplete",
+                dep_vet::plan::MAX_NODES,
+                dep_vet::plan::MAX_DEPTH
+            ),
+        });
+    }
+    let names: std::collections::HashMap<&str, &str> = plan
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.name.as_str()))
+        .collect();
+    let graph = dep_vet::graph::DependencyGraph {
+        nodes: plan
+            .nodes
+            .iter()
+            .map(|node| dep_vet::graph::DependencyNode {
+                name: node.name.clone(),
+                version: node.version.clone(),
+                path: node.id.clone(),
+                direct: node.direct,
+                dev: false,
+                optional: node.optional,
+            })
+            .collect(),
+        edges: plan
+            .edges
+            .iter()
+            .filter_map(|edge| {
+                let name = names.get(edge.to.as_str())?.to_string();
+                Some(dep_vet::graph::DependencyEdge {
+                    from: edge.from.clone(),
+                    to: edge.to.clone(),
+                    name,
+                    kind: match edge.kind {
+                        dep_vet::plan::PlanEdgeKind::Normal => dep_vet::graph::EdgeKind::Normal,
+                        dep_vet::plan::PlanEdgeKind::Optional => dep_vet::graph::EdgeKind::Optional,
+                        dep_vet::plan::PlanEdgeKind::Peer => dep_vet::graph::EdgeKind::Peer,
+                    },
+                })
+            })
+            .collect(),
+        roots: plan
+            .nodes
+            .iter()
+            .filter(|node| node.direct)
+            .map(|node| node.id.clone())
+            .collect(),
+        unresolved: Vec::new(),
+    };
+    dep_vet::graph::attach_dependency_paths(&graph, &mut reports);
+    for package in &mut reports {
+        allowlist.apply_at(package, now);
+    }
+    Ok(AuditReport {
+        lockfile: path.display().to_string(),
+        packages: reports,
+        errors,
+        notes: vec![
+            "versions were resolved from package.json ranges, not from a lockfile; nothing was installed"
+                .to_string(),
+        ],
     })
 }
 

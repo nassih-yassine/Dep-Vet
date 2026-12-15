@@ -2,28 +2,56 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/nassih-yassine/Dep-Vet/schema/report.schema.json",
   "title": "dep-vet audit report",
-  "description": "Output of `dep-vet audit <lockfile> --format json`. Fields may be added for new ecosystems or signals; existing fields are not removed or renamed within a major version. Consumers should ignore unknown keys. `verdict` is the worst severity found and `exit_code` is what the process returned.",
+  "description": "Output of `dep-vet audit <lockfile|package.json> --format json`. Fields may be added for new ecosystems or signals; existing fields are not removed or renamed within a major version. Consumers should ignore unknown keys. `verdict` is the worst severity found and `exit_code` is what the process returned.",
   "type": "object",
   "required": [
-    "lockfile",
     "packages",
     "errors",
     "verdict",
     "exit_code"
   ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "manifest"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "manifest"
+        ]
+      },
+      "else": {
+        "required": [
+          "lockfile"
+        ]
+      }
+    }
+  ],
   "properties": {
     "kind": {
       "type": "string",
-      "description": "Which envelope this is: package, audit, or lock.",
+      "description": "Which envelope this is: package, audit, lock, or manifest.",
       "enum": [
         "package",
         "audit",
-        "lock"
+        "lock",
+        "manifest"
       ]
     },
     "lockfile": {
       "type": "string",
       "description": "Path as it was given on the command line."
+    },
+    "manifest": {
+      "type": "string",
+      "description": "Path to the npm package.json for a manifest audit; replaces lockfile when kind is manifest."
     },
     "packages": {
       "type": "array",

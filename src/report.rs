@@ -760,6 +760,76 @@ pub fn render_lock_human_with(report: &LockReport, color: bool, fail_on: Severit
     })
 }
 
+/// Manifest audits resolve npm ranges rather than reading pinned versions, so
+/// their envelope names the manifest instead of a lockfile and marks the kind.
+pub fn render_manifest_json(report: &AuditReport) -> Result<String, serde_json::Error> {
+    render_manifest_json_with(report, Severity::Warn)
+}
+
+pub fn render_manifest_json_with(
+    report: &AuditReport,
+    fail_on: Severity,
+) -> Result<String, serde_json::Error> {
+    #[derive(Serialize)]
+    struct Json<'a> {
+        kind: &'static str,
+        manifest: &'a str,
+        packages: &'a [PackageReport],
+        errors: &'a [crate::model::LockFetchError],
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        notes: &'a Vec<String>,
+        verdict: Severity,
+        exit_code: u8,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unofficial_registry: bool,
+    }
+
+    serde_json::to_string_pretty(&Json {
+        kind: "manifest",
+        manifest: &report.lockfile,
+        packages: &report.packages,
+        errors: &report.errors,
+        notes: &report.notes,
+        verdict: report.verdict(),
+        exit_code: report.exit_code_with(fail_on),
+        unofficial_registry: crate::netpolicy::insecure_active(),
+    })
+}
+
+pub fn render_manifest_human(report: &AuditReport, color: bool) -> String {
+    render_manifest_human_full(report, color, Severity::Warn, false)
+}
+
+pub fn render_manifest_human_full(
+    report: &AuditReport,
+    color: bool,
+    fail_on: Severity,
+    verbose: bool,
+) -> String {
+    render_tree(TreeView {
+        verbose,
+        list_all: verbose,
+        header: format!(
+            "{} (manifest dependencies resolved from declared ranges)",
+            report.lockfile
+        ),
+        empty: if report.errors.is_empty() {
+            "package.json declares no dependencies".to_string()
+        } else {
+            "no dependency could be checked".to_string()
+        },
+        noun: "package audited",
+        plural: "packages audited",
+        packages: &report.packages,
+        errors: &report.errors,
+        notes: &report.notes,
+        verdict: report.verdict(),
+        exit_code: report.exit_code_with(fail_on),
+        fail_on,
+        color,
+    })
+}
+
 pub fn render_audit_json(report: &AuditReport) -> Result<String, serde_json::Error> {
     render_audit_json_with(report, Severity::Warn)
 }
