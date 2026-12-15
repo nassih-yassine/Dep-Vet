@@ -96,16 +96,30 @@ pub enum HookAction {
         strict: bool,
     },
 
-    /// Merge the hook into Claude settings
+    /// Serve a Codex PreToolUse hook on stdin
+    Codex {
+        /// Deny warnings and unchecked installs instead of warning/allowing
+        #[arg(long)]
+        strict: bool,
+    },
+
+    /// Serve a Cursor shell-execution hook on stdin
+    Cursor {
+        /// Deny warnings and unchecked commands instead of asking/allowing
+        #[arg(long)]
+        strict: bool,
+    },
+
+    /// Merge the hook into an agent's settings
     Install {
-        /// Hook target (claude)
+        /// Hook target (claude, codex, cursor, git, opencode)
         target: String,
 
-        /// Project settings: .claude/settings.json
+        /// Project settings (for example .claude/settings.json)
         #[arg(long)]
         project: bool,
 
-        /// User settings: ~/.claude/settings.json
+        /// User settings (for example ~/.claude/settings.json)
         #[arg(long)]
         user: bool,
 
@@ -118,16 +132,16 @@ pub enum HookAction {
         write: bool,
     },
 
-    /// Remove the hook from Claude settings
+    /// Remove the hook from an agent's settings
     Uninstall {
-        /// Hook target (claude)
+        /// Hook target (claude, codex, cursor, git, opencode)
         target: String,
 
-        /// Project settings: .claude/settings.json
+        /// Project settings (for example .claude/settings.json)
         #[arg(long)]
         project: bool,
 
-        /// User settings: ~/.claude/settings.json
+        /// User settings (for example ~/.claude/settings.json)
         #[arg(long)]
         user: bool,
 
@@ -371,9 +385,19 @@ pub enum Command {
         /// Config file or directory (default: the known names in this directory)
         path: Option<std::path::PathBuf>,
 
-        /// Also scan the per-user Claude, Cursor, Windsurf, VS Code, and Cline configs
+        /// Also scan the per-user Claude, Cursor, Windsurf, VS Code, Cline, Gemini, and Codex configs
         #[arg(long)]
         user: bool,
+
+        /// Print machine-readable JSON instead of a human report
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Scan agent instruction files for hidden or injected text
+    Instructions {
+        /// File or directory (default: AGENTS.md, CLAUDE.md, GEMINI.md, and .cursor/rules here)
+        path: Option<std::path::PathBuf>,
 
         /// Print machine-readable JSON instead of a human report
         #[arg(long)]
@@ -384,6 +408,10 @@ pub enum Command {
     Workflows {
         /// Workflow file or directory (default: .github/workflows)
         path: Option<std::path::PathBuf>,
+
+        /// Do not report local actions that run after a pull request checkout
+        #[arg(long)]
+        allow_unsafe_pr_checkout: bool,
 
         /// Print machine-readable JSON instead of a human report
         #[arg(long)]
@@ -474,6 +502,20 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+
+    /// List lockfile packages whose version is behind the latest release
+    Outdated {
+        /// Lockfile to read: package-lock.json, Cargo.lock, uv.lock, pnpm-lock.yaml, …
+        lockfile: std::path::PathBuf,
+
+        /// Exit 1 when anything is outdated, 0 when current, 3 when incomplete
+        #[arg(long)]
+        check: bool,
+
+        /// Print machine-readable JSON instead of a human table
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 impl Cli {
@@ -494,6 +536,7 @@ impl Cli {
                 | Command::Watch { .. }
                 | Command::Guard { .. }
                 | Command::Mcp { .. }
+                | Command::Outdated { .. }
         )
     }
 
@@ -537,9 +580,11 @@ impl Cli {
             | Command::Pub { json, .. }
             | Command::Workflows { json, .. }
             | Command::McpConfig { json, .. }
+            | Command::Instructions { json, .. }
             | Command::Inspect { json, .. }
             | Command::Diff { json, .. }
-            | Command::Lock { json, .. } => !*json,
+            | Command::Lock { json, .. }
+            | Command::Outdated { json, .. } => !*json,
             Command::Fix { json, .. } => !*json,
             Command::Audit {
                 json,
@@ -627,6 +672,18 @@ mod tests {
         match cli.command {
             Command::Npm { json, .. } => assert!(json),
             _ => panic!("expected npm command"),
+        }
+    }
+
+    #[test]
+    fn parses_instructions_command() {
+        let cli = Cli::try_parse_from(["dep-vet", "instructions", "--json"]).unwrap();
+        match cli.command {
+            Command::Instructions { path, json } => {
+                assert!(path.is_none());
+                assert!(json);
+            }
+            _ => panic!("expected instructions command"),
         }
     }
 

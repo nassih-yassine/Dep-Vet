@@ -70,6 +70,207 @@ fn advice_report(meta: PackageMeta, advisories: Option<&AdvisoryList>) -> Packag
 }
 
 #[test]
+fn a_latest_release_older_than_five_years_is_unmaintained() {
+    let mut old = meta();
+    old.latest_version = Some(old.version.clone());
+    old.published_at = Some(NOW - UNMAINTAINED_DAYS * date::SECONDS_PER_DAY);
+    let audited = report(old, Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
+    assert_eq!(
+        finding(&audited.findings, "unmaintained").severity,
+        Severity::Info
+    );
+
+    // An old pinned version says nothing about the package's maintenance.
+    let mut pinned = meta();
+    pinned.latest_version = Some("9.0.0".to_string());
+    pinned.published_at = Some(NOW - 10 * 365 * date::SECONDS_PER_DAY);
+    let audited = report(pinned, Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
+    assert!(
+        !audited
+            .findings
+            .iter()
+            .any(|finding| finding.id == "unmaintained")
+    );
+}
+
+#[test]
+fn a_non_semver_version_is_reported_only_where_semver_is_expected() {
+    let mut odd = meta();
+    odd.version = "1.0".to_string();
+    let audited = report(odd, Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
+    assert_eq!(
+        finding(&audited.findings, "bad-semver").severity,
+        Severity::Info
+    );
+
+    // PyPI versions are PEP 440; Maven and NuGet are not semver either.
+    for ecosystem in [Ecosystem::Pypi, Ecosystem::Maven, Ecosystem::NuGet] {
+        let mut version = meta();
+        version.version = "2024.1".to_string();
+        let audited = report(version, ecosystem, None, None, &[], Profile::PYPI, NOW);
+        assert!(
+            !audited
+                .findings
+                .iter()
+                .any(|finding| finding.id == "bad-semver"),
+            "{ecosystem:?} must not be judged by semver"
+        );
+    }
+}
+
+#[test]
+fn a_go_version_is_semver_without_its_v_prefix() {
+    let mut go = meta();
+    go.version = "v1.2.3".to_string();
+    let report = report(go, Ecosystem::Go, None, None, &[], Profile::GO, NOW);
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|finding| finding.id == "bad-semver")
+    );
+}
+
+fn manifest_meta(manifest: crate::model::ManifestMetadata) -> PackageMeta {
+    let mut meta = meta();
+    meta.release.manifest = manifest;
+    meta
+}
+
+#[test]
+fn remote_dependency_specs_are_flagged() {
+    let meta = manifest_meta(crate::model::ManifestMetadata {
+        dependency_specs: vec![
+            "git+https://example.test/a.git".to_string(),
+            "https://example.test/b.tgz".to_string(),
+            "^1.2.3".to_string(),
+        ],
+        ..Default::default()
+    });
+    let report = report(meta, Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
+    let flagged = finding(&report.findings, "remote-dependency");
+    assert_eq!(flagged.severity, Severity::Warn);
+    assert!(flagged.detail.contains("git+https://example.test/a.git"));
+    assert!(flagged.detail.contains("https://example.test/b.tgz"));
+    assert!(!flagged.detail.contains("^1.2.3"));
+    assert!(
+        flagged
+            .evidence
+            .iter()
+            .any(|evidence| evidence.url.as_deref()
+                == Some("https://registry.npmjs.org/some-package"))
+    );
+}
+
+#[test]
+fn floating_dependency_specs_are_flagged() {
+    let meta = manifest_meta(crate::model::ManifestMetadata {
+        dependency_specs: vec!["*".to_string(), "latest".to_string(), "^1.0.0".to_string()],
+        ..Default::default()
+    });
+    let report = report(meta, Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
+    let flagged = finding(&report.findings, "floating-dependency");
+    assert_eq!(flagged.severity, Severity::Warn);
+    assert!(flagged.detail.contains('*'));
+    assert!(flagged.detail.contains("latest"));
+    assert!(!flagged.detail.contains("^1.0.0"));
+}
+
+#[test]
+fn a_bundled_shrinkwrap_is_flagged() {
+    let meta = manifest_meta(crate::model::ManifestMetadata {
+        shrinkwrap: true,
+        ..Default::default()
+    });
+    let report = report(meta, Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
+    assert_eq!(
+        finding(&report.findings, "shrinkwrap").severity,
+        Severity::Warn
+    );
+}
+
+#[test]
+fn a_manifest_that_disagrees_with_its_registry_entry_is_flagged() {
+    let meta = manifest_meta(crate::model::ManifestMetadata {
+        manifest_name: Some("some-other-name".to_string()),
+        manifest_version: Some("9.9.9".to_string()),
+        ..Default::default()
+    });
+    let audited = report(meta, Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
+    let flagged = finding(&audited.findings, "manifest-confusion");
+    assert_eq!(flagged.severity, Severity::High);
+    assert!(flagged.detail.contains("some-other-name"));
+    assert!(flagged.detail.contains("9.9.9"));
+
+    // A version-only disagreement cannot swap the package, but it still means
+    // the reviewed entry and the installed one may differ.
+    let meta = manifest_meta(crate::model::ManifestMetadata {
+        manifest_version: Some("9.9.9".to_string()),
+        ..Default::default()
+    });
+    let audited = report(meta, Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
+    assert_eq!(
+        finding(&audited.findings, "manifest-confusion").severity,
+        Severity::Warn
+    );
+}
+
+#[test]
+fn empty_manifest_metadata_adds_no_alerts() {
+    // Every non-npm ecosystem leaves it empty; absence must stay silent.
+    let report = report(meta(), Ecosystem::Npm, None, None, &[], Profile::NPM, NOW);
+    for id in [
+        "remote-dependency",
+        "floating-dependency",
+        "shrinkwrap",
+        "manifest-confusion",
+    ] {
+        assert!(
+            !report.findings.iter().any(|finding| finding.id == id),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn dependency_spec_classification_keeps_local_and_registry_specs_quiet() {
+    for spec in [
+        "file:../local",
+        "link:../local",
+        "workspace:*",
+        "npm:@scope/pkg@1.0.0",
+        "^1.0.0",
+        "~1.2",
+        ">=1 <2",
+    ] {
+        assert!(!is_remote_spec(spec), "{spec} is not remote");
+    }
+    for spec in [
+        "git://example.test/a",
+        "github:owner/repo",
+        "owner/repo",
+        "http://example.test/a.tgz",
+        "git@github.com:owner/repo.git",
+    ] {
+        assert!(is_remote_spec(spec), "{spec} is remote");
+    }
+
+    for spec in ["*", "x", "X", "", "latest", "next"] {
+        assert!(is_floating_spec(spec), "{spec:?} floats");
+    }
+    for spec in [
+        "^1.0.0",
+        "1.2.3",
+        "file:../x",
+        "workspace:*",
+        "npm:foo@1",
+        "git+https://example.test/a",
+    ] {
+        assert!(!is_floating_spec(spec), "{spec:?} is pinned or local");
+    }
+}
+
+#[test]
 fn advisory_advice_prefers_the_fixed_version_on_the_audited_major() {
     let mut meta = meta();
     meta.version = "2.1.0".to_string();
@@ -1380,7 +1581,7 @@ fn advisory(id: &str, severity: Severity) -> Advisory {
 #[test]
 fn advisories_become_findings_with_links() {
     let advisories = [advisory("GHSA-aaaa", Severity::High)];
-    let findings = advisory_findings(&advisories);
+    let findings = advisory_findings(&advisories, &meta());
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::High);
     assert_eq!(findings[0].id, "advisory");
@@ -1389,6 +1590,69 @@ fn advisories_become_findings_with_links() {
         findings[0].evidence[0].url.as_deref(),
         Some("https://osv.dev/vulnerability/GHSA-aaaa")
     );
+}
+
+#[test]
+fn a_malicious_advisory_is_a_known_malicious_high_with_removal_advice() {
+    let findings = advisory_findings(&[advisory("MAL-2024-1", Severity::High)], &meta());
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "known-malicious");
+    assert_eq!(findings[0].severity, Severity::High);
+    assert_eq!(findings[0].confidence(), Confidence::High);
+    assert!(
+        findings[0].detail.contains("remove"),
+        "{}",
+        findings[0].detail
+    );
+    assert!(
+        findings[0].detail.contains("Do not upgrade"),
+        "malware is not fixed by an upgrade: {}",
+        findings[0].detail
+    );
+    assert!(findings[0].evidence.iter().any(
+        |evidence| evidence.url.as_deref() == Some("https://osv.dev/vulnerability/MAL-2024-1")
+    ));
+}
+
+#[test]
+fn a_routed_private_name_cross_references_a_malicious_public_record() {
+    let mut routed = meta();
+    routed.public = crate::registry::PublicProbe::Known {
+        latest: Some("1.0.0".to_string()),
+        versions: vec!["1.0.0".to_string()],
+    };
+    routed.registry_url = "https://npm.internal.example/some-package".to_string();
+    let findings = advisory_findings(&[advisory("MAL-2024-1", Severity::High)], &routed);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "known-malicious");
+    assert_eq!(
+        findings[0].severity,
+        Severity::Info,
+        "a public MAL record cannot be a HIGH verdict on a private package"
+    );
+    assert!(findings[0].detail.contains("private registry"));
+    assert!(findings[0].evidence.iter().any(
+        |evidence| evidence.url.as_deref() == Some("https://osv.dev/vulnerability/MAL-2024-1")
+    ));
+    assert!(findings[0].evidence.iter().any(
+        |evidence| evidence.url.as_deref() == Some("https://npm.internal.example/some-package")
+    ));
+}
+
+#[test]
+fn an_unchecked_routed_name_still_says_the_public_copy_was_not_checked() {
+    let mut routed = meta();
+    routed.public = crate::registry::PublicProbe::Unchecked;
+    let findings = advisory_findings(&[advisory("MAL-2024-1", Severity::High)], &routed);
+    assert_eq!(findings[0].severity, Severity::Info);
+    assert!(findings[0].detail.contains("could not be checked"));
+}
+
+#[test]
+fn a_malicious_advisory_offers_no_upgrade() {
+    let list = list(vec![fixed_advisory("MAL-2024-1", &["1.0.1"])]);
+    let report = advice_report(meta(), Some(&list));
+    assert!(report.upgrades.is_empty(), "{:?}", report.upgrades);
 }
 
 #[test]
@@ -1514,7 +1778,7 @@ fn a_kev_listing_is_its_own_warning() {
         vendor: "Acme".to_string(),
         product: "Widget".to_string(),
     });
-    let findings = advisory_findings(&[item]);
+    let findings = advisory_findings(&[item], &meta());
     let exploited = findings
         .iter()
         .find(|finding| finding.id == "known-exploited")
@@ -1552,7 +1816,7 @@ fn epss_alone_never_escalates_an_advisory() {
         epss: 0.97,
         percentile: 0.99,
     });
-    let findings = advisory_findings(&[item]);
+    let findings = advisory_findings(&[item], &meta());
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::Info);
     assert!(
@@ -1713,6 +1977,109 @@ fn policy_age_and_download_limits_are_inclusive() {
     assert_eq!(
         finding(&report.findings, "policy-min-age").severity,
         Severity::Info
+    );
+}
+
+#[test]
+fn policy_release_age_flags_only_young_versions() {
+    let policy = crate::allowlist::Policy {
+        min_release_age_days: Some(3),
+        ..crate::allowlist::Policy::default()
+    };
+    let mut young = meta();
+    young.published_at = Some(NOW - 2 * date::SECONDS_PER_DAY);
+    let report = report_with_policy(
+        young,
+        Ecosystem::Npm,
+        None,
+        None,
+        &[],
+        Profile::NPM,
+        NOW,
+        &policy,
+    );
+    assert_eq!(
+        finding(&report.findings, "policy-min-release-age").severity,
+        Severity::Warn
+    );
+
+    let mut old = meta();
+    old.published_at = Some(NOW - 3 * date::SECONDS_PER_DAY);
+    let report = report_with_policy(
+        old,
+        Ecosystem::Npm,
+        None,
+        None,
+        &[],
+        Profile::NPM,
+        NOW,
+        &policy,
+    );
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|finding| finding.id == "policy-min-release-age"),
+        "exactly N days old is not younger than N"
+    );
+}
+
+#[test]
+fn a_missing_release_time_is_not_checked_not_young() {
+    let policy = crate::allowlist::Policy {
+        min_release_age_days: Some(3),
+        ..crate::allowlist::Policy::default()
+    };
+    let mut unknown = meta();
+    unknown.published_at = None;
+    let report = report_with_policy(
+        unknown,
+        Ecosystem::Npm,
+        None,
+        None,
+        &[],
+        Profile::NPM,
+        NOW,
+        &policy,
+    );
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|finding| finding.id == "policy-min-release-age")
+    );
+    assert!(report.not_checked.contains(&"release age"));
+}
+
+#[test]
+fn a_release_age_policy_never_gates_a_security_upgrade() {
+    let policy = crate::allowlist::Policy {
+        min_release_age_days: Some(30),
+        ..crate::allowlist::Policy::default()
+    };
+    let advisories = list(vec![fixed_advisory("GHSA-a", &["1.0.1"])]);
+    let mut young = meta();
+    young.published_at = Some(NOW - date::SECONDS_PER_DAY);
+    let report = report_with_policy(
+        young,
+        Ecosystem::Npm,
+        None,
+        Some(&advisories),
+        &[],
+        Profile::NPM,
+        NOW,
+        &policy,
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.id == "policy-min-release-age")
+    );
+    assert_eq!(
+        report.upgrades[0].recommended.as_deref(),
+        Some("1.0.1"),
+        "a security target must never be gated by release age"
     );
 }
 

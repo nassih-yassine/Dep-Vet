@@ -5,9 +5,11 @@
 //! upgrade command rather than guessed at.
 
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 
+use base64::Engine as _;
 use serde::Deserialize;
 
 /// A lockfile from a scanned repository is untrusted input. Real ones are a
@@ -15,10 +17,188 @@ use serde::Deserialize;
 /// the parser can reject it.
 pub const MAX_LOCKFILE_BYTES: u64 = 128 * 1024 * 1024;
 
+/// One artifact digest a lockfile recorded for a package.
+///
+/// The algorithm is normalised to lowercase (`sha256`, `sha512`) and the digest
+/// is lowercase hex, whatever form the lockfile used (SRI base64, `sha256:hex`,
+/// or a bare Cargo checksum). A digest that does not decode, or whose length
+/// does not match its algorithm, is dropped: a checksum is never invented.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LockHash {
+    pub algorithm: String,
+    pub digest: String,
+}
+
+/// A package the lockfile resolved.
+///
+/// Identity is `name@version` only. `hashes` is provenance recorded for the
+/// SBOM, and deliberately does not participate in equality, ordering or the
+/// lock diff: re-hashing the same package is not a new dependency, and the
+/// audit checks `name@version` at the registry, not the lockfile's bytes.
+/// npm same-version tarball swaps are still caught by [`LockContents::sources`]
+/// through [`added_with_sources`]; for other formats a hash-only change is not
+/// a diff event.
+#[derive(Debug, Clone)]
 pub struct LockedPackage {
     pub name: String,
     pub version: String,
+    /// Artifact digests the lockfile recorded, sorted and deduplicated.
+    /// Empty means the format carried none: not checked, never clean.
+    pub hashes: Vec<LockHash>,
+}
+
+impl LockedPackage {
+    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            hashes: Vec::new(),
+        }
+    }
+
+    pub fn with_hashes(mut self, hashes: Vec<LockHash>) -> Self {
+        self.hashes = hashes;
+        self.hashes.sort();
+        self.hashes.dedup();
+        self
+    }
+
+    /// Union two digest lists without duplicating an algorithm/digest pair.
+    fn merge_hashes(&mut self, hashes: Vec<LockHash>) {
+        self.hashes.extend(hashes);
+        self.hashes.sort();
+        self.hashes.dedup();
+    }
+}
+
+impl PartialEq for LockedPackage {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.version == other.version
+    }
+}
+
+impl Eq for LockedPackage {}
+
+impl PartialOrd for LockedPackage {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for LockedPackage {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.name
+            .cmp(&other.name)
+            .then_with(|| self.version.cmp(&other.version))
+    }
+}
+
+impl Hash for LockedPackage {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+        self.version.hash(state);
+    }
+}
+
+/// The byte length a digest of `algorithm` must have. An algorithm this table
+/// does not know is not emitted, so the SBOM never carries an unlabelled hash.
+fn digest_length(algorithm: &str) -> Option<usize> {
+    Some(match algorithm {
+        "md5" => 16,
+        "sha1" => 20,
+        "sha224" => 28,
+        "sha256" => 32,
+        "sha384" => 48,
+        "sha512" => 64,
+        _ => return None,
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// A digest with a known algorithm, lowercase hex, and the length that
+/// algorithm implies. Anything else is not a checksum, so it is not recorded.
+fn hex_hash(algorithm: &str, digest: &str) -> Option<LockHash> {
+    let algorithm = algorithm.trim().to_ascii_lowercase();
+    let expected = digest_length(&algorithm)?;
+    let digest = digest.trim().to_ascii_lowercase();
+    if digest.len() != expected * 2 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(LockHash { algorithm, digest })
+}
+
+/// Parse one Subresource Integrity value (`sha512-<base64>`), including the
+/// space-separated alternatives npm and friends write.
+fn sri_hashes(integrity: &str) -> Vec<LockHash> {
+    let mut hashes = Vec::new();
+    for token in integrity.split_whitespace() {
+        let token = token.split('?').next().unwrap_or(token);
+        let Some((algorithm, encoded)) = token.split_once('-') else {
+            continue;
+        };
+        hashes.extend(base64_hash(algorithm, encoded));
+    }
+    hashes.sort();
+    hashes.dedup();
+    hashes
+}
+
+/// Decode a base64 digest whose algorithm implies the byte length. Used for
+/// SRI and for NuGet's bare-base64 `contentHash`.
+fn base64_hash(algorithm: &str, encoded: &str) -> Option<LockHash> {
+    let algorithm = algorithm.trim().to_ascii_lowercase();
+    let expected = digest_length(&algorithm)?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(encoded))
+        .ok()?;
+    if decoded.len() != expected {
+        return None;
+    }
+    Some(LockHash {
+        algorithm,
+        digest: hex(&decoded),
+    })
+}
+
+/// Parse a `algorithm:hexdigest` value (pip `--hash=`, uv, Poetry, Pipfile).
+fn prefixed_hash(value: &str) -> Option<LockHash> {
+    let (algorithm, digest) = value.trim().split_once(':')?;
+    hex_hash(algorithm, digest)
+}
+
+/// Any digest form a lockfile uses for one value: SRI or `algorithm:hex`.
+fn any_hash(value: &str) -> Vec<LockHash> {
+    let mut hashes: Vec<LockHash> = prefixed_hash(value).into_iter().collect();
+    hashes.extend(sri_hashes(value));
+    hashes.sort();
+    hashes.dedup();
+    hashes
+}
+
+/// Sort by identity and fold duplicate entries' digests together, so a package
+/// listed twice keeps every hash either listing recorded.
+fn sorted_and_merged(mut packages: Vec<LockedPackage>) -> Vec<LockedPackage> {
+    packages.sort();
+    let mut merged: Vec<LockedPackage> = Vec::with_capacity(packages.len());
+    for package in packages {
+        if let Some(last) = merged.last_mut()
+            && last.name == package.name
+            && last.version == package.version
+        {
+            last.merge_hashes(package.hashes);
+            continue;
+        }
+        merged.push(package);
+    }
+    merged
 }
 
 /// Every lockfile parser returns packages plus whatever it could not audit,
@@ -323,10 +503,8 @@ pub fn parse_npm(body: &str) -> Result<LockContents, LockError> {
             (name.clone(), version.clone()),
             format!("{resolved}\n{integrity}"),
         );
-        packages.push(LockedPackage { name, version });
+        packages.push(LockedPackage::new(name, version).with_hashes(sri_hashes(integrity)));
     }
-    packages.sort();
-    packages.dedup();
     let mut contents = finish_with_notes(packages, skipped, notes);
     contents.sources = sources;
     Ok(contents)
@@ -604,8 +782,15 @@ fn parse_bun(body: &str) -> Result<LockContents, LockError> {
     let mut skipped = Vec::new();
     let mut notes = Vec::new();
     for value in packages.values() {
-        let Some(field) = value
-            .as_array()
+        let tuple = value.as_array();
+        // The bun tuple is [resolution, registry, metadata, integrity, ...];
+        // index 3 is the SRI string when the package came with one.
+        let hashes = tuple
+            .and_then(|tuple| tuple.get(3))
+            .and_then(serde_json::Value::as_str)
+            .map(sri_hashes)
+            .unwrap_or_default();
+        let Some(field) = tuple
             .and_then(|tuple| tuple.first())
             .and_then(serde_json::Value::as_str)
         else {
@@ -632,10 +817,7 @@ fn parse_bun(body: &str) -> Result<LockContents, LockError> {
         }
         match field.rsplit_once('@') {
             Some((name, version)) if !name.is_empty() && !version.is_empty() => {
-                collected.push(LockedPackage {
-                    name: name.to_string(),
-                    version: version.to_string(),
-                });
+                collected.push(LockedPackage::new(name, version).with_hashes(hashes));
             }
             _ => skipped.push((
                 field.to_string(),
@@ -734,45 +916,50 @@ fn parse_deno(body: &str) -> Result<LockContents, LockError> {
     let mut packages = Vec::new();
     let mut skipped = Vec::new();
 
-    for key in lockfile.npm.keys() {
+    for (key, entry) in &lockfile.npm {
         match key.rsplit_once('@') {
             Some((name, version)) if !name.is_empty() && !version.is_empty() => {
-                packages.push(LockedPackage {
-                    name: name.to_string(),
-                    version: version.to_string(),
-                });
+                packages.push(LockedPackage::new(name, version).with_hashes(entry_hashes(entry)));
             }
             _ => skipped.push((key.clone(), "unreadable deno npm entry".to_string())),
         }
     }
 
     let mut jsr_packages = Vec::new();
-    for key in lockfile.jsr.keys() {
+    for (key, entry) in &lockfile.jsr {
         match key.rsplit_once('@') {
             Some((name, version)) if name.starts_with('@') && !version.is_empty() => {
-                jsr_packages.push(LockedPackage {
-                    name: name.to_string(),
-                    version: version.to_string(),
-                });
+                jsr_packages
+                    .push(LockedPackage::new(name, version).with_hashes(entry_hashes(entry)));
             }
             _ => skipped.push((key.clone(), "unreadable deno jsr entry".to_string())),
         }
     }
-    jsr_packages.sort();
-    jsr_packages.dedup();
 
     let mut contents = finish(packages, skipped);
-    contents.jsr = jsr_packages;
+    contents.jsr = sorted_and_merged(jsr_packages);
     Ok(contents)
+}
+
+/// A deno.lock entry's `integrity` string, as SRI hashes.
+fn entry_hashes(entry: &serde_json::Value) -> Vec<LockHash> {
+    entry
+        .get("integrity")
+        .and_then(serde_json::Value::as_str)
+        .map(sri_hashes)
+        .unwrap_or_default()
 }
 
 /// pnpm lockfiles are YAML, but only one section matters: the top-level
 /// `packages` mapping. Reading its keys line by line avoids a YAML dependency
 /// (and the unmaintained `unsafe-libyaml` it drags in).
 fn parse_pnpm(body: &str) -> Result<LockContents, LockError> {
-    let mut packages = Vec::new();
+    let mut packages: Vec<LockedPackage> = Vec::new();
     let mut skipped = Vec::new();
     let mut in_packages = false;
+    // The entry nested lines belong to, so a `resolution.integrity` can be
+    // attached to the package above it.
+    let mut current: Option<usize> = None;
 
     for raw in body.lines() {
         let line = raw.trim_end();
@@ -781,28 +968,57 @@ fn parse_pnpm(body: &str) -> Result<LockContents, LockError> {
         }
         if !line.starts_with(' ') {
             in_packages = line == "packages:";
+            current = None;
             continue;
         }
         if !in_packages {
             continue;
         }
+        let indent = line.chars().take_while(|ch| *ch == ' ').count();
         // Only direct children of `packages:` are entries; nested keys are
         // resolution details.
-        let indent = line.chars().take_while(|ch| *ch == ' ').count();
-        if indent != 2 {
+        if indent == 2 {
+            let Some((key, rest)) = line[2..].split_once(':') else {
+                current = None;
+                continue;
+            };
+            let key = key.trim_matches(['"', '\''].as_slice());
+            match split_pnpm_key(key) {
+                Some((name, version)) => {
+                    // v9 sometimes writes the whole resolution inline:
+                    // `pkg@1: {resolution: {integrity: sha512-...}}`.
+                    let hashes = pnpm_integrity(rest).map(sri_hashes).unwrap_or_default();
+                    packages.push(LockedPackage::new(name, version).with_hashes(hashes));
+                    current = Some(packages.len() - 1);
+                }
+                None => {
+                    skipped.push((key.to_string(), "unrecognized pnpm package key".to_string()));
+                    current = None;
+                }
+            }
             continue;
         }
-        let Some((key, _)) = line[2..].split_once(':') else {
-            continue;
-        };
-        let key = key.trim_matches(['"', '\''].as_slice());
-        match split_pnpm_key(key) {
-            Some((name, version)) => packages.push(LockedPackage { name, version }),
-            None => skipped.push((key.to_string(), "unrecognized pnpm package key".to_string())),
+        if let (Some(index), Some(integrity)) = (current, pnpm_integrity(line)) {
+            let hashes = sri_hashes(integrity);
+            if let Some(package) = packages.get_mut(index) {
+                package.hashes.extend(hashes);
+                package.hashes.sort();
+                package.hashes.dedup();
+            }
         }
     }
 
     Ok(finish(packages, skipped))
+}
+
+/// The SRI value after `integrity:` on a pnpm line, inline (`{integrity: x}`)
+/// or nested (`integrity: x`). Quoting and the closing brace are stripped.
+fn pnpm_integrity(line: &str) -> Option<&str> {
+    let (_, rest) = line.split_once("integrity:")?;
+    let rest = rest.trim();
+    let rest = rest.trim_end_matches([',', '}']).trim();
+    let rest = rest.trim_matches(['"', '\'']);
+    (!rest.is_empty()).then_some(rest)
 }
 
 /// pnpm v9 keys look like `name@1.2.3`, v6 like `/name@1.2.3`, v5 like
@@ -854,6 +1070,7 @@ fn parse_yarn(body: &str) -> LockContents {
             .to_string();
 
         let mut version = None;
+        let mut hashes = Vec::new();
         let mut cursor = index + 1;
         while cursor < lines.len() && lines[cursor].starts_with([' ', '\t']) {
             let field = lines[cursor].trim();
@@ -862,6 +1079,11 @@ fn parse_yarn(body: &str) -> LockContents {
                 .or_else(|| field.strip_prefix("version:"))
             {
                 version = Some(rest.trim().trim_matches('"').to_string());
+            } else if let Some(rest) = field
+                .strip_prefix("integrity ")
+                .or_else(|| field.strip_prefix("integrity:"))
+            {
+                hashes.extend(sri_hashes(rest.trim().trim_matches('"')));
             }
             cursor += 1;
         }
@@ -896,10 +1118,9 @@ fn parse_yarn(body: &str) -> LockContents {
             continue;
         }
         match selector.rsplit_once('@') {
-            Some((name, _range)) if !name.is_empty() => packages.push(LockedPackage {
-                name: name.to_string(),
-                version,
-            }),
+            Some((name, _range)) if !name.is_empty() => {
+                packages.push(LockedPackage::new(name, version).with_hashes(hashes));
+            }
             _ => skipped.push((selector, "unreadable yarn selector".to_string())),
         }
     }
@@ -911,9 +1132,11 @@ fn parse_yarn(body: &str) -> LockContents {
 /// indented further. Only remote `GEM` entries are auditable; `PATH` and `GIT`
 /// sections are local sources.
 fn parse_gemfile(body: &str) -> LockContents {
-    let mut packages = Vec::new();
+    let mut packages: Vec<LockedPackage> = Vec::new();
     let mut skipped = Vec::new();
     let mut section = "";
+    // Bundler >= 2.5 writes a CHECKSUMS section after the specs.
+    let mut checksums: BTreeMap<(String, String), Vec<LockHash>> = BTreeMap::new();
 
     for raw in body.lines() {
         let line = raw.trim_end();
@@ -922,6 +1145,12 @@ fn parse_gemfile(body: &str) -> LockContents {
         }
         if !line.starts_with(' ') {
             section = line.trim();
+            continue;
+        }
+        if section == "CHECKSUMS" {
+            if let Some((key, hashes)) = gemfile_checksum(line.trim()) {
+                checksums.entry(key).or_default().extend(hashes);
+            }
             continue;
         }
         if section != "GEM" {
@@ -943,14 +1172,37 @@ fn parse_gemfile(body: &str) -> LockContents {
         if name.is_empty() || version.is_empty() {
             skipped.push((entry.to_string(), "unreadable Gemfile summary".to_string()));
         } else {
-            packages.push(LockedPackage {
-                name: name.to_string(),
-                version: version.to_string(),
-            });
+            packages.push(LockedPackage::new(name, version));
+        }
+    }
+    for package in &mut packages {
+        if let Some(hashes) = checksums.get(&(package.name.clone(), package.version.clone())) {
+            package.hashes.extend(hashes.iter().cloned());
+            package.hashes.sort();
+            package.hashes.dedup();
         }
     }
 
     finish(packages, skipped)
+}
+
+/// One CHECKSUMS line: `rack (3.0.0) sha256=<hex>`. The label is the same
+/// name and platform-suffixed version the GEM spec uses.
+fn gemfile_checksum(line: &str) -> Option<((String, String), Vec<LockHash>)> {
+    let (name, rest) = line.split_once(" (")?;
+    let (version, digests) = rest.split_once(')')?;
+    if name.trim().is_empty() || version.trim().is_empty() {
+        return None;
+    }
+    let hashes = digests
+        .split_whitespace()
+        .filter_map(|token| token.split_once('='))
+        .filter_map(|(algorithm, digest)| hex_hash(algorithm, digest))
+        .collect();
+    Some((
+        (name.trim().to_string(), version.trim().to_string()),
+        hashes,
+    ))
 }
 
 /// Legacy NuGet `packages.config` is a small XML file whose auditable content
@@ -966,7 +1218,7 @@ fn parse_packages_config(body: &str) -> LockContents {
         }
         match (attribute(line, "id"), attribute(line, "version")) {
             (Some(name), Some(version)) if !name.is_empty() && !version.is_empty() => {
-                packages.push(LockedPackage { name, version });
+                packages.push(LockedPackage::new(name, version));
             }
             (Some(name), _) if !name.is_empty() => {
                 skipped.push((name, "package element without a version".to_string()))
@@ -1024,7 +1276,12 @@ fn parse_pipfile(body: &str) -> Result<LockContents, LockError> {
         .collect::<Vec<_>>();
 
     for (name, entry) in entries {
-        let Some(raw) = entry.version else {
+        let PipfileEntry {
+            version: raw,
+            hashes,
+        } = entry;
+        let hashes: Vec<LockHash> = hashes.iter().flat_map(|hash| any_hash(hash)).collect();
+        let Some(raw) = raw else {
             skipped.push((name, "not a registry version".to_string()));
             continue;
         };
@@ -1032,10 +1289,7 @@ fn parse_pipfile(body: &str) -> Result<LockContents, LockError> {
         if version.is_empty() || version == "*" || !version.chars().all(lock_version_char) {
             skipped.push((name, "not a registry version".to_string()));
         } else {
-            packages.push(LockedPackage {
-                name,
-                version: version.to_string(),
-            });
+            packages.push(LockedPackage::new(name, version).with_hashes(hashes));
         }
     }
 
@@ -1070,10 +1324,7 @@ fn parse_gradle(body: &str) -> LockContents {
             (Some(group), Some(artifact), Some(version), None)
                 if !group.is_empty() && !artifact.is_empty() && !version.is_empty() =>
             {
-                packages.push(LockedPackage {
-                    name: format!("{group}:{artifact}"),
-                    version: version.to_string(),
-                });
+                packages.push(LockedPackage::new(format!("{group}:{artifact}"), version));
             }
             _ => skipped.push((
                 coordinates.to_string(),
@@ -1124,7 +1375,7 @@ fn parse_maven_tree(body: &str) -> Result<LockContents, LockError> {
             .map(|(_, rest)| rest.trim())
             .unwrap_or(line);
         match coordinate(coordinate_text) {
-            Some((name, version)) => packages.push(LockedPackage { name, version }),
+            Some((name, version)) => packages.push(LockedPackage::new(name, version)),
             None => skipped.push((
                 coordinate_text.to_string(),
                 "unreadable Maven dependency line".to_string(),
@@ -1180,10 +1431,14 @@ fn parse_composer_lock(body: &str) -> Result<LockContents, LockError> {
             ));
             continue;
         }
-        packages.push(LockedPackage {
-            name: entry.name,
-            version: entry.version,
-        });
+        let hashes = entry
+            .dist
+            .as_ref()
+            .and_then(|dist| dist.shasum.as_deref())
+            .and_then(|shasum| hex_hash("sha1", shasum))
+            .into_iter()
+            .collect();
+        packages.push(LockedPackage::new(entry.name, entry.version).with_hashes(hashes));
     }
 
     Ok(finish(packages, skipped))
@@ -1201,10 +1456,17 @@ fn parse_nuget_lock(body: &str) -> Result<LockContents, LockError> {
                 continue;
             }
             match &entry.resolved {
-                Some(version) if !version.is_empty() => packages.push(LockedPackage {
-                    name: name.clone(),
-                    version: version.clone(),
-                }),
+                Some(version) if !version.is_empty() => {
+                    let hashes = entry
+                        .content_hash
+                        .as_deref()
+                        .and_then(|content_hash| base64_hash("sha512", content_hash))
+                        .into_iter()
+                        .collect();
+                    packages.push(
+                        LockedPackage::new(name.clone(), version.clone()).with_hashes(hashes),
+                    );
+                }
                 _ => skipped.push((name.clone(), "unresolved NuGet dependency".to_string())),
             }
         }
@@ -1244,10 +1506,17 @@ fn parse_pip(body: &str) -> LockContents {
         ));
     }
 
-    for line in &logical {
+    for raw_line in &logical {
+        // `--hash=` options carry the artifact digests for this requirement.
+        // They are read before the options are split off the version.
+        let hashes: Vec<LockHash> = raw_line
+            .split_whitespace()
+            .filter_map(|token| token.strip_prefix("--hash="))
+            .flat_map(any_hash)
+            .collect();
         // Inline options after a continuation (`flask==3.1.0 --hash=...`)
         // belong to the requirement, not to its version.
-        let line = line.split(" --").next().unwrap_or(line).trim();
+        let line = raw_line.split(" --").next().unwrap_or(raw_line).trim();
         if line.is_empty() {
             continue;
         }
@@ -1298,10 +1567,7 @@ fn parse_pip(body: &str) -> LockContents {
                     && !version.trim().is_empty()
                     && !version.contains('*') =>
             {
-                packages.push(LockedPackage {
-                    name: name.trim().to_string(),
-                    version: version.trim().to_string(),
-                });
+                packages.push(LockedPackage::new(name.trim(), version.trim()).with_hashes(hashes));
             }
             _ => skipped.push((line.to_string(), "not pinned with ==".to_string())),
         }
@@ -1346,10 +1612,8 @@ fn parse_poetry(body: &str) -> Result<LockContents, LockError> {
             }
         };
         if is_registry {
-            packages.push(LockedPackage {
-                name: package.name,
-                version: package.version,
-            });
+            let hashes = package.hashes();
+            packages.push(LockedPackage::new(package.name, package.version).with_hashes(hashes));
         } else {
             skipped.push((
                 format!("{}@{}", package.name, package.version),
@@ -1357,6 +1621,7 @@ fn parse_poetry(body: &str) -> Result<LockContents, LockError> {
             ));
         }
     }
+    merge_metadata_hashes(&mut packages, lockfile.metadata.as_ref());
 
     Ok(finish(packages, skipped))
 }
@@ -1368,18 +1633,14 @@ fn parse_uv(body: &str) -> Result<LockContents, LockError> {
     let mut skipped = Vec::new();
 
     for package in lockfile.package {
+        let hashes = package.hashes();
         let source = package.source.unwrap_or_default();
         if source.is_empty() {
-            packages.push(LockedPackage {
-                name: package.name,
-                version: package.version,
-            });
+            packages.push(LockedPackage::new(package.name, package.version).with_hashes(hashes));
         } else if let Some(registry) = source.get("registry").and_then(|value| value.as_str()) {
             if is_pypi_registry_url(registry) {
-                packages.push(LockedPackage {
-                    name: package.name,
-                    version: package.version,
-                });
+                packages
+                    .push(LockedPackage::new(package.name, package.version).with_hashes(hashes));
             } else {
                 skipped.push((
                     format!("{}@{}", package.name, package.version),
@@ -1394,8 +1655,52 @@ fn parse_uv(body: &str) -> Result<LockContents, LockError> {
         }
         // editable/virtual/directory entries are local projects; nothing to audit.
     }
+    merge_metadata_hashes(&mut packages, lockfile.metadata.as_ref());
 
     Ok(finish(packages, skipped))
+}
+
+/// Fold any `[metadata.files]` hashes (old Poetry locks) into the packages
+/// already collected. uv has no such section, so this is a no-op there.
+fn merge_metadata_hashes(packages: &mut [LockedPackage], metadata: Option<&toml::Value>) {
+    let Some(files) = metadata
+        .and_then(|metadata| metadata.get("files"))
+        .and_then(toml::Value::as_table)
+    else {
+        return;
+    };
+    for package in packages {
+        let Some(value) = files.get(&package.name) else {
+            continue;
+        };
+        let mut hashes = Vec::new();
+        toml_hashes(value, &mut hashes);
+        package.hashes.extend(hashes);
+        package.hashes.sort();
+        package.hashes.dedup();
+    }
+}
+
+/// Every digest in a TOML subtree: a bare `sha256:...` string, a `hash = ...`
+/// field, or a table/array that contains either (`files`, `sdist`, `wheels`).
+fn toml_hashes(value: &toml::Value, out: &mut Vec<LockHash>) {
+    match value {
+        toml::Value::String(hash) => out.extend(any_hash(hash)),
+        toml::Value::Array(items) => {
+            for item in items {
+                toml_hashes(item, out);
+            }
+        }
+        toml::Value::Table(table) => match table.get("hash") {
+            Some(hash) => toml_hashes(hash, out),
+            None => {
+                for value in table.values() {
+                    toml_hashes(value, out);
+                }
+            }
+        },
+        _ => {}
+    }
 }
 
 fn is_crates_io_source(source: &str) -> bool {
@@ -1428,10 +1733,16 @@ fn parse_cargo(body: &str) -> Result<LockContents, LockError> {
             // different registry: auditing its name against crates.io would
             // report the wrong artifact, which is the confusion this tool is
             // meant to catch.
-            Some(source) if is_crates_io_source(source) => packages.push(LockedPackage {
-                name: package.name,
-                version: package.version,
-            }),
+            Some(source) if is_crates_io_source(source) => {
+                let hashes = package
+                    .checksum
+                    .as_deref()
+                    .and_then(|checksum| hex_hash("sha256", checksum))
+                    .into_iter()
+                    .collect();
+                packages
+                    .push(LockedPackage::new(package.name, package.version).with_hashes(hashes));
+            }
             Some(_) => skipped.push((
                 format!("{}@{}", package.name, package.version),
                 "private registry, not crates.io".to_string(),
@@ -1486,10 +1797,9 @@ fn push_go_requirement(
     skipped: &mut Vec<(String, String)>,
 ) {
     match line.split_whitespace().collect::<Vec<_>>().as_slice() {
-        [module, version] if version.starts_with('v') => packages.push(LockedPackage {
-            name: (*module).to_string(),
-            version: (*version).to_string(),
-        }),
+        [module, version] if version.starts_with('v') => {
+            packages.push(LockedPackage::new(*module, *version));
+        }
         _ => skipped.push((line.to_string(), "unreadable require line".to_string())),
     }
 }
@@ -1599,8 +1909,10 @@ fn parse_pubspec_lock(body: &str) -> Result<LockContents, LockError> {
                         "description field expected, got {content:?}"
                     )));
                 };
-                if field.trim() == "url" {
-                    entry.hosted_url = Some(pub_unquote(value)?);
+                match field.trim() {
+                    "url" => entry.hosted_url = Some(pub_unquote(value)?),
+                    "sha256" => entry.sha256 = Some(pub_unquote(value)?),
+                    _ => {}
                 }
             }
             _ => {
@@ -1627,6 +1939,8 @@ struct PubEntry {
     description: Option<String>,
     /// Hosted entries name their registry under `description.url`.
     hosted_url: Option<String>,
+    /// Hosted entries record the package archive's SHA-256.
+    sha256: Option<String>,
 }
 
 fn flush_pub_entry(
@@ -1649,10 +1963,15 @@ fn flush_pub_entry(
                 return;
             }
             match entry.version {
-                Some(version) if !version.is_empty() => packages.push(LockedPackage {
-                    name: entry.name,
-                    version,
-                }),
+                Some(version) if !version.is_empty() => {
+                    let hashes = entry
+                        .sha256
+                        .as_deref()
+                        .and_then(|digest| hex_hash("sha256", digest))
+                        .into_iter()
+                        .collect();
+                    packages.push(LockedPackage::new(entry.name, version).with_hashes(hashes));
+                }
                 _ => skipped.push((
                     entry.name,
                     "hosted pubspec.lock entry without a version".to_string(),
@@ -1712,11 +2031,9 @@ fn finish_with_notes(
     contents
 }
 
-fn finish(mut packages: Vec<LockedPackage>, skipped: Vec<(String, String)>) -> LockContents {
-    packages.sort();
-    packages.dedup();
+fn finish(packages: Vec<LockedPackage>, skipped: Vec<(String, String)>) -> LockContents {
     LockContents {
-        packages,
+        packages: sorted_and_merged(packages),
         jsr: Vec::new(),
         skipped,
         notes: Vec::new(),
@@ -1736,6 +2053,8 @@ struct PipfileLock {
 struct PipfileEntry {
     #[serde(default)]
     version: Option<String>,
+    #[serde(default)]
+    hashes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1752,6 +2071,15 @@ struct ComposerEntry {
     name: String,
     #[serde(default)]
     version: String,
+    #[serde(default)]
+    dist: Option<ComposerDist>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ComposerDist {
+    /// SHA-1 of the distribution archive.
+    #[serde(default)]
+    shasum: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1767,6 +2095,9 @@ struct NugetEntry {
     kind: Option<String>,
     #[serde(default)]
     resolved: Option<String>,
+    /// Base64 SHA-512 of the package content.
+    #[serde(rename = "contentHash", default)]
+    content_hash: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1781,6 +2112,9 @@ struct DenoLock {
 struct TomlPackages {
     #[serde(default)]
     package: Vec<TomlPackage>,
+    /// Poetry's old `[metadata.files]` hash table. uv has no such section.
+    #[serde(default)]
+    metadata: Option<toml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1789,6 +2123,31 @@ struct TomlPackage {
     version: String,
     #[serde(default)]
     source: Option<toml::Table>,
+    /// Poetry's per-package file list.
+    #[serde(default)]
+    files: Option<toml::Value>,
+    /// uv's source distribution and wheels.
+    #[serde(default)]
+    sdist: Option<toml::Value>,
+    #[serde(default)]
+    wheels: Vec<toml::Value>,
+}
+
+impl TomlPackage {
+    fn hashes(&self) -> Vec<LockHash> {
+        let mut hashes = Vec::new();
+        for value in self
+            .files
+            .iter()
+            .chain(self.sdist.iter())
+            .chain(self.wheels.iter())
+        {
+            toml_hashes(value, &mut hashes);
+        }
+        hashes.sort();
+        hashes.dedup();
+        hashes
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1803,6 +2162,8 @@ struct CargoPackage {
     version: String,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    checksum: Option<String>,
 }
 
 #[cfg(test)]
@@ -1824,49 +2185,22 @@ mod tests {
 
     #[test]
     fn added_is_sorted_and_excludes_the_base() {
-        let base = vec![LockedPackage {
-            name: "a".to_string(),
-            version: "1.0.0".to_string(),
-        }];
+        let base = vec![package("a", "1.0.0")];
         let current = vec![
-            LockedPackage {
-                name: "c".to_string(),
-                version: "3.0.0".to_string(),
-            },
-            LockedPackage {
-                name: "a".to_string(),
-                version: "1.0.0".to_string(),
-            },
-            LockedPackage {
-                name: "b".to_string(),
-                version: "2.0.0".to_string(),
-            },
+            package("c", "3.0.0"),
+            package("a", "1.0.0"),
+            package("b", "2.0.0"),
         ];
         assert_eq!(
             added(&current, &base),
-            vec![
-                LockedPackage {
-                    name: "b".to_string(),
-                    version: "2.0.0".to_string()
-                },
-                LockedPackage {
-                    name: "c".to_string(),
-                    version: "3.0.0".to_string()
-                }
-            ]
+            vec![package("b", "2.0.0"), package("c", "3.0.0")]
         );
     }
 
     #[test]
     fn a_version_bump_counts_as_added() {
-        let base = vec![LockedPackage {
-            name: "a".to_string(),
-            version: "1.0.0".to_string(),
-        }];
-        let current = vec![LockedPackage {
-            name: "a".to_string(),
-            version: "1.0.1".to_string(),
-        }];
+        let base = vec![package("a", "1.0.0")];
+        let current = vec![package("a", "1.0.1")];
         assert_eq!(added(&current, &base), current);
     }
 
@@ -1875,9 +2209,13 @@ mod tests {
     }
 
     fn package(name: &str, version: &str) -> LockedPackage {
-        LockedPackage {
-            name: name.to_string(),
-            version: version.to_string(),
+        LockedPackage::new(name, version)
+    }
+
+    fn hash(algorithm: &str, digest: &str) -> LockHash {
+        LockHash {
+            algorithm: algorithm.to_string(),
+            digest: digest.to_string(),
         }
     }
 
@@ -2759,6 +3097,254 @@ flask==3.1.0 \\
         assert_eq!(contents.packages, vec![package("flask", "3.1.0")]);
         assert!(contents.skipped.is_empty(), "{:?}", contents.skipped);
         assert!(contents.notes.iter().any(|note| note.contains("base.txt")));
+    }
+
+    /// sha512 of the empty string, base64: a valid SRI digest with a known hex.
+    const EMPTY_SHA512: &str = "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==";
+    /// sha256 of the empty string, base64.
+    const EMPTY_SHA256: &str = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+
+    fn one_hash(packages: &[LockedPackage], algorithm: &str) -> LockHash {
+        let hashes = &packages[0].hashes;
+        assert_eq!(hashes.len(), 1, "{packages:?}");
+        assert_eq!(hashes[0].algorithm, algorithm);
+        assert!(
+            hashes[0]
+                .digest
+                .chars()
+                .all(|character| character.is_ascii_hexdigit()),
+            "{hashes:?}"
+        );
+        hashes[0].clone()
+    }
+
+    #[test]
+    fn npm_integrity_is_recorded_on_the_package() {
+        let body = format!(
+            r#"{{"lockfileVersion":3,"packages":{{
+                "node_modules/a":{{"version":"1.0.0","integrity":"{EMPTY_SHA512}"}}
+            }}}}"#
+        );
+        let packages = parse_npm(&body).unwrap().packages;
+        let hash = one_hash(&packages, "sha512");
+        assert_eq!(hash.digest.len(), 128);
+        assert!(hash.digest.starts_with("cf83e135"), "{hash:?}");
+    }
+
+    /// `LockedPackage` identity is name@version: a re-hashed package is not a
+    /// new dependency, so the flat diff stays empty. npm tarball swaps are
+    /// still caught through `sources`.
+    #[test]
+    fn a_hash_only_change_is_not_a_new_dependency() {
+        let lock = |integrity: &str| {
+            format!(
+                r#"{{"lockfileVersion":3,"packages":{{
+                    "node_modules/a":{{"version":"1.0.0","integrity":"{integrity}"}}
+                }}}}"#
+            )
+        };
+        let base = parse_npm(&lock(EMPTY_SHA512)).unwrap();
+        let current = parse_npm(&lock(EMPTY_SHA256)).unwrap();
+        assert_eq!(base.packages, current.packages, "identity ignores hashes");
+        assert_ne!(
+            base.packages[0].hashes, current.packages[0].hashes,
+            "the hashes themselves differ"
+        );
+        assert!(added(&current.packages, &base.packages).is_empty());
+    }
+
+    #[test]
+    fn duplicate_entries_merge_their_hashes() {
+        let body = format!(
+            r#"{{"lockfileVersion":3,"packages":{{
+                "node_modules/a":{{"version":"1.0.0","integrity":"{EMPTY_SHA512}"}},
+                "node_modules/x/node_modules/a":{{"version":"1.0.0"}}
+            }}}}"#
+        );
+        let packages = parse_npm(&body).unwrap().packages;
+        assert_eq!(packages.len(), 1);
+        one_hash(&packages, "sha512");
+    }
+
+    #[test]
+    fn a_malformed_hash_is_not_recorded() {
+        let body = r#"{"lockfileVersion":3,"packages":{
+            "node_modules/a":{"version":"1.0.0","integrity":"sha512-not base64!"},
+            "node_modules/b":{"version":"2.0.0","integrity":"sha512-AAAA"}
+        }}"#;
+        let packages = parse_npm(body).unwrap().packages;
+        assert!(
+            packages.iter().all(|package| package.hashes.is_empty()),
+            "{packages:?}"
+        );
+    }
+
+    #[test]
+    fn pnpm_reads_inline_and_nested_integrity() {
+        let body = format!(
+            "packages:\n  inline@1.0.0:\n    resolution: {{integrity: {EMPTY_SHA512}}}\n  nested@2.0.0:\n    resolution:\n      integrity: {EMPTY_SHA512}\n"
+        );
+        let contents = parse(Format::Pnpm, &body).unwrap();
+        assert_eq!(contents.packages.len(), 2);
+        for package in &contents.packages {
+            assert_eq!(package.hashes.len(), 1, "{}", package.name);
+        }
+    }
+
+    #[test]
+    fn yarn_records_integrity() {
+        let body = format!(
+            "# yarn lockfile v1\n\nis-number@7.0.0:\n  version \"7.0.0\"\n  integrity {EMPTY_SHA512}\n"
+        );
+        let contents = parse(Format::Yarn, &body).unwrap();
+        one_hash(&contents.packages, "sha512");
+    }
+
+    #[test]
+    fn bun_records_integrity_from_its_tuple() {
+        let body = format!(r#"{{"packages":{{"a":["a@1.0.0","",{{}},"{EMPTY_SHA512}"]}}}}"#);
+        let contents = parse(Format::Bun, &body).unwrap();
+        one_hash(&contents.packages, "sha512");
+    }
+
+    #[test]
+    fn deno_keeps_integrity_for_npm_and_jsr() {
+        let body = format!(
+            r#"{{"version":"5",
+                "npm":{{"chalk@5.3.0":{{"integrity":"{EMPTY_SHA512}"}}}},
+                "jsr":{{"@std/assert@1.0.0":{{"integrity":"{EMPTY_SHA256}"}}}}}}"#
+        );
+        let contents = parse(Format::Deno, &body).unwrap();
+        one_hash(&contents.packages, "sha512");
+        one_hash(&contents.jsr, "sha256");
+    }
+
+    #[test]
+    fn cargo_records_the_checksum() {
+        let checksum = "ab".repeat(32);
+        let body = format!(
+            "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{checksum}\"\n"
+        );
+        let contents = parse(Format::Cargo, &body).unwrap();
+        assert_eq!(contents.packages[0].hashes, vec![hash("sha256", &checksum)]);
+    }
+
+    #[test]
+    fn composer_records_the_dist_shasum() {
+        let sha1 = "ab".repeat(20);
+        let body = format!(
+            r#"{{"packages":[{{"name":"a/b","version":"1.0.0","dist":{{"shasum":"{sha1}"}}}}]}}"#
+        );
+        let contents = parse(Format::Composer, &body).unwrap();
+        assert_eq!(contents.packages[0].hashes, vec![hash("sha1", &sha1)]);
+    }
+
+    #[test]
+    fn nuget_records_the_content_hash() {
+        let encoded = EMPTY_SHA512.trim_start_matches("sha512-");
+        let body = format!(
+            r#"{{"version":1,"dependencies":{{"net8.0":{{
+                "A":{{"type":"Direct","resolved":"1.0.0","contentHash":"{encoded}"}}
+            }}}}}}"#
+        );
+        let contents = parse(Format::NugetLock, &body).unwrap();
+        let hash = one_hash(&contents.packages, "sha512");
+        assert!(hash.digest.starts_with("cf83e135"), "{hash:?}");
+    }
+
+    #[test]
+    fn pubspec_records_the_hosted_sha256() {
+        let digest = "ab".repeat(32);
+        let body = format!(
+            "packages:\n  http:\n    description:\n      sha256: \"{digest}\"\n      url: \"https://pub.dev\"\n    source: hosted\n    version: \"1.2.2\"\n"
+        );
+        let contents = parse(Format::PubspecLock, &body).unwrap();
+        assert_eq!(contents.packages[0].hashes, vec![hash("sha256", &digest)]);
+    }
+
+    #[test]
+    fn gemfile_checksums_attach_to_the_gem_specs() {
+        let digest = "ab".repeat(32);
+        let body = format!(
+            "GEM\n  remote: https://rubygems.org/\n  specs:\n    rack (3.0.0)\n\nCHECKSUMS\n  rack (3.0.0) sha256={digest}\n"
+        );
+        let contents = parse(Format::Gemfile, &body).unwrap();
+        assert_eq!(contents.packages[0].hashes, vec![hash("sha256", &digest)]);
+    }
+
+    #[test]
+    fn uv_records_sdist_and_wheel_hashes() {
+        let digest = "ab".repeat(32);
+        let body = format!(
+            r#"
+[[package]]
+name = "flask"
+version = "3.1.0"
+source = {{ registry = "https://pypi.org/simple" }}
+sdist = {{ url = "https://example.test/flask.tar.gz", hash = "sha256:{digest}" }}
+wheels = [{{ url = "https://example.test/flask.whl", hash = "sha256:{digest}" }}]
+"#
+        );
+        let contents = parse(Format::Uv, &body).unwrap();
+        assert_eq!(contents.packages[0].hashes, vec![hash("sha256", &digest)]);
+    }
+
+    #[test]
+    fn poetry_records_file_hashes_old_and_new() {
+        let digest = "ab".repeat(32);
+        let modern = format!(
+            r#"
+[[package]]
+name = "flask"
+version = "3.1.0"
+files = [
+    {{file = "flask.tar.gz", hash = "sha256:{digest}"}},
+]
+"#
+        );
+        let contents = parse(Format::Poetry, &modern).unwrap();
+        assert_eq!(contents.packages[0].hashes, vec![hash("sha256", &digest)]);
+
+        let legacy = format!(
+            r#"
+[[package]]
+name = "flask"
+version = "3.1.0"
+
+[metadata]
+lock-version = "1.1"
+
+[metadata.files]
+flask = [
+    {{file = "flask.tar.gz", hash = "sha256:{digest}"}},
+]
+"#
+        );
+        let contents = parse(Format::Poetry, &legacy).unwrap();
+        assert_eq!(contents.packages[0].hashes, vec![hash("sha256", &digest)]);
+    }
+
+    #[test]
+    fn pipfile_records_hashes() {
+        let digest = "ab".repeat(32);
+        let body = format!(
+            r#"{{"default":{{"requests":{{"version":"==2.32.3","hashes":["sha256:{digest}"]}}}}}}"#
+        );
+        let contents = parse(Format::Pipfile, &body).unwrap();
+        assert_eq!(contents.packages[0].hashes, vec![hash("sha256", &digest)]);
+    }
+
+    #[test]
+    fn pip_hashes_stay_with_their_requirement() {
+        let digest = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        let body =
+            format!("flask==3.1.0 \\\n    --hash=sha256:{digest} \\\n    --hash=sha256:{other}\n");
+        let contents = parse(Format::Pip, &body).unwrap();
+        assert_eq!(
+            contents.packages[0].hashes,
+            vec![hash("sha256", &digest), hash("sha256", &other)]
+        );
     }
 
     #[test]

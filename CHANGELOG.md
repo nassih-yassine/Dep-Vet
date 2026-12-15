@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- **A malicious OSV record is a HIGH finding, not an advisory.** `MAL-` ids
+  (and records that alias one) become `known-malicious` with removal advice;
+  `fix` never plans an upgrade out of one, and a routed private name
+  cross-references the public record instead of trusting it.
+- **Metadata alerts come from the packument already fetched.** Remote or
+  floating dependency specs, an npm shrinkwrap, and a manifest whose name or
+  version disagrees with its registry entry are findings, each citing the
+  registry URL.
+- **Allow entries can expire and pin a version.** `expires = "YYYY-MM-DD"` and
+  `version = "x.y.z"` on `[[allow]]`; an expired entry stops matching (the
+  finding returns) and is disclosed, and a baseline older than a year is
+  warned about.
+- **`[policy] min_release_age_days` waits out brand-new releases.** It warns
+  while the audited version is younger than N days, says `not checked` when
+  the release time is unknown, and never gates a security upgrade.
+- **The workflow scanner covers more GitHub Actions footguns.** Bot-condition
+  gates, more injection fields (with contains/startsWith/endsWith exemptions),
+  `ACTIONS_ALLOW_UNSECURE_COMMANDS`, unpinned container/service images,
+  hardcoded container credentials, `toJSON(secrets)`, privileged
+  `$GITHUB_ENV` writes, `issue_comment` checkouts, local actions after a PR
+  checkout (`--allow-unsafe-pr-checkout` opts out) and `contains()` identity
+  gates.
+- **Gemini, OpenCode and Codex MCP configs are scanned too.** Gemini's
+  `httpUrl`, OpenCode's array `command` with an environment map (disabled
+  servers skipped), and Codex's TOML `[mcp_servers.*]`; a
+  `bearer_token_env_var` reference is never flagged.
+- **`dep-vet instructions` scans agent instruction files.** AGENTS.md,
+  CLAUDE.md, GEMINI.md, `.cursor/rules` and `.claude/settings.json` hook
+  commands, decoding invisible Unicode tag text and disclosing that the
+  injection phrase list is narrow.
+- **Lockfile hashes reach the SBOM.** Hashes are parsed from every format that
+  records them, components carry dev/optional scope, and SBOMs emit dependency
+  relationships for every graph-capable format.
+- **`dep-vet outdated` lists what a lockfile is behind.** Current → latest with
+  the bump class, the advisory-fixed version kept separate, deprecation, and a
+  vulnerable-first sort; `--check` exits 1 when anything is behind and 3 when a
+  package cannot be checked.
+- **Hooks for Cursor, Codex and OpenCode.** `hook install` now writes Cursor's
+  fail-closed `beforeShellExecution` JSON, Codex's `PreToolUse` handler, and a
+  marked OpenCode plugin alongside Claude and git; a malformed existing config
+  is refused and a plugin file dep-vet did not write is never replaced.
+
 - **`dep-vet hook install git` writes the repository gate.** It creates
   executable `.githooks/pre-commit` (lock diff against `HEAD`) and `pre-push`
   (full audit) scripts; `--write` also sets `core.hooksPath`, a dry run prints

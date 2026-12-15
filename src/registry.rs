@@ -108,6 +108,9 @@ pub struct ReleaseHistory {
     pub previous_repository: Option<String>,
     /// Whether the previous release carried provenance, npm only.
     pub previous_provenance: Option<bool>,
+    /// Manifest facts the packument's version document already carried (npm
+    /// only). Empty means the registry did not expose them, never "clean".
+    pub manifest: crate::model::ManifestMetadata,
 }
 
 /// How many distinct publishers are kept. A package with thousands of accounts
@@ -800,6 +803,13 @@ struct VersionDoc {
     npm_user: Option<User>,
     #[serde(default)]
     license: Option<serde_json::Value>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    /// npm sets this when the published tarball bundles an npm-shrinkwrap.json.
+    #[serde(default, rename = "_hasShrinkwrap")]
+    has_shrinkwrap: bool,
 }
 
 /// Version and dependency information from one packument, for `plan`.
@@ -923,6 +933,17 @@ fn parse_packument(
         .as_ref()
         .and_then(|version| packument.versions.get(version));
     let publisher = doc.npm_user.as_ref().and_then(|user| user.name.clone());
+    let published_name = packument.name.as_deref().unwrap_or(&spec.name);
+    let manifest = crate::model::ManifestMetadata {
+        dependency_specs: dependency_specs(doc),
+        shrinkwrap: doc.has_shrinkwrap,
+        // npm compares names case-insensitively.
+        manifest_name: doc
+            .name
+            .clone()
+            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(published_name)),
+        manifest_version: doc.version.clone().filter(|declared| declared != &version),
+    };
     let activity = publisher_activity(
         packument
             .time
@@ -988,11 +1009,29 @@ fn parse_packument(
                 .and_then(repo_url)
                 .map(|url| normalize_repository(&url)),
             previous_provenance: previous_doc.map(has_attestation),
+            manifest,
         },
 
         scorecard: None,
         license: doc.license.as_ref().and_then(crate::license::from_json),
     })
+}
+
+/// Every dependency spec the version declares, from all three maps, sorted and
+/// deduplicated. Names alone are not enough: a spec can be a git URL, an HTTP
+/// tarball, a wildcard, or a dist-tag, and each of those installs something
+/// the registry did not vet.
+fn dependency_specs(doc: &VersionDoc) -> Vec<String> {
+    let mut specs: Vec<String> = doc
+        .dependencies
+        .values()
+        .chain(doc.optional_dependencies.values())
+        .chain(doc.peer_dependencies.values())
+        .cloned()
+        .collect();
+    specs.sort();
+    specs.dedup();
+    specs
 }
 
 fn version_not_found(package: &str, requested: &str) -> RegistryError {
@@ -1450,6 +1489,63 @@ mod tests {
         let meta = fetch(PACKUMENT, Some("1.1.0-beta.1")).unwrap();
         assert_eq!(meta.release.previous_version.as_deref(), Some("1.0.0"));
         assert!(meta.release.previous_published_at.is_some());
+    }
+
+    const MANIFEST_PACKUMENT: &str = r#"{
+        "name": "manifest-pkg",
+        "dist-tags": { "latest": "1.0.0" },
+        "time": { "created": "2024-01-01T00:00:00.000Z", "1.0.0": "2024-01-02T00:00:00.000Z" },
+        "versions": {
+            "1.0.0": {
+                "name": "some-other-name",
+                "version": "9.9.9",
+                "_hasShrinkwrap": true,
+                "dependencies": { "a": "git+https://example.test/a.git", "b": "*" },
+                "optionalDependencies": { "c": "http://example.test/c.tgz" },
+                "peerDependencies": { "d": "^1.0.0" }
+            }
+        }
+    }"#;
+
+    #[test]
+    fn keeps_the_manifest_facts_the_alerts_need() {
+        let meta = fetch(MANIFEST_PACKUMENT, None).unwrap();
+        let manifest = &meta.release.manifest;
+        assert!(manifest.shrinkwrap);
+        assert_eq!(manifest.manifest_name.as_deref(), Some("some-other-name"));
+        assert_eq!(manifest.manifest_version.as_deref(), Some("9.9.9"));
+        assert_eq!(
+            manifest.dependency_specs,
+            vec![
+                "*".to_string(),
+                "^1.0.0".to_string(),
+                "git+https://example.test/a.git".to_string(),
+                "http://example.test/c.tgz".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_consistent_manifest_carries_no_confusion() {
+        let body = r#"{
+            "name": "pkg",
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": { "1.0.0": {
+                "name": "PKG", "version": "1.0.0",
+                "dependencies": { "a": "^1.0.0" }
+            } }
+        }"#;
+        let meta = fetch(body, None).unwrap();
+        assert!(!meta.release.manifest.shrinkwrap);
+        assert!(
+            meta.release.manifest.manifest_name.is_none(),
+            "npm names are case-insensitive"
+        );
+        assert!(meta.release.manifest.manifest_version.is_none());
+        assert_eq!(
+            meta.release.manifest.dependency_specs,
+            vec!["^1.0.0".to_string()]
+        );
     }
 
     #[test]

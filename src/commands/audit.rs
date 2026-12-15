@@ -94,7 +94,7 @@ pub fn audit_specs(
         }
     }
     for report in &mut packages {
-        allowlist.apply(report);
+        allowlist.apply_at(report, now);
     }
     (packages, errors)
 }
@@ -146,6 +146,9 @@ pub fn run_audit(
     if let Some(known) = baseline_path {
         let target = dep_vet::baseline::resolve(path, known);
         let baseline = dep_vet::baseline::Baseline::load(&target)?;
+        if let Some(note) = baseline_review_note(baseline.created, now, &target) {
+            report.notes.push(note);
+        }
         let mut suppressed = 0;
         for package in &mut report.packages {
             suppressed += baseline.apply(package);
@@ -172,6 +175,23 @@ pub fn run_audit(
         return Ok(report.exit_code_with(fail_on));
     }
     emit(&output, report.exit_code_with(fail_on))
+}
+
+/// A baseline is a snapshot, not a policy: its entries never expire on their
+/// own, so an old one quietly keeps accepting findings that may no longer be
+/// acceptable. A year is long enough to be rare, short enough to be seen.
+pub const BASELINE_REVIEW_DAYS: i64 = 365;
+
+/// The note for a baseline older than [`BASELINE_REVIEW_DAYS`], if any. A
+/// future `created` (clock skew) is never old.
+pub fn baseline_review_note(created: i64, now: i64, path: &std::path::Path) -> Option<String> {
+    let days = dep_vet::date::days_between(created, now);
+    (days >= BASELINE_REVIEW_DAYS).then(|| {
+        format!(
+            "baseline {} was written {days} days ago; its entries never expire, so re-review them",
+            path.display()
+        )
+    })
 }
 
 /// The report `run_audit` renders, without baselines or output. The MCP
@@ -204,7 +224,7 @@ pub fn audit_report(
     errors.extend(skipped_errors(&contents));
     attach_dependency_paths(lock_format, &body, &mut reports);
     for package in &mut reports {
-        allowlist.apply(package);
+        allowlist.apply_at(package, now);
     }
     Ok(AuditReport {
         lockfile: path.display().to_string(),
@@ -290,7 +310,7 @@ pub fn diff_lockfile(
     // dependency already on the base would otherwise fail every `lock` run.
     errors.extend(new_skips(&current, &base_contents));
     for report in &mut new_packages {
-        allowlist.apply(report);
+        allowlist.apply_at(report, now);
     }
 
     let mut notes: Vec<String> = base_contents
@@ -555,5 +575,20 @@ mod tests {
         let base = contents(&[]);
         let current = contents(&[("git-dep@1.0.0", "git dependency")]);
         assert_eq!(new_skips(&current, &base).len(), 1);
+    }
+
+    #[test]
+    fn an_old_baseline_is_warned_about() {
+        let path = std::path::Path::new(".depvet-baseline.json");
+        assert!(baseline_review_note(0, 100, path).is_none());
+        let note = baseline_review_note(0, BASELINE_REVIEW_DAYS * 86_400, path).unwrap();
+        assert!(note.contains("365 days"), "{note}");
+        assert!(note.contains("never expire"), "{note}");
+    }
+
+    #[test]
+    fn a_future_baseline_timestamp_is_not_old() {
+        let path = std::path::Path::new("b.json");
+        assert!(baseline_review_note(1_000, 0, path).is_none());
     }
 }

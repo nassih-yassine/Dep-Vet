@@ -72,7 +72,7 @@ fn gather(
     errors.extend(crate::commands::audit::skipped_errors(&contents));
     attach_dependency_paths(format, &body, &mut reports);
     for report in &mut reports {
-        allowlist.apply(report);
+        allowlist.apply_at(report, now);
     }
     // An allowed or baselined finding needs no fix. Without this, `fix` was
     // planning `npm install` (or a replacement) for a finding the report had

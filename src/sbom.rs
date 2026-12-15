@@ -12,8 +12,8 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
-use crate::graph::DependencyGraph;
-use crate::lockfile::LockContents;
+use crate::graph::{DependencyGraph, EdgeKind};
+use crate::lockfile::{LockContents, LockHash};
 use crate::model::Ecosystem;
 
 /// A checksum parsed from npm's `integrity` field, in the shape both SBOM
@@ -25,6 +25,16 @@ pub struct Checksum {
     pub hex: String,
 }
 
+/// How the lockfile scopes a component. Runtime wins when a package is reached
+/// both ways; the graph's edges keep the per-relationship kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scope {
+    #[default]
+    Runtime,
+    Dev,
+    Optional,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Component {
     pub ecosystem: Ecosystem,
@@ -33,6 +43,15 @@ pub struct Component {
     pub purl: Option<String>,
     pub bom_ref: String,
     pub checksums: Vec<Checksum>,
+    pub scope: Scope,
+}
+
+/// One dependency relationship, with the lockfile's scope for it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Relationship {
+    pub from: usize,
+    pub to: usize,
+    pub kind: EdgeKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,8 +64,8 @@ pub struct Project {
 #[derive(Debug, Clone, Default)]
 pub struct Inventory {
     pub components: Vec<Component>,
-    /// Index pairs into `components`.
-    pub edges: Vec<(usize, usize)>,
+    /// Index pairs into `components`, with the scope each edge had.
+    pub edges: Vec<Relationship>,
     pub roots: Vec<usize>,
     pub project: Option<Project>,
     /// Lockfile entries that could not be audited. Disclosed, never guessed.
@@ -139,11 +158,61 @@ pub fn component(ecosystem: Ecosystem, name: &str, version: &str) -> Component {
             .unwrap_or_else(|| internal_ref(ecosystem, name, version)),
         purl,
         checksums: Vec::new(),
+        scope: Scope::Runtime,
     }
 }
 
-/// Build the inventory. `graph` is populated for npm lockfiles only; when it
-/// is absent, components are still listed but no relationships are claimed.
+/// Map a lockfile digest to the algorithm name CycloneDX and SPDX share.
+/// Algorithms either schema does not define are not emitted.
+fn checksum_algorithm(algorithm: &str) -> Option<&'static str> {
+    Some(match algorithm {
+        "md5" => "MD5",
+        "sha1" => "SHA-1",
+        "sha256" => "SHA-256",
+        "sha384" => "SHA-384",
+        "sha512" => "SHA-512",
+        _ => return None,
+    })
+}
+
+fn artifact_checksums(hashes: &[LockHash]) -> Vec<Checksum> {
+    let mut checksums: Vec<Checksum> = hashes
+        .iter()
+        .filter_map(|hash| {
+            Some(Checksum {
+                algorithm: checksum_algorithm(&hash.algorithm)?,
+                hex: hash.digest.clone(),
+            })
+        })
+        .collect();
+    checksums.dedup();
+    checksums
+}
+
+/// Build the inventory for any supported lockfile: the dependency graph is
+/// taken from [`crate::graph::tree_from_lock`] when the format records edges,
+/// so non-npm lockfiles get relationships and dev/optional scope instead of a
+/// flat list. Hashes come from [`LockContents`] for every ecosystem.
+pub fn inventory_for(
+    format: crate::lockfile::Format,
+    body: &str,
+    contents: &LockContents,
+    project: Option<(String, String)>,
+) -> Inventory {
+    let graph = crate::graph::tree_from_lock(&format, body).ok();
+    inventory(
+        format.ecosystem(),
+        contents,
+        graph.as_ref(),
+        project,
+        &HashMap::new(),
+    )
+}
+
+/// Build the inventory. `graph` can come from any format that records edges;
+/// when it is absent components are still listed but no relationships are
+/// claimed. `checksums` is the npm integrity map; every package's own hashes
+/// are used too, so it is optional.
 pub fn inventory(
     ecosystem: Ecosystem,
     contents: &LockContents,
@@ -152,29 +221,34 @@ pub fn inventory(
     checksums: &HashMap<(String, String), Vec<Checksum>>,
 ) -> Inventory {
     let mut components: BTreeMap<(String, String, String), Component> = BTreeMap::new();
-    let mut add = |ecosystem: Ecosystem, name: &str, version: &str| {
+    let mut add = |ecosystem: Ecosystem, package: &crate::lockfile::LockedPackage| {
         let key = (
             ecosystem.cli_name().to_string(),
-            name.to_string(),
-            version.to_string(),
+            package.name.clone(),
+            package.version.clone(),
         );
         components.entry(key).or_insert_with(|| {
-            let mut item = component(ecosystem, name, version);
+            let mut item = component(ecosystem, &package.name, &package.version);
+            item.checksums = artifact_checksums(&package.hashes);
             if ecosystem == Ecosystem::Npm
-                && let Some(found) = checksums.get(&(name.to_string(), version.to_string()))
+                && let Some(found) = checksums.get(&(package.name.clone(), package.version.clone()))
             {
-                item.checksums = found.clone();
+                for checksum in found {
+                    if !item.checksums.contains(checksum) {
+                        item.checksums.push(checksum.clone());
+                    }
+                }
             }
             item
         });
     };
     for package in &contents.packages {
-        add(ecosystem, &package.name, &package.version);
+        add(ecosystem, package);
     }
     for package in &contents.jsr {
-        add(Ecosystem::Jsr, &package.name, &package.version);
+        add(Ecosystem::Jsr, package);
     }
-    let components: Vec<Component> = components.into_values().collect();
+    let mut components: Vec<Component> = components.into_values().collect();
     let index: HashMap<(&str, &str), usize> = components
         .iter()
         .enumerate()
@@ -183,6 +257,7 @@ pub fn inventory(
 
     let mut edges = BTreeSet::new();
     let mut roots = BTreeSet::new();
+    let mut scopes: BTreeMap<usize, Scope> = BTreeMap::new();
     if let Some(graph) = graph {
         for edge in &graph.edges {
             let from = graph
@@ -198,7 +273,11 @@ pub fn inventory(
             if let (Some(from), Some(to)) = (from, to)
                 && from != to
             {
-                edges.insert((*from, *to));
+                edges.insert(Relationship {
+                    from: *from,
+                    to: *to,
+                    kind: edge.kind,
+                });
             }
         }
         for root in &graph.roots {
@@ -208,6 +287,29 @@ pub fn inventory(
                 roots.insert(*position);
             }
         }
+        for node in &graph.nodes {
+            let Some(position) = index.get(&(node.name.as_str(), node.version.as_str())) else {
+                continue;
+            };
+            let scope = if node.dev {
+                Scope::Dev
+            } else if node.optional {
+                Scope::Optional
+            } else {
+                Scope::Runtime
+            };
+            let entry = scopes.entry(*position).or_insert(scope);
+            *entry = match (*entry, scope) {
+                (Scope::Runtime, _) | (_, Scope::Runtime) => Scope::Runtime,
+                (Scope::Dev, _) | (_, Scope::Dev) => Scope::Dev,
+                _ => Scope::Optional,
+            };
+        }
+    }
+    for (position, scope) in scopes {
+        if let Some(component) = components.get_mut(position) {
+            component.scope = scope;
+        }
     }
 
     Inventory {
@@ -216,7 +318,7 @@ pub fn inventory(
         roots: roots.into_iter().collect(),
         project: project.and_then(|(name, version)| {
             Some(Project {
-                purl: purl(Ecosystem::Npm, &name, &version)?,
+                purl: purl(ecosystem, &name, &version)?,
                 name,
                 version,
             })
@@ -348,6 +450,11 @@ pub fn cyclonedx(
             if let Some(purl) = &item.purl {
                 component["purl"] = json!(purl);
             }
+            // CycloneDX only has required/excluded. A dev-only package is not
+            // part of the shipped artifact; an optional one may still be.
+            if item.scope == Scope::Dev {
+                component["scope"] = json!("excluded");
+            }
             if !item.checksums.is_empty() {
                 component["hashes"] = Value::Array(
                     item.checksums
@@ -366,8 +473,8 @@ pub fn cyclonedx(
         .collect();
 
     let mut depends: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (from, to) in &inventory.edges {
-        depends.entry(*from).or_default().push(*to);
+    for edge in &inventory.edges {
+        depends.entry(edge.from).or_default().push(edge.to);
     }
     let mut dependencies: Vec<Value> = Vec::new();
     if inventory.project.is_some() {
@@ -517,11 +624,19 @@ pub fn spdx(inventory: &Inventory, lockfile: &str, now: i64) -> Result<String, s
             }));
         }
     }
-    for (from, to) in &inventory.edges {
+    for edge in &inventory.edges {
+        // SPDX states scope on the dependency relationship. DEV_DEPENDENCY_OF
+        // and OPTIONAL_DEPENDENCY_OF read "A is a dev dependency of B", so the
+        // child is the element and the parent is the related element.
+        let (element, kind, related) = match edge.kind {
+            EdgeKind::Dev => (&ids[edge.to], "DEV_DEPENDENCY_OF", &ids[edge.from]),
+            EdgeKind::Optional => (&ids[edge.to], "OPTIONAL_DEPENDENCY_OF", &ids[edge.from]),
+            EdgeKind::Normal | EdgeKind::Peer => (&ids[edge.from], "DEPENDS_ON", &ids[edge.to]),
+        };
         relationships.push(json!({
-            "spdxElementId": ids[*from],
-            "relationshipType": "DEPENDS_ON",
-            "relatedSpdxElement": ids[*to],
+            "spdxElementId": element,
+            "relationshipType": kind,
+            "relatedSpdxElement": related,
         }));
     }
 
@@ -631,18 +746,9 @@ mod tests {
     fn inventory_dedupes_and_links_the_npm_graph() {
         let contents = LockContents {
             packages: vec![
-                crate::lockfile::LockedPackage {
-                    name: "a".to_string(),
-                    version: "1.0.0".to_string(),
-                },
-                crate::lockfile::LockedPackage {
-                    name: "b".to_string(),
-                    version: "2.0.0".to_string(),
-                },
-                crate::lockfile::LockedPackage {
-                    name: "a".to_string(),
-                    version: "1.0.0".to_string(),
-                },
+                crate::lockfile::LockedPackage::new("a", "1.0.0"),
+                crate::lockfile::LockedPackage::new("b", "2.0.0"),
+                crate::lockfile::LockedPackage::new("a", "1.0.0"),
             ],
             jsr: Vec::new(),
             skipped: Vec::new(),
@@ -673,10 +779,7 @@ mod tests {
     #[test]
     fn both_formats_name_only_metadata_the_lockfile_has() {
         let contents = LockContents {
-            packages: vec![crate::lockfile::LockedPackage {
-                name: "a".to_string(),
-                version: "1.0.0".to_string(),
-            }],
+            packages: vec![crate::lockfile::LockedPackage::new("a", "1.0.0")],
             jsr: Vec::new(),
             skipped: vec![("git-dep".to_string(), "not in a registry".to_string())],
             notes: Vec::new(),
@@ -715,5 +818,108 @@ mod tests {
         );
         assert_eq!(value["packages"][1]["name"], "a");
         assert_eq!(value["relationships"][0]["relationshipType"], "DESCRIBES");
+    }
+
+    fn hash(algorithm: &str, digest: &str) -> LockHash {
+        LockHash {
+            algorithm: algorithm.to_string(),
+            digest: digest.to_string(),
+        }
+    }
+
+    fn empty_contents(packages: Vec<crate::lockfile::LockedPackage>) -> LockContents {
+        LockContents {
+            packages,
+            jsr: Vec::new(),
+            skipped: Vec::new(),
+            notes: Vec::new(),
+            sources: Default::default(),
+        }
+    }
+
+    #[test]
+    fn lock_hashes_become_checksums_for_every_ecosystem() {
+        let digest = "ab".repeat(32);
+        let contents = empty_contents(vec![
+            crate::lockfile::LockedPackage::new("serde", "1.0.0")
+                .with_hashes(vec![hash("sha256", &digest)]),
+        ]);
+        let inventory = inventory(Ecosystem::CratesIo, &contents, None, None, &HashMap::new());
+        assert_eq!(inventory.components[0].checksums[0].algorithm, "SHA-256");
+
+        let cyclone: Value =
+            serde_json::from_str(&cyclonedx(&inventory, "Cargo.lock", 0).unwrap()).unwrap();
+        assert_eq!(cyclone["components"][0]["hashes"][0]["alg"], "SHA-256");
+        assert_eq!(cyclone["components"][0]["hashes"][0]["content"], digest);
+
+        let document: Value =
+            serde_json::from_str(&spdx(&inventory, "Cargo.lock", 0).unwrap()).unwrap();
+        assert_eq!(
+            document["packages"][0]["checksums"][0]["algorithm"],
+            "SHA256"
+        );
+        assert_eq!(
+            document["packages"][0]["checksums"][0]["checksumValue"],
+            digest
+        );
+    }
+
+    #[test]
+    fn a_non_npm_graph_adds_edges_and_scope() {
+        let body = r#"{"packages":[
+            {"name":"a/b","version":"1.0.0","require":{"c/d":"^1"}},
+            {"name":"c/d","version":"2.0.0"}
+        ],"packages-dev":[
+            {"name":"dev/e","version":"3.0.0","require":{"c/d":"^1"}}
+        ]}"#;
+        let format = crate::lockfile::Format::Composer;
+        let contents = crate::lockfile::parse(format, body).unwrap();
+        let inventory = inventory_for(format, body, &contents, None);
+
+        assert_eq!(inventory.components.len(), 3);
+        assert!(
+            inventory
+                .edges
+                .iter()
+                .any(|edge| edge.kind == EdgeKind::Dev),
+            "{:?}",
+            inventory.edges
+        );
+        let dev = inventory
+            .components
+            .iter()
+            .find(|component| component.name == "dev/e")
+            .unwrap();
+        assert_eq!(dev.scope, Scope::Dev);
+
+        let cyclone: Value =
+            serde_json::from_str(&cyclonedx(&inventory, "composer.lock", 0).unwrap()).unwrap();
+        let excluded = cyclone["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["name"] == "dev/e")
+            .unwrap();
+        assert_eq!(excluded["scope"], "excluded");
+
+        let document: Value =
+            serde_json::from_str(&spdx(&inventory, "composer.lock", 0).unwrap()).unwrap();
+        assert!(
+            document["relationships"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|relationship| relationship["relationshipType"] == "DEV_DEPENDENCY_OF"),
+            "{document}"
+        );
+    }
+
+    #[test]
+    fn a_format_without_a_graph_stays_a_flat_inventory() {
+        let body = "packages:\n  - name: app\n    version: 1.0.0\n";
+        let contents = empty_contents(vec![crate::lockfile::LockedPackage::new("app", "1.0.0")]);
+        let inventory = inventory_for(crate::lockfile::Format::PubspecLock, body, &contents, None);
+        assert!(inventory.edges.is_empty());
+        assert!(inventory.roots.is_empty());
     }
 }

@@ -293,9 +293,11 @@ in [Supported ecosystems](#supported-ecosystems); the full rule list is
 | `plan` | Resolve a dependency tree without installing it | `dep-vet plan npm express@5` |
 | `tree` | Show the dependency graph a lockfile already resolved | `dep-vet tree package-lock.json` |
 | `guard` | Vet the packages an install command would fetch | `dep-vet guard --check -- npm i express` |
-| `hook` | AI agent hooks | `dep-vet hook install claude --write` |
+| `hook` | AI agent and git hooks (Claude, Cursor, Codex, OpenCode) | `dep-vet hook install cursor --write` |
 | `workflows` | Scan GitHub Actions workflows for supply-chain risks | `dep-vet workflows .github/workflows` |
 | `mcp-config` | Scan MCP server configs without starting the servers | `dep-vet mcp-config --user` |
+| `instructions` | Scan agent instruction files for hidden or injected text | `dep-vet instructions AGENTS.md` |
+| `outdated` | List lockfile packages behind their latest release | `dep-vet outdated package-lock.json --check` |
 | `sbom` | Write a CycloneDX or SPDX inventory from a lockfile | `dep-vet sbom package-lock.json --format cyclonedx` |
 | `cache` | Inspect or clear the on-disk HTTP cache | `dep-vet cache info` |
 | `init` | Adopt dep-vet here: config, CI caller, and agent instructions | `dep-vet init` |
@@ -342,9 +344,11 @@ effective exit status under their own field names (`exit_code` and `exitCode`),
 so a script reading either cannot disagree with the process. The flag applies to `audit`, `lock`, and the single-package checks (`npm`,
 `pypi`, `crates`, `go`, `jsr`, `gem`, `nuget`, `maven`, `composer`, `pub`). Commands
 that own their exit code (`guard`, `hook`, `update`, `plan`, `tree`, `sbom`,
-`watch`, `inspect`, `diff`, `workflows`, `mcp-config`, `mcp`, `fix`, `cache`,
-`completions`, `man`) refuse it with exit `3` rather than ignoring it, including
-an explicit `--fail-on warn`; `guard` in particular keeps the hook contract. `3` is never folded into `0`, `1`, or `2`.
+`watch`, `inspect`, `diff`, `workflows`, `mcp-config`, `instructions`, `outdated`,
+`mcp`, `fix`, `cache`, `completions`, `man`) refuse it with exit `3` rather than
+ignoring it, including an explicit `--fail-on warn`; `guard` in particular keeps
+the hook contract. `outdated --check` exits `1` when something is behind and `3`
+when a package cannot be checked. `3` is never folded into `0`, `1`, or `2`.
 
 A reproducible run on a real project, with captured output and why one audit
 honestly exits `3`, lives in
@@ -507,15 +511,15 @@ absence as a pass.
 
 | Area | Signals |
 |---|---|
-| Known risk | OSV advisories for this exact version, merged by alias (PYSEC/GHSA/CVE), with fixes when published |
+| Known risk | OSV advisories for this exact version, merged by alias (PYSEC/GHSA/CVE), with fixes when published; `MAL-` records are a HIGH known-malicious finding with removal advice |
 | Exploitation | EPSS probability and percentile; CISA KEV listing as a separate WARN finding with ransomware context |
 | Execution | npm `preinstall`/`install`/`postinstall` hooks; PyPI sdist-only releases (build backend runs) |
-| Identity | Typosquat distance to popular names and to your local lockfile; publisher vs maintainer list; publisher history across every release the registry names |
+| Identity | Typosquat distance to popular names and to your local lockfile; publisher vs maintainer list; publisher history across every release the registry names; manifest name/version against the registry entry; remote or floating dependency specs |
 | History | First publish, this version's publish date, release bursts, dormancy, install-script changes, dependency additions, repository changes, provenance drops |
-| Source reputation | OpenSSF Scorecard overall score and five checks; license (SPDX-normalised) |
-| Archive contents | Network + credential access, encoded payloads passed to `eval`, shell pipes, binaries, prompt-injection text and invisible characters |
-| Automation | Unpinned actions, `pull_request_target` checkouts, script injection, `write-all`, pipe-to-shell, secret echo, persisted credentials, artifact downloads, self-hosted PRs, `secrets: inherit`, `$GITHUB_ENV` writes |
-| Agent configs | Network launchers, unpinned MCP packages, literal secrets (redacted), non-https URLs, unknown script hosts, prompt-injection text, unreadable servers |
+| Source reputation | OpenSSF Scorecard overall score and five checks; license (SPDX-normalised); unmaintained releases as INFO |
+| Archive contents | Network + credential access, encoded payloads passed to `eval`, shell pipes, binaries, prompt-injection text and invisible characters (tag-block text is decoded) |
+| Automation | Unpinned actions and container images, `pull_request_target`/`issue_comment` checkouts, script injection, bot-condition gates, `write-all`, pipe-to-shell, secret echo and `toJSON(secrets)`, persisted credentials, artifact downloads, self-hosted PRs, `secrets: inherit`, `$GITHUB_ENV` writes, local actions after an untrusted checkout |
+| Agent configs | Network launchers, unpinned MCP packages, literal secrets (redacted), non-https URLs, unknown script hosts, prompt-injection text, unreadable servers; instruction files through `instructions` |
 
 ## Configure it for your project
 
@@ -543,11 +547,14 @@ so a repo can commit its baseline.
 [[allow]]
 package = "crossenv"
 finding = "typosquat"          # optional; omit to allow every finding
+version = "4.17.21"            # optional; only this version is allowed
+expires = "2027-01-31"         # optional; after this day the finding returns
 reason = "internal fork, reviewed 2026-11"
 
 # Install thresholds. Every key is optional and off by default.
 [policy]
 min_age_days = 30
+min_release_age_days = 7      # warn while a version is newer than this
 min_weekly_downloads = 1000
 require_provenance = true
 max_advisory_severity = "high"
@@ -700,25 +707,37 @@ package fields are also flattened at the top level for older consumers.
 
 ## Scanning the automation around your project
 
-Two scanners cover files that package registries never see:
+Three scanners cover files that package registries never see:
 
 ```sh
-dep-vet workflows .github/workflows   # 11 rules over workflow YAML
-dep-vet mcp-config --user             # Claude, Cursor, Windsurf, VS Code, Cline
+dep-vet workflows .github/workflows   # GitHub Actions rules over workflow YAML
+dep-vet mcp-config --user             # Claude, Cursor, Windsurf, VS Code, Cline, Gemini, OpenCode, Codex
+dep-vet instructions                  # AGENTS.md, CLAUDE.md, GEMINI.md, .cursor/rules
 ```
 
 The workflow scan is a text pass, not a YAML engine: it flags unpinned actions,
-`pull_request_target` checkouts, event data in shell scripts, `write-all`,
-pipe-to-shell installers, secret echoes, persisted credentials, `workflow_run`
-artifact downloads, self-hosted PRs, `secrets: inherit`, and `$GITHUB_ENV`
-writes. It documents what it cannot see and points at zizmor/actionlint for a
+`pull_request_target`/`issue_comment` checkouts, event data in shell scripts,
+bot-condition gates, `write-all`, pipe-to-shell installers, secret echoes and
+`toJSON(secrets)`, persisted credentials, `workflow_run` artifact downloads,
+self-hosted PRs, `secrets: inherit`, `$GITHUB_ENV` writes, unpinned
+container/service images, hardcoded container credentials, and local actions
+after an untrusted checkout (`--allow-unsafe-pr-checkout` accepts that last
+one). It documents what it cannot see and points at zizmor/actionlint for a
 deeper review.
 
-The MCP scan never starts a server. It reads JSON/JSONC configs and reports
-network launchers, unpinned packages, literal secrets (redacted), non-https
-URLs, unknown script hosts, text aimed at a model, and entries it cannot read.
-The resolved command line is never printed because its arguments can carry
-secrets.
+The MCP scan never starts a server. It reads JSON/JSONC/TOML configs - Gemini's
+`httpUrl`, OpenCode's array `command` with an environment map (disabled servers
+skipped), and Codex's `[mcp_servers.*]`, where `bearer_token_env_var` is a safe
+reference - and reports network launchers, unpinned packages, literal secrets
+(redacted), non-https URLs, unknown script hosts, text aimed at a model, and
+entries it cannot read. The resolved command line is never printed because its
+arguments can carry secrets.
+
+The instruction scan applies the same injection, invisible-character, and
+secret rules to the files agents are told to trust. Hidden Unicode tag text is
+decoded and shown, hook commands in `.claude/settings.json` go through the
+intent parser (never run), and the report says plainly that the phrase list is
+narrow: a miss is not proof of safety.
 
 <p align="center">
   <img alt="Dep-Vet scanning an MCP config: plaintext secret, network launcher, unpinned package" src="assets/demo-mcp.gif" width="760">
@@ -735,6 +754,9 @@ a shell: `$(...)`, `eval`, nested shells, URLs, VCS/path specs, and bare
 ```sh
 dep-vet init --write                   # .depvet.toml + pinned CI caller
 dep-vet hook install claude --write     # Claude Code PreToolUse hook
+dep-vet hook install cursor --write     # Cursor beforeShellExecution hook
+dep-vet hook install codex --write      # Codex PreToolUse hook
+dep-vet hook install opencode --write   # OpenCode execute.before plugin
 dep-vet hook uninstall claude           # remove it again
 dep-vet mcp                             # stdio JSON-RPC MCP server
 dep-vet mcp --print-config              # .mcp.json snippet
@@ -744,6 +766,14 @@ The Claude hook always exits `0` and prints one `hookSpecificOutput` object,
 because Claude treats exit `2` as BLOCK while dep-vet uses it for HIGH. HIGH
 denies, WARN asks (deny with `--strict`), clean allows, and an audit that cannot
 run is allowed unless `--strict`.
+
+Cursor gets a fail-closed `beforeShellExecution` handler that always answers
+with Cursor's own JSON (an empty permission-hook response blocks). Codex gets a
+`PreToolUse` command handler that never emits an unsupported `ask`: warnings
+become a `systemMessage` and strict mode denies. OpenCode gets a marked plugin
+that calls `dep-vet guard --check --json --stdin` and refuses HIGH (any failure
+in strict mode). A plugin file dep-vet did not write is never replaced or
+removed, and a malformed existing config is an error rather than an overwrite.
 
 The MCP server exposes `vet_package`, `vet_command`, `vet_fix`, and
 `vet_lockfile_change`. `vet_fix` turns a verdict into the exact-pin command that
@@ -787,7 +817,9 @@ JSON findings include `severity` and `confidence`: how bad the finding would
 be, and how sure the rule is. Human output is the default; colors appear only on
 a terminal (`--no-color`/`NO_COLOR` off, `FORCE_COLOR` on). The SBOM is an
 inventory from lockfile data: licenses it cannot read stay `NOASSERTION`, and
-provenance is never invented.
+provenance is never invented. Every checksum the lockfile records is carried
+into it, components keep their dev/optional scope, and dependency relationships
+are emitted for every format whose graph dep-vet can read.
 
 ## Staying current
 

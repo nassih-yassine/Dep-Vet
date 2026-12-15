@@ -1,4 +1,12 @@
-//! `dep-vet hook`: the Claude Code PreToolUse hook and its settings merge.
+//! `dep-vet hook`: the agent runtime adapters and their settings merges.
+
+/// Which agent is on the other side of stdin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    Claude,
+    Codex,
+    Cursor,
+}
 
 pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     use std::io::Read as _;
@@ -118,23 +126,79 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     (code, Some(body))
 }
 
-fn hook_settings_path(project: bool, user: bool) -> anyhow::Result<std::path::PathBuf> {
+const TARGETS: &str = "claude, codex, cursor, git, opencode";
+
+fn home_directory() -> anyhow::Result<std::path::PathBuf> {
+    // On Windows, Git Bash sets HOME to an MSYS path like /c/Users/me,
+    // which is drive-relative there; USERPROFILE is the real one.
+    std::env::var_os("USERPROFILE")
+        .filter(|_| cfg!(windows))
+        .or_else(|| std::env::var_os("HOME"))
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("could not find the home directory"))
+}
+
+/// Where each adapter keeps its settings. `--user` switches to the home copy;
+/// without either flag the project copy is used, as for `claude`.
+fn hook_settings_path(
+    target: &str,
+    project: bool,
+    user: bool,
+) -> anyhow::Result<std::path::PathBuf> {
     if project && user {
         anyhow::bail!("choose either --project or --user");
     }
-    if user {
-        // On Windows, Git Bash sets HOME to an MSYS path like /c/Users/me,
-        // which is drive-relative there; USERPROFILE is the real one.
-        let home = std::env::var_os("USERPROFILE")
-            .filter(|_| cfg!(windows))
-            .or_else(|| std::env::var_os("HOME"))
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .ok_or_else(|| anyhow::anyhow!("could not find the home directory"))?;
-        return Ok(std::path::PathBuf::from(home)
-            .join(".claude")
-            .join("settings.json"));
+    let home = home_directory()?;
+    Ok(match target {
+        "claude" => {
+            if user {
+                home.join(".claude").join("settings.json")
+            } else {
+                std::path::PathBuf::from(".claude").join("settings.json")
+            }
+        }
+        "cursor" => {
+            if user {
+                home.join(".cursor").join("hooks.json")
+            } else {
+                std::path::PathBuf::from(".cursor").join("hooks.json")
+            }
+        }
+        "codex" => {
+            if user {
+                std::env::var_os("CODEX_HOME")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| home.join(".codex"))
+                    .join("hooks.json")
+            } else {
+                std::path::PathBuf::from(".codex").join("hooks.json")
+            }
+        }
+        "opencode" => {
+            if user {
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .map(std::path::PathBuf::from)
+                    .map(|config| config.join("opencode"))
+                    .unwrap_or_else(|| home.join(".config").join("opencode"))
+                    .join("plugins")
+                    .join(dep_vet::hook::opencode::FILE_NAME)
+            } else {
+                std::path::PathBuf::from(".opencode")
+                    .join("plugins")
+                    .join(dep_vet::hook::opencode::FILE_NAME)
+            }
+        }
+        other => anyhow::bail!("unknown hook target '{other}'; supported: {TARGETS}"),
+    })
+}
+
+fn read_settings(path: &std::path::Path) -> anyhow::Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(body) => Ok(body),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.into()),
     }
-    Ok(std::path::PathBuf::from(".claude").join("settings.json"))
 }
 
 const GIT_PRE_COMMIT: &str = r#"#!/bin/sh
@@ -229,26 +293,32 @@ pub fn install(
     if target == "git" {
         return install_git(write);
     }
-    if target != "claude" {
-        anyhow::bail!("unknown hook target '{target}'; supported: claude, git");
-    }
-    let path = hook_settings_path(project, user)?;
-    let before = match std::fs::read_to_string(&path) {
-        Ok(body) => body,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error.into()),
-    };
+    let path = hook_settings_path(target, project, user)?;
     let executable = std::env::current_exe()?;
-    let command = dep_vet::hook::settings::command_line(&executable, strict)?;
-    let after = dep_vet::hook::settings::merge(
-        &path.display().to_string(),
-        &before,
-        &command,
-        dep_vet::hook::settings::TIMEOUT_SECONDS,
-    )?;
+    if target == "opencode" {
+        return install_opencode(&path, &executable, strict, write);
+    }
+    let before = read_settings(&path)?;
+    let command = dep_vet::hook::settings::command_line_for(&executable, target, strict)?;
+    let display = path.display().to_string();
+    let after = if target == "cursor" {
+        dep_vet::hook::settings::merge_cursor(
+            &display,
+            &before,
+            &command,
+            dep_vet::hook::settings::TIMEOUT_SECONDS,
+        )?
+    } else {
+        dep_vet::hook::settings::merge(
+            &display,
+            &before,
+            &command,
+            dep_vet::hook::settings::TIMEOUT_SECONDS,
+        )?
+    };
     let _ = crate::commands::output::write_stdout(&format!(
         "{}\n{}",
-        path.display(),
+        display,
         dep_vet::hook::settings::diff(&before, &after)
     ));
     if write {
@@ -264,10 +334,10 @@ pub fn uninstall(target: &str, project: bool, user: bool, write: bool) -> anyhow
     if target == "git" {
         return uninstall_git(write);
     }
-    if target != "claude" {
-        anyhow::bail!("unknown hook target '{target}'; supported: claude, git");
+    let path = hook_settings_path(target, project, user)?;
+    if target == "opencode" {
+        return uninstall_opencode(&path, write);
     }
-    let path = hook_settings_path(project, user)?;
     let before = match std::fs::read_to_string(&path) {
         Ok(body) => body,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -275,13 +345,17 @@ pub fn uninstall(target: &str, project: bool, user: bool, write: bool) -> anyhow
     };
     let executable = std::env::current_exe()?;
     for strict in [false, true] {
-        let command = dep_vet::hook::settings::command_line(&executable, strict)?;
-        let after =
-            dep_vet::hook::settings::remove(&path.display().to_string(), &before, &command)?;
+        let command = dep_vet::hook::settings::command_line_for(&executable, target, strict)?;
+        let display = path.display().to_string();
+        let after = if target == "cursor" {
+            dep_vet::hook::settings::remove_cursor(&display, &before, &command)?
+        } else {
+            dep_vet::hook::settings::remove(&display, &before, &command)?
+        };
         if after != before {
             let _ = crate::commands::output::write_stdout(&format!(
                 "{}\n{}",
-                path.display(),
+                display,
                 dep_vet::hook::settings::diff(&before, &after)
             ));
             if write {
@@ -298,7 +372,74 @@ pub fn uninstall(target: &str, project: bool, user: bool, write: bool) -> anyhow
     Ok(0)
 }
 
+/// OpenCode has no command hook, so the adapter is a generated plugin file.
+/// A file without our marker belongs to the user: never replaced, never
+/// removed.
+fn install_opencode(
+    path: &std::path::Path,
+    executable: &std::path::Path,
+    strict: bool,
+    write: bool,
+) -> anyhow::Result<u8> {
+    let source = dep_vet::hook::opencode::plugin_source(executable, strict);
+    let before = match std::fs::read_to_string(path) {
+        Ok(body) => Some(body),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(existing) = &before {
+        if *existing == source {
+            let _ =
+                crate::commands::output::write_stdout(&format!("{} is up to date", path.display()));
+            return Ok(0);
+        }
+        if !existing.contains(dep_vet::hook::opencode::MARKER) {
+            anyhow::bail!(
+                "{} exists and was not written by dep-vet; move it away first",
+                path.display()
+            );
+        }
+    }
+    let _ = crate::commands::output::write_stdout(&format!(
+        "{}\n{}",
+        path.display(),
+        dep_vet::hook::settings::diff(before.as_deref().unwrap_or(""), &source)
+    ));
+    if write {
+        dep_vet::hook::settings::atomic_write(path, &source)?;
+        let _ = crate::commands::output::write_stdout(&format!("wrote {}", path.display()));
+    } else {
+        let _ = crate::commands::output::write_stdout("dry run; pass --write to save");
+    }
+    Ok(0)
+}
+
+fn uninstall_opencode(path: &std::path::Path, write: bool) -> anyhow::Result<u8> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    if !existing.contains(dep_vet::hook::opencode::MARKER) {
+        anyhow::bail!(
+            "{} was not written by dep-vet; refusing to remove it",
+            path.display()
+        );
+    }
+    let _ = crate::commands::output::write_stdout(&format!("remove {}", path.display()));
+    if write {
+        std::fs::remove_file(path)?;
+    } else {
+        let _ = crate::commands::output::write_stdout("dry run; pass --write to remove");
+    }
+    Ok(0)
+}
+
 pub fn run(strict: bool) -> anyhow::Result<u8> {
+    run_agent(Agent::Claude, strict)
+}
+
+pub fn run_agent(agent: Agent, strict: bool) -> anyhow::Result<u8> {
     use std::io::Read as _;
     let mut stdin = std::io::stdin().take(dep_vet::hook::MAX_STDIN_BYTES + 1);
     let mut body = String::new();
@@ -307,12 +448,23 @@ pub fn run(strict: bool) -> anyhow::Result<u8> {
     // no install was vetted. That is exit 3, never "nothing to install".
     if body.len() as u64 > dep_vet::hook::MAX_STDIN_BYTES {
         let decision = dep_vet::hook::decide(3, None, strict);
-        if let Some(output) = dep_vet::hook::render(&decision) {
-            println!("{output}");
-        }
-        return Ok(0);
+        let unchecked = (!matches!(&decision, dep_vet::hook::Decision::Deny(_)))
+            .then(|| "the hook request was larger than dep-vet reads".to_string());
+        return Ok(answer(agent, decision, unchecked));
     }
-    let Some(command) = dep_vet::hook::read_command(&body) else {
+    let command = match agent {
+        Agent::Claude | Agent::Codex => dep_vet::hook::read_command(&body),
+        Agent::Cursor => dep_vet::hook::read_cursor_command(&body),
+    };
+    let Some(command) = command else {
+        // Cursor blocks a permission hook that prints nothing or invalid
+        // JSON, so an input we cannot read still gets an explicit answer.
+        if agent == Agent::Cursor {
+            let decision = dep_vet::hook::decide(3, None, strict);
+            let unchecked = (!matches!(&decision, dep_vet::hook::Decision::Deny(_)))
+                .then(|| "dep-vet could not read the hook input".to_string());
+            return Ok(answer(agent, decision, unchecked));
+        }
         return Ok(0);
     };
     let (exit_code, guard_json) = run_guard_child(&command);
@@ -322,14 +474,29 @@ pub fn run(strict: bool) -> anyhow::Result<u8> {
         }
     }
     let decision = dep_vet::hook::decide(exit_code, guard_json.as_deref(), strict);
-    if let Some(output) = dep_vet::hook::render(&decision) {
-        // A closed stdout must not turn an allow into a panic.
-        let _ = crate::commands::output::write_stdout(&output);
-    } else if exit_code == 3 {
-        // Fail-open, but not silently: an empty stdout reads as a clean allow.
-        let note = dep_vet::hook::unchecked_reason(guard_json.as_deref(), exit_code);
-        let output = serde_json::json!({ "systemMessage": note }).to_string();
-        let _ = crate::commands::output::write_stdout(&output);
+    let unchecked = (exit_code == 3 && !matches!(&decision, dep_vet::hook::Decision::Deny(_)))
+        .then(|| dep_vet::hook::unchecked_reason(guard_json.as_deref(), exit_code));
+    Ok(answer(agent, decision, unchecked))
+}
+
+/// Print the agent-shaped answer. A closed stdout must not turn an allow into
+/// a panic, and an empty stdout must not read as a clean allow.
+fn answer(agent: Agent, decision: dep_vet::hook::Decision, unchecked: Option<String>) -> u8 {
+    let output = match agent {
+        Agent::Claude => dep_vet::hook::render(&decision),
+        Agent::Codex => dep_vet::hook::render_codex(&decision, unchecked.clone()),
+        Agent::Cursor => Some(dep_vet::hook::render_cursor(&decision, unchecked.clone())),
+    };
+    match output {
+        Some(output) => {
+            let _ = crate::commands::output::write_stdout(&output);
+        }
+        None => {
+            if let Some(note) = unchecked {
+                let output = serde_json::json!({ "systemMessage": note }).to_string();
+                let _ = crate::commands::output::write_stdout(&output);
+            }
+        }
     }
-    Ok(0)
+    0
 }

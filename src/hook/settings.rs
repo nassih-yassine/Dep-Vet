@@ -7,7 +7,6 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 pub const TIMEOUT_SECONDS: u32 = 30;
-const MACRO: &str = "hook claude";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -15,6 +14,8 @@ pub enum SettingsError {
     Parse { path: String, error: String },
     #[error("{path} is not a JSON object")]
     Shape { path: String },
+    #[error("{path} uses hook schema version {version}; dep-vet writes version 1")]
+    UnsupportedVersion { path: String, version: String },
     #[error("could not write {path}: {error}")]
     Write { path: String, error: String },
     #[error("the dep-vet path cannot be quoted safely for this shell: {path}")]
@@ -270,14 +271,116 @@ fn quote_path(path: &str) -> Result<String, SettingsError> {
     Ok(format!("\"{path}\""))
 }
 
-/// The settings `command` is a shell string; quote the binary path.
-pub fn command_line(executable: &Path, strict: bool) -> Result<String, SettingsError> {
+/// The settings `command` is a shell string; quote the binary path and name
+/// the runtime adapter it starts.
+pub fn command_line_for(
+    executable: &Path,
+    action: &str,
+    strict: bool,
+) -> Result<String, SettingsError> {
     let quoted = quote_path(&executable.display().to_string())?;
     Ok(if strict {
-        format!("{quoted} {MACRO} --strict")
+        format!("{quoted} hook {action} --strict")
     } else {
-        format!("{quoted} {MACRO}")
+        format!("{quoted} hook {action}")
     })
+}
+
+/// The Claude Code command line, kept for callers that predate the adapters.
+pub fn command_line(executable: &Path, strict: bool) -> Result<String, SettingsError> {
+    command_line_for(executable, "claude", strict)
+}
+
+/// Cursor's `hooks.json`: a required `version`, then event arrays of
+/// `{command, timeout, failClosed}` objects. Unknown keys and other events are
+/// preserved, and an existing version other than 1 is refused, not rewritten.
+pub fn merge_cursor(
+    path: &str,
+    existing: &str,
+    command: &str,
+    timeout: u32,
+) -> Result<String, SettingsError> {
+    let mut root = parse(existing, path)?;
+    let object = root.as_object_mut().ok_or_else(|| SettingsError::Shape {
+        path: path.to_string(),
+    })?;
+    match object.get("version") {
+        Some(version) if version != &json!(1) => {
+            return Err(SettingsError::UnsupportedVersion {
+                path: path.to_string(),
+                version: version.to_string(),
+            });
+        }
+        Some(_) => {}
+        None => {
+            object.insert("version".to_string(), json!(1));
+        }
+    }
+    let hooks = object
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| SettingsError::Shape {
+            path: path.to_string(),
+        })?;
+    let handlers = hooks
+        .entry("beforeShellExecution")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| SettingsError::Shape {
+            path: path.to_string(),
+        })?;
+    if let Some(found) = handlers.iter_mut().find(|handler| {
+        handler["command"]
+            .as_str()
+            .is_some_and(|value| value == command)
+    }) {
+        // `failClosed` is what keeps a crash or timeout from becoming an
+        // allow, so it is enforced, not merely defaulted.
+        if found["timeout"] == json!(timeout) && found["failClosed"] == json!(true) {
+            return Ok(existing.to_string());
+        }
+        found["timeout"] = json!(timeout);
+        found["failClosed"] = json!(true);
+    } else {
+        handlers.push(json!({
+            "command": command,
+            "timeout": timeout,
+            "failClosed": true,
+        }));
+    }
+    render(&root)
+}
+
+pub fn remove_cursor(path: &str, existing: &str, command: &str) -> Result<String, SettingsError> {
+    if existing.trim().is_empty() {
+        return Ok(existing.to_string());
+    }
+    let mut root = parse(existing, path)?;
+    let before = root.clone();
+    let Some(object) = root.as_object_mut() else {
+        return Err(SettingsError::Shape {
+            path: path.to_string(),
+        });
+    };
+    if let Some(hooks) = object.get_mut("hooks").and_then(Value::as_object_mut) {
+        if let Some(handlers) = hooks
+            .get_mut("beforeShellExecution")
+            .and_then(Value::as_array_mut)
+        {
+            handlers.retain(|handler| handler["command"].as_str() != Some(command));
+            if handlers.is_empty() {
+                hooks.remove("beforeShellExecution");
+            }
+        }
+        if hooks.is_empty() {
+            object.remove("hooks");
+        }
+    }
+    if root == before {
+        return Ok(existing.to_string());
+    }
+    render(&root)
 }
 
 /// Only lines that changed. Printing every line of the file would copy any
@@ -390,5 +493,65 @@ mod tests {
         let path = directory.path().join(".claude").join("settings.json");
         atomic_write(&path, "{}").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
+    }
+
+    #[test]
+    fn cursor_merge_is_idempotent_and_fails_closed() {
+        let existing = r#"{"version":1,"hooks":{"beforeShellExecution":[{"command":"audit.sh"}]},"other":true}"#;
+        let once = merge_cursor("hooks.json", existing, "dep-vet hook cursor", 30).unwrap();
+        let value: Value = serde_json::from_str(&once).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["other"], true);
+        let handlers = value["hooks"]["beforeShellExecution"].as_array().unwrap();
+        assert_eq!(handlers.len(), 2);
+        assert_eq!(handlers[1]["failClosed"], true);
+        assert_eq!(handlers[0]["command"], "audit.sh");
+        let twice = merge_cursor("hooks.json", &once, "dep-vet hook cursor", 30).unwrap();
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn cursor_merge_adds_the_required_version() {
+        let merged = merge_cursor("hooks.json", "", "dep-vet hook cursor", 30).unwrap();
+        let value: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(
+            value["hooks"]["beforeShellExecution"][0]["command"],
+            "dep-vet hook cursor"
+        );
+    }
+
+    #[test]
+    fn cursor_merge_refuses_another_schema_version_and_malformed_json() {
+        assert!(matches!(
+            merge_cursor("hooks.json", r#"{"version":2}"#, "x", 30),
+            Err(SettingsError::UnsupportedVersion { .. })
+        ));
+        assert!(matches!(
+            merge_cursor("hooks.json", "{not json", "x", 30),
+            Err(SettingsError::Parse { .. })
+        ));
+        assert!(matches!(
+            merge_cursor("hooks.json", r#"{"hooks":[]}"#, "x", 30),
+            Err(SettingsError::Shape { .. })
+        ));
+    }
+
+    #[test]
+    fn cursor_remove_takes_only_our_handler() {
+        let merged = merge_cursor(
+            "hooks.json",
+            r#"{"version":1,"hooks":{"beforeShellExecution":[{"command":"audit.sh"}]}}"#,
+            "dep-vet hook cursor",
+            30,
+        )
+        .unwrap();
+        let removed = remove_cursor("hooks.json", &merged, "dep-vet hook cursor").unwrap();
+        let value: Value = serde_json::from_str(&removed).unwrap();
+        assert_eq!(value["version"], 1);
+        let handlers = value["hooks"]["beforeShellExecution"].as_array().unwrap();
+        assert_eq!(handlers.len(), 1);
+        assert_eq!(handlers[0]["command"], "audit.sh");
+        assert_eq!(remove_cursor("hooks.json", "", "x").unwrap(), "");
     }
 }
