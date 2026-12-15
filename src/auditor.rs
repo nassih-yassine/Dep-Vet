@@ -111,6 +111,16 @@ impl Auditor {
         self.http.start_deadline(budget);
     }
 
+    /// Resolve a `package.json` manifest's declared dependencies through the
+    /// same registry-routed planner the `plan` command uses.
+    pub fn resolve_manifest(
+        &self,
+        manifest: &crate::manifest::Manifest,
+        jobs: usize,
+    ) -> crate::plan::ManifestPlan {
+        crate::plan::plan_manifest(&self.registry, manifest, jobs)
+    }
+
     pub fn audit_npm(
         &self,
         spec: &PackageSpec,

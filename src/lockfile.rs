@@ -425,7 +425,7 @@ pub enum LockError {
     #[error("{0} is a directory, not a lockfile")]
     IsDirectory(String),
     #[error(
-        "{0} is the project manifest, not a lockfile; generate a lockfile with your package manager or vet one package by name"
+        "{0} is the project manifest, not a lockfile; run `dep-vet audit {0}` to vet its declared dependencies, or generate a lockfile with your package manager"
     )]
     Manifest(String),
     #[error("{path} is larger than {limit} bytes; refusing to parse it")]

@@ -1685,7 +1685,7 @@ fn mcp_sends_no_response_for_notifications_and_rejects_bad_lines() {
 }
 
 #[test]
-fn mcp_lists_seven_strict_tools() {
+fn mcp_lists_eight_strict_tools() {
     let registry = registry_with(&[], None);
     let (mut child, mut stdin, mut reader) = mcp_session(&registry);
     mcp_initialize(&mut stdin, &mut reader);
@@ -1696,7 +1696,7 @@ fn mcp_lists_seven_strict_tools() {
     );
     let response = mcp_read(&mut reader);
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -1891,6 +1891,77 @@ fn mcp_scanners_scan_and_refuse_a_path_escape() {
         serde_json::json!({"path": "../.."}),
     );
     assert!(escape["error"].is_object(), "{escape}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn mcp_vet_manifest_audits_package_json_and_refuses_escapes() {
+    let repo = Repo::new();
+    repo.write(
+        "package.json",
+        r#"{"dependencies": {"mcp-manifest-pkg": "^1.0.0"}}"#,
+    );
+    let package = PackageFixture::clean("mcp-manifest-pkg");
+    let registry = registry_with(&[package], None);
+    let (mut child, mut stdin, mut reader) = mcp_session_in(&registry, Some(repo.path()));
+    mcp_initialize(&mut stdin, &mut reader);
+
+    let response = mcp_call(
+        &mut stdin,
+        &mut reader,
+        2,
+        "vet_manifest",
+        serde_json::json!({"manifest": "package.json"}),
+    );
+    let result = &response["result"];
+    assert_eq!(result["isError"], false, "{response}");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["kind"], "manifest");
+    assert!(
+        structured["manifest"]
+            .as_str()
+            .unwrap()
+            .ends_with("package.json"),
+        "{response}"
+    );
+    assert_eq!(structured["packages"][0]["name"], "mcp-manifest-pkg");
+    assert_eq!(structured["exit_code"], 0);
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("manifest dependencies resolved")
+    );
+
+    let escape = mcp_call(
+        &mut stdin,
+        &mut reader,
+        3,
+        "vet_manifest",
+        serde_json::json!({"manifest": "../package.json"}),
+    );
+    assert!(escape["error"].is_object(), "{escape}");
+
+    repo.write("Cargo.toml", "[package]\nname = \"not-a-manifest\"\n");
+    let wrong = mcp_call(
+        &mut stdin,
+        &mut reader,
+        4,
+        "vet_manifest",
+        serde_json::json!({"manifest": "Cargo.toml"}),
+    );
+    assert_eq!(wrong["error"]["code"], -32602, "{wrong}");
+
+    let response = mcp_call(
+        &mut stdin,
+        &mut reader,
+        5,
+        "vet_manifest",
+        serde_json::json!({}),
+    );
+    assert_eq!(response["error"]["code"], -32602, "{response}");
 
     let _ = child.kill();
     let _ = child.wait();
@@ -8253,18 +8324,317 @@ fn a_missing_lockfile_says_no_such_file_not_unsupported_format() {
         );
 }
 
+/// Custom packuments for manifest tests: `extra` is spliced into the version
+/// document so a fixture can declare its own dependencies or scripts.
+fn manifest_packument(name: &str, latest: &str, versions: &[(&str, &str)]) -> String {
+    let docs: Vec<String> = versions
+        .iter()
+        .map(|(version, extra)| {
+            format!(
+                r#""{version}": {{ "scripts": {{}}, "license": "MIT", "_npmUser": {{ "name": "alice" }} {extra} }}"#
+            )
+        })
+        .collect();
+    let times: Vec<String> = versions
+        .iter()
+        .map(|(version, _)| format!(r#""{version}": "{}""#, days_ago(300)))
+        .collect();
+    format!(
+        r#"{{
+            "name": "{name}",
+            "dist-tags": {{ "latest": "{latest}" }},
+            "maintainers": [{{"name":"alice"}}],
+            "repository": {{ "type": "git", "url": "https://github.com/alice/repo" }},
+            "time": {{
+                "created": "{created}",
+                "modified": "{published}",
+                {}
+            }},
+            "versions": {{ {} }}
+        }}"#,
+        times.join(","),
+        docs.join(","),
+        created = days_ago(800),
+        published = days_ago(300)
+    )
+}
+
+fn manifest_registry(packages: &[(&str, String)]) -> MockRegistry {
+    let mut routes = HashMap::new();
+    for (name, body) in packages {
+        routes.insert(
+            format!("/{}", name.replace('/', "%2F")),
+            (200, body.clone()),
+        );
+    }
+    MockRegistry::start(routes)
+}
+
 #[test]
-fn a_manifest_is_not_audited_as_a_lockfile() {
+fn a_manifest_is_not_a_lockfile_for_lock_commands() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("package.json"), "{}").unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["lock", "package.json"])
+        .assert()
+        .code(3)
+        .stderr(
+            predicate::str::contains("manifest")
+                .and(predicate::str::contains("not a lockfile"))
+                .and(predicate::str::contains("dep-vet audit package.json")),
+        );
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", "package.json"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("declares no dependencies"));
+}
+
+#[test]
+fn audit_package_json_audits_a_manifest_without_a_lockfile() {
+    let registry = manifest_registry(&[
+        (
+            "direct-pkg",
+            manifest_packument(
+                "direct-pkg",
+                "1.2.0",
+                &[
+                    ("1.0.0", ""),
+                    ("1.2.0", r#", "dependencies": {"transitive-pkg": "^1.0.0"}"#),
+                ],
+            ),
+        ),
+        (
+            "transitive-pkg",
+            manifest_packument("transitive-pkg", "1.0.0", &[("1.0.0", "")]),
+        ),
+        (
+            "dev-pkg",
+            manifest_packument("dev-pkg", "2.1.0", &[("2.0.5", ""), ("2.1.0", "")]),
+        ),
+        (
+            "opt-pkg",
+            manifest_packument("opt-pkg", "3.0.0", &[("3.0.0", "")]),
+        ),
+        (
+            "peer-pkg",
+            manifest_packument("peer-pkg", "4.1.0", &[("4.1.0", "")]),
+        ),
+    ]);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package.json"),
+        r#"{
+            "name": "app",
+            "version": "1.0.0",
+            "dependencies": {"direct-pkg": "^1.0.0"},
+            "devDependencies": {"dev-pkg": "~2.0.0"},
+            "optionalDependencies": {"opt-pkg": "^3"},
+            "peerDependencies": {"peer-pkg": ">=4 <5"}
+        }"#,
+    )
+    .unwrap();
+
+    let human = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "package.json", "--verbose", "--no-color"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let human = String::from_utf8(human).unwrap();
+    assert!(
+        human.contains("manifest dependencies resolved from declared ranges"),
+        "{human}"
+    );
+    assert!(human.contains("5 packages audited"), "{human}");
+    for package in [
+        "direct-pkg@1.2.0",
+        "transitive-pkg@1.0.0",
+        "dev-pkg@2.0.5",
+        "opt-pkg@3.0.0",
+        "peer-pkg@4.1.0",
+    ] {
+        assert!(human.contains(package), "{package} missing:\n{human}");
+    }
+    assert!(
+        human.contains("direct-pkg@1.2.0 > transitive-pkg@1.0.0"),
+        "transitive path missing:\n{human}"
+    );
+    assert!(human.contains("not from a lockfile"), "{human}");
+
+    let json = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "package.json", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(value["kind"], "manifest");
+    assert_eq!(value["manifest"], "package.json");
+    assert_eq!(value["exit_code"], 0);
+    let names: Vec<&str> = value["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|package| package["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "dev-pkg",
+            "direct-pkg",
+            "opt-pkg",
+            "peer-pkg",
+            "transitive-pkg"
+        ]
+    );
+    assert!(
+        value["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("not from a lockfile")
+    );
+}
+
+#[test]
+fn manifest_audit_flags_a_dependency_and_reports_unresolved_specs() {
+    let package = PackageFixture {
+        scripts: r#"{"postinstall":"node setup.js"}"#,
+        ..PackageFixture::clean("manifest-risk")
+    };
+    let registry = registry_with(&[package], None);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package.json"),
+        r#"{
+            "dependencies": {
+                "manifest-risk": "^1.0.0",
+                "local-dep": "file:../local",
+                "missing-dep": "^9"
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "package.json", "--json"])
+        .assert()
+        .code(3)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["kind"], "manifest");
+    assert_eq!(value["exit_code"], 3);
+    let packages = value["packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 1);
+    assert_eq!(packages[0]["name"], "manifest-risk");
+    assert!(
+        packages[0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["id"] == "install-scripts"),
+        "{value}"
+    );
+    let errors = value["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{value}");
+    let rendered = serde_json::to_string(&value["errors"]).unwrap();
+    assert!(rendered.contains("local-dep@file:../local"), "{rendered}");
+    assert!(
+        rendered.contains("cannot be resolved from the registry"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("missing-dep@^9"), "{rendered}");
+
+    let human = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "package.json", "--no-color"])
+        .assert()
+        .code(3)
+        .get_output()
+        .stdout
+        .clone();
+    let human = String::from_utf8(human).unwrap();
+    assert!(human.contains("could not check 2 package"), "{human}");
+    assert!(human.contains("this report is incomplete"), "{human}");
+    assert!(human.contains("local-dep@file:../local"), "{human}");
+}
+
+#[test]
+fn manifest_audit_reports_invalid_names_and_unmatched_ranges() {
+    let registry = manifest_registry(&[(
+        "only-one",
+        manifest_packument("only-one", "1.0.0", &[("1.0.0", "")]),
+    )]);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package.json"),
+        r#"{
+            "dependencies": {
+                "only-one": "^2.0.0",
+                "../evil": "^1.0.0"
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "package.json", "--json"])
+        .assert()
+        .code(3)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["kind"], "manifest");
+    assert_eq!(value["exit_code"], 3);
+    assert!(value["packages"].as_array().unwrap().is_empty());
+    let errors = serde_json::to_string(&value["errors"]).unwrap();
+    assert!(errors.contains("only-one@^2.0.0"), "{errors}");
+    assert!(
+        errors.contains("no published version matches this range"),
+        "{errors}"
+    );
+    assert!(errors.contains("../evil@^1.0.0"), "{errors}");
+    assert!(errors.contains("invalid package name"), "{errors}");
+    let paths: Vec<String> = registry
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request.path.clone())
+        .collect();
+    assert!(paths.iter().any(|path| path == "/only-one"), "{paths:?}");
+    assert!(
+        !paths.iter().any(|path| path.contains("evil")),
+        "an invalid name must not become a request: {paths:?}"
+    );
+}
+
+#[test]
+fn malformed_package_json_is_a_tool_error() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("package.json"), "{not json").unwrap();
     binary()
         .current_dir(directory.path())
         .args(["audit", "package.json"])
         .assert()
         .code(3)
-        .stderr(
-            predicate::str::contains("manifest").and(predicate::str::contains("not a lockfile")),
-        );
+        .stderr(predicate::str::contains("package.json could not be parsed"));
 }
 
 #[test]

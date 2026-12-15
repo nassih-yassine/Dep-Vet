@@ -40,7 +40,7 @@ fn audit_schema_matches_the_sample() {
 
     // These are conditional: `notes` is omitted when empty and
     // `unofficial_registry` only appears when a dev override is active.
-    let optional = ["notes", "unofficial_registry"];
+    let optional = ["notes", "unofficial_registry", "manifest"];
     let mut expected = sample_keys.clone();
     for name in optional {
         if documented.contains(name) {
@@ -109,6 +109,28 @@ fn the_report_schema_allows_the_outage_note() {
         sample["packages"][0]["notes"].is_array(),
         "the sample must show the note"
     );
+}
+
+#[test]
+fn manifest_envelope_is_documented() {
+    let schema: Value = serde_json::from_str(include_str!("../schema/report.schema.json"))
+        .expect("schema is valid JSON");
+    let kinds = schema
+        .pointer("/properties/kind/enum")
+        .and_then(Value::as_array)
+        .expect("kind enum");
+    assert!(
+        kinds.iter().any(|kind| kind == "manifest"),
+        "manifest kind missing from schema enum"
+    );
+    assert!(
+        documented_property(&schema, "manifest"),
+        "manifest path property missing from schema"
+    );
+}
+
+fn documented_property(schema: &Value, name: &str) -> bool {
+    schema_properties(schema, "").contains(name)
 }
 
 #[test]

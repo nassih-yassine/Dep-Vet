@@ -284,7 +284,7 @@ in [Supported ecosystems](#supported-ecosystems); the full rule list is
 | Command | Does | Try |
 |---|---|---|
 | `npm` · `pypi` · `crates` · `go` · `jsr` · `gem` · `nuget` · `maven` · `composer` · `pub` | Vet one package before adding it | `dep-vet npm express@5.3.0` |
-| `audit` | Audit every package installed by a lockfile | `dep-vet audit package-lock.json` |
+| `audit` | Audit every package installed by a lockfile, or declared in `package.json` | `dep-vet audit package-lock.json` · `dep-vet audit package.json` |
 | `lock` | Audit every dependency a lockfile change adds | `dep-vet lock package-lock.json --base origin/main` |
 | `watch` | Re-audit a lockfile every time it changes on disk | `dep-vet watch package-lock.json` |
 | `inspect` | Inspect a release archive without installing it | `dep-vet inspect npm lodash@4.17.20` |
@@ -422,9 +422,12 @@ exit "$status"
 ```
 
 A pnpm workspace keeps one `pnpm-lock.yaml` at the root, so one run covers every
-package; pass that file, not the per-package manifests. A monorepo with npm and
-Cargo audits both, and each report names its own lockfile. `--jobs` applies per
-invocation; running four audits in parallel multiplies it.
+package; pass that file, not the per-package manifests. `dep-vet audit
+package.json` vets the ranges a manifest declares before a lockfile exists, but
+it is a preview: it resolves each range to the newest matching release, not the
+versions a lockfile pins. A monorepo with npm and Cargo audits both, and each
+report names its own lockfile. `--jobs` applies per invocation; running four
+audits in parallel multiplies it.
 
 ### Before installing a new tree
 
@@ -433,8 +436,17 @@ dep-vet plan npm express@5                 # resolve a range, print the tree
 dep-vet plan maven com.example:app@1.0.0   # POMs, parents, BOMs, mediation
 dep-vet plan maven ./pom.xml               # a local project's declared deps
 dep-vet plan maven ./pom.xml -P native -Dskip.tests=true   # profiles + properties
+dep-vet audit package.json                 # vet a manifest's declared deps + resolved tree
 dep-vet tree package-lock.json             # the graph npm already resolved
 ```
+
+`dep-vet audit package.json` reads `dependencies`, `devDependencies`,
+`optionalDependencies`, and `peerDependencies`, resolves each declared range and
+its transitive tree through the same bounded npm planner as `plan`, then audits
+every resolved version. It is a preview, not a lockfile verdict: ranges resolve
+to the newest matching release the registry publishes, unresolved specs (git,
+local, URL, workspace, or npm alias specs, missing versions, or truncation) are
+reported as not checked, and an incomplete resolution still exits `3`.
 
 `plan` never installs or downloads a tarball. npm ranges are resolved from
 packuments; Maven is resolved from POMs, applying parent chains, properties,
@@ -712,10 +724,12 @@ The JSON shape is documented in
 schema in the same change. Fields may be added for new ecosystems or signals;
 existing fields are not removed or renamed within a major version, so consumers
 should ignore unknown keys. `verdict` is the worst severity found and
-`exit_code` is what the process returned. Package, audit, and lock reports
-carry a `kind` (`package`, `audit`, or `lock`), and a single-package report exposes its
-package as a one-element `packages[]`, the same envelope an audit uses; the
-package fields are also flattened at the top level for older consumers.
+`exit_code` is what the process returned. Package, audit, lock, and manifest
+reports carry a `kind` (`package`, `audit`, `lock`, or `manifest`); a manifest
+report names its `package.json` in `manifest` instead of `lockfile`. A
+single-package report exposes its package as a one-element `packages[]`, the
+same envelope an audit uses; the package fields are also flattened at the top
+level for older consumers.
 
 ## Scanning the automation around your project
 
@@ -792,9 +806,11 @@ in strict mode). A plugin file dep-vet did not write is never replaced or
 removed, and a malformed existing config is an error rather than an overwrite.
 
 The MCP server exposes `vet_package`, `vet_command`, `vet_fix`,
-`vet_lockfile_change`, `vet_lockfile`, `scan_workflows`, and `scan_mcp_config`.
-`vet_fix` turns a verdict into the exact-pin command that closes it (build
-scripts off), so an agent that gets blocked also gets the fix.
+`vet_lockfile_change`, `vet_lockfile`, `vet_manifest`, `scan_workflows`, and
+`scan_mcp_config`. `vet_fix` turns a verdict into the exact-pin command that
+closes it (build scripts off), so an agent that gets blocked also gets the fix.
+`vet_manifest` applies the same manifest audit to a `package.json` inside the
+working directory.
 It is listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`, and in the
 [Glama MCP directory](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet).

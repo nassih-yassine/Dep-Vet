@@ -290,33 +290,7 @@ fn resolve(
     let mut seen: HashMap<String, usize> = HashMap::from([(root_id.clone(), 0)]);
     let mut queue: VecDeque<(usize, String, String, PlanEdgeKind, usize)> = VecDeque::new();
 
-    let enqueue = |queue: &mut VecDeque<_>,
-                   from: usize,
-                   version: &crate::registry::PlanVersion,
-                   depth: usize| {
-        for (name, range) in &version.dependencies {
-            queue.push_back((
-                from,
-                name.clone(),
-                range.clone(),
-                PlanEdgeKind::Normal,
-                depth,
-            ));
-        }
-        for (name, range) in &version.optional_dependencies {
-            queue.push_back((
-                from,
-                name.clone(),
-                range.clone(),
-                PlanEdgeKind::Optional,
-                depth,
-            ));
-        }
-        for (name, range) in &version.peer_dependencies {
-            queue.push_back((from, name.clone(), range.clone(), PlanEdgeKind::Peer, depth));
-        }
-    };
-    enqueue(&mut queue, 0, &root_document.versions[root_version], 1);
+    enqueue_dependencies(&mut queue, 0, &root_document.versions[root_version], 1);
 
     'frontier: while !queue.is_empty() {
         let mut frontier: Vec<_> = queue.drain(..).collect();
@@ -392,7 +366,7 @@ fn resolve(
                     peer: kind == PlanEdgeKind::Peer,
                 });
                 seen.insert(id.clone(), position);
-                enqueue(&mut queue, position, &document.versions[version], depth + 1);
+                enqueue_dependencies(&mut queue, position, &document.versions[version], depth + 1);
                 position
             };
             if from == 0 {
@@ -408,33 +382,8 @@ fn resolve(
         }
     }
 
-    let mut by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for node in &nodes {
-        by_name
-            .entry(node.name.clone())
-            .or_default()
-            .insert(node.version.clone());
-    }
-    let conflicts = by_name
-        .into_iter()
-        .filter(|(_, versions)| versions.len() > 1)
-        .map(|(name, versions)| Conflict {
-            name,
-            versions: versions.into_iter().collect(),
-        })
-        .collect();
-    unresolved.sort_by(|left, right| {
-        left.from
-            .cmp(&right.from)
-            .then(left.name.cmp(&right.name))
-            .then(left.range.cmp(&right.range))
-    });
-    edges.sort_by(|left, right| {
-        left.from
-            .cmp(&right.from)
-            .then(left.to.cmp(&right.to))
-            .then(left.range.cmp(&right.range))
-    });
+    sort_plan_parts(&mut edges, &mut unresolved);
+    let conflicts = collect_conflicts(&nodes);
 
     Ok(PlanReport {
         ecosystem: Ecosystem::Npm,
@@ -461,6 +410,274 @@ pub fn plan_with_jobs(
     let (name, range) = split_spec(input)?;
     let spec = PackageSpec::new(name, None).map_err(|error| error.to_string())?;
     resolve(client, &spec, &range, jobs)
+}
+
+/// A manifest is not a package root, so its resolved nodes and edges have no
+/// single `PlanReport.root`. Direct declarations carry `direct: true`; their
+/// transitive children connect through edges.
+#[derive(Debug, Clone, Default)]
+pub struct ManifestPlan {
+    pub nodes: Vec<PlannedNode>,
+    pub edges: Vec<PlannedEdge>,
+    pub conflicts: Vec<Conflict>,
+    pub unresolved: Vec<Unresolved>,
+    pub truncated: bool,
+}
+
+const VIRTUAL_ROOT: usize = usize::MAX;
+
+fn enqueue_dependencies(
+    queue: &mut VecDeque<(usize, String, String, PlanEdgeKind, usize)>,
+    from: usize,
+    version: &crate::registry::PlanVersion,
+    depth: usize,
+) {
+    for (name, range) in &version.dependencies {
+        queue.push_back((
+            from,
+            name.clone(),
+            range.clone(),
+            PlanEdgeKind::Normal,
+            depth,
+        ));
+    }
+    for (name, range) in &version.optional_dependencies {
+        queue.push_back((
+            from,
+            name.clone(),
+            range.clone(),
+            PlanEdgeKind::Optional,
+            depth,
+        ));
+    }
+    for (name, range) in &version.peer_dependencies {
+        queue.push_back((from, name.clone(), range.clone(), PlanEdgeKind::Peer, depth));
+    }
+}
+
+fn collect_conflicts(nodes: &[PlannedNode]) -> Vec<Conflict> {
+    let mut by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for node in nodes {
+        by_name
+            .entry(node.name.clone())
+            .or_default()
+            .insert(node.version.clone());
+    }
+    by_name
+        .into_iter()
+        .filter(|(_, versions)| versions.len() > 1)
+        .map(|(name, versions)| Conflict {
+            name,
+            versions: versions.into_iter().collect(),
+        })
+        .collect()
+}
+
+fn sort_plan_parts(edges: &mut [PlannedEdge], unresolved: &mut [Unresolved]) {
+    unresolved.sort_by(|left, right| {
+        left.from
+            .cmp(&right.from)
+            .then(left.name.cmp(&right.name))
+            .then(left.range.cmp(&right.range))
+    });
+    edges.sort_by(|left, right| {
+        left.from
+            .cmp(&right.from)
+            .then(left.to.cmp(&right.to))
+            .then(left.range.cmp(&right.range))
+    });
+}
+
+/// Resolve every dependency a `package.json` declares and its transitive
+/// ranges, using the same bounded planner as `plan`. Anything that cannot be
+/// fetched or matched stays in `unresolved`, never silently dropped.
+pub fn plan_manifest(
+    client: &RegistryClient,
+    manifest: &crate::manifest::Manifest,
+    jobs: usize,
+) -> ManifestPlan {
+    let fetch = |name: &str| {
+        client
+            .plan_packument(name)
+            .map_err(|error| error.to_string())
+    };
+    let mut nodes: Vec<PlannedNode> = Vec::new();
+    let mut edges: Vec<PlannedEdge> = Vec::new();
+    let mut unresolved: Vec<Unresolved> = Vec::new();
+    let mut truncated = false;
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut queue: VecDeque<(usize, String, String, PlanEdgeKind, usize)> = VecDeque::new();
+    for dependency in &manifest.dependencies {
+        let kind = dependency.section.edge_kind();
+        if let Err(error) = PackageSpec::new(&dependency.name, None) {
+            unresolved.push(Unresolved {
+                from: "package.json".to_string(),
+                name: dependency.name.clone(),
+                range: dependency.range.clone(),
+                required: kind == PlanEdgeKind::Normal,
+                reason: format!("invalid package name: {error}"),
+            });
+            continue;
+        }
+        queue.push_back((
+            VIRTUAL_ROOT,
+            dependency.name.clone(),
+            dependency.range.clone(),
+            kind,
+            1,
+        ));
+    }
+
+    while !queue.is_empty() {
+        let mut frontier: Vec<_> = Vec::new();
+        for entry in queue.drain(..) {
+            let (from, name, range, kind, depth) = entry;
+            let Some(reason) = non_registry_reason(&range) else {
+                frontier.push((from, name, range, kind, depth));
+                continue;
+            };
+            let parent_label = if from == VIRTUAL_ROOT {
+                "package.json".to_string()
+            } else {
+                nodes[from].id.clone()
+            };
+            unresolved.push(Unresolved {
+                from: parent_label,
+                name,
+                range,
+                required: kind == PlanEdgeKind::Normal,
+                reason,
+            });
+        }
+        if frontier.is_empty() {
+            continue;
+        }
+        let remaining = MAX_NODES.saturating_sub(nodes.len());
+        if frontier.len() > remaining {
+            frontier.truncate(remaining);
+            truncated = true;
+        }
+        let names = frontier_names(&frontier);
+        let fetched = fetch_frontier(&fetch, &names, jobs);
+        let documents: HashMap<String, Result<PlanPackument, String>> =
+            names.into_iter().zip(fetched).collect();
+        for (from, name, range, kind, depth) in frontier {
+            let direct = from == VIRTUAL_ROOT;
+            let parent_label = if direct {
+                "package.json".to_string()
+            } else {
+                nodes[from].id.clone()
+            };
+            let required = kind == PlanEdgeKind::Normal;
+            if nodes.len() >= MAX_NODES {
+                truncated = true;
+                break;
+            }
+            if depth > MAX_DEPTH {
+                truncated = true;
+                unresolved.push(Unresolved {
+                    from: parent_label,
+                    name,
+                    range,
+                    required,
+                    reason: format!("depth limit ({MAX_DEPTH}) reached"),
+                });
+                continue;
+            }
+            let document = match documents.get(&name) {
+                Some(Ok(document)) => Ok(document.clone()),
+                Some(Err(error)) => Err(error.clone()),
+                None => fetch(&name),
+            };
+            let document = match document {
+                Ok(document) => document,
+                Err(error) => {
+                    unresolved.push(Unresolved {
+                        from: parent_label,
+                        name,
+                        range,
+                        required,
+                        reason: error,
+                    });
+                    continue;
+                }
+            };
+            let Some(version) = choose_version(&document, &range) else {
+                unresolved.push(Unresolved {
+                    from: parent_label,
+                    name,
+                    range,
+                    required,
+                    reason: "no published version matches this range".to_string(),
+                });
+                continue;
+            };
+            let id = format!("{name}@{version}");
+            let to = if let Some(position) = seen.get(&id) {
+                *position
+            } else {
+                let position = nodes.len();
+                nodes.push(PlannedNode {
+                    id: id.clone(),
+                    name: name.clone(),
+                    version: version.clone(),
+                    direct,
+                    optional: kind == PlanEdgeKind::Optional,
+                    peer: kind == PlanEdgeKind::Peer,
+                });
+                seen.insert(id.clone(), position);
+                enqueue_dependencies(&mut queue, position, &document.versions[version], depth + 1);
+                position
+            };
+            if direct {
+                nodes[to].direct = true;
+            }
+            if !direct {
+                edges.push(PlannedEdge {
+                    from: nodes[from].id.clone(),
+                    to: id,
+                    range,
+                    kind,
+                });
+            }
+        }
+    }
+
+    sort_plan_parts(&mut edges, &mut unresolved);
+    ManifestPlan {
+        conflicts: collect_conflicts(&nodes),
+        nodes,
+        edges,
+        unresolved,
+        truncated,
+    }
+}
+
+/// A spec that is not a registry version or range. These must never be sent
+/// to the registry as a package name: the name is local, a URL, or an alias.
+fn non_registry_reason(range: &str) -> Option<String> {
+    let trimmed = range.trim();
+    if trimmed.starts_with("file:")
+        || trimmed.starts_with("link:")
+        || trimmed.starts_with("portal:")
+        || trimmed.starts_with("patch:")
+        || trimmed.starts_with("workspace:")
+        || trimmed.starts_with("catalog:")
+        || trimmed.starts_with("git")
+        || trimmed.starts_with("github:")
+        || trimmed.starts_with("gitlab:")
+        || trimmed.starts_with("bitbucket:")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+    {
+        Some(
+            "local, git, URL, and workspace specs cannot be resolved from the registry".to_string(),
+        )
+    } else if trimmed.starts_with("npm:") {
+        Some("npm alias specs are not resolved from a manifest yet".to_string())
+    } else {
+        None
+    }
 }
 
 pub fn render_json(report: &PlanReport) -> Result<String, serde_json::Error> {
@@ -621,6 +838,23 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn non_registry_specs_are_classified_before_fetching() {
+        for spec in [
+            "file:../local",
+            "link:../local",
+            "workspace:*",
+            "git+https://example.test/repo.git",
+            "github:org/repo",
+            "https://example.test/pkg.tgz",
+            "npm:other@^1",
+        ] {
+            assert!(non_registry_reason(spec).is_some(), "{spec}");
+        }
+        assert!(non_registry_reason("^1.2.3").is_none());
+        assert!(non_registry_reason("latest").is_none());
     }
 
     #[test]

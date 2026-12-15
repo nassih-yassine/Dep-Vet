@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Manifest vetting for npm.** `dep-vet audit package.json` reads declared
+  dependency ranges and resolves their transitive tree through the bounded npm
+  planner, audits every resolved version, and reports non-registry specs,
+  resolution failures, and truncation as not checked (exit `3`). The human and
+  JSON reports mark the result as a manifest preview, not a lockfile verdict,
+  and `--baseline`/`-o` work on it like any other audit. MCP gains
+  `vet_manifest` for a `package.json` inside the working directory.
+
 ## 1.7.0 — 2026-12-16
 
 - **Polished human output.** `FORCE_COLOR=0` and `FORCE_COLOR=false` now

@@ -97,6 +97,7 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 | `src/baseline.rs` | `--baseline` snapshot read/write and finding suppression |
 | `src/branding.rs` | the wordmark and banner |
 | `src/lockfile.rs` | npm/PyPI/Cargo/Go lockfile parsing, flat diff against a git ref |
+| `src/manifest.rs` | npm `package.json` dependency maps parsed for manifest vetting |
 | `src/registries.rs` | private-registry routing config: match, url, auth trust boundary |
 | `src/registry.rs` | npm packument fetch + parsing, download counts, repo URL normalization |
 | `src/pypi.rs` | PyPI JSON API, version resolution, sdist-only detection, yanked releases |

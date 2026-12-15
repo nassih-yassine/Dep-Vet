@@ -1,5 +1,5 @@
-//! `dep-vet mcp`: the stdio server and its three tools. Tool logic reuses the
-//! CLI pipeline; nothing here draws progress or touches stdout except JSON-RPC.
+//! `dep-vet mcp`: the stdio server and its tools. Tool logic reuses the CLI
+//! pipeline; nothing here draws progress or touches stdout except JSON-RPC.
 
 use std::io::{self, IsTerminal as _};
 
@@ -281,6 +281,28 @@ pub fn mcp_call(
             }
             Ok(result)
         }
+        "vet_manifest" => {
+            let manifest = arguments["manifest"]
+                .as_str()
+                .ok_or((-32602, "manifest is required".to_string()))?;
+            let path = mcp_manifest_path(manifest).map_err(|error| (-32602, error))?;
+            let report =
+                crate::commands::audit::audit_manifest_report(auditor, allowlist, &path, jobs)
+                    .map_err(|error| (-32603, error.to_string()))?;
+            let exit = report.exit_code();
+            let rendered = dep_vet::report::render_manifest_json(&report)
+                .map_err(|error| (-32603, error.to_string()))?;
+            let structured: serde_json::Value =
+                serde_json::from_str(&rendered).map_err(|error| (-32603, error.to_string()))?;
+            let mut result = tool_result(
+                structured,
+                dep_vet::report::render_manifest_human(&report, false),
+            );
+            if exit == 3 {
+                result["isError"] = serde_json::json!(true);
+            }
+            Ok(result)
+        }
         "scan_workflows" => {
             let path = arguments["path"]
                 .as_str()
@@ -325,6 +347,22 @@ pub fn mcp_call(
 }
 
 pub fn mcp_lockfile_path(input: &str) -> Result<std::path::PathBuf, String> {
+    mcp_workspace_file(input, "lockfile")
+}
+
+fn mcp_manifest_path(input: &str) -> Result<std::path::PathBuf, String> {
+    let path = mcp_workspace_file(input, "manifest")?;
+    let is_manifest =
+        crate::commands::audit::is_manifest_path(&path).map_err(|error| error.to_string())?;
+    if !is_manifest {
+        return Err(
+            "manifest must be an npm package.json file inside the working directory".to_string(),
+        );
+    }
+    Ok(path)
+}
+
+fn mcp_workspace_file(input: &str, label: &str) -> Result<std::path::PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     let cwd = cwd.canonicalize().map_err(|error| error.to_string())?;
     let candidate = std::path::Path::new(input);
@@ -335,10 +373,10 @@ pub fn mcp_lockfile_path(input: &str) -> Result<std::path::PathBuf, String> {
     };
     let resolved = joined.canonicalize().map_err(|error| error.to_string())?;
     if !resolved.starts_with(&cwd) {
-        return Err("lockfile path is outside the working directory".to_string());
+        return Err(format!("{label} path is outside the working directory"));
     }
     if !resolved.is_file() {
-        return Err("lockfile is not a regular file".to_string());
+        return Err(format!("{label} is not a regular file"));
     }
     Ok(resolved)
 }

@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod jsr;
 pub mod license;
 pub mod lockfile;
+pub mod manifest;
 pub mod maven;
 pub mod maven_plan;
 pub mod mcp;
