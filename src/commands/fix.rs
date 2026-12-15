@@ -51,7 +51,7 @@ fn gather(
     path: &Path,
     jobs: usize,
 ) -> anyhow::Result<(Vec<PackageReport>, Vec<LockFetchError>)> {
-    let format = lockfile::detect(path)?;
+    let format = lockfile::detect_existing(path)?;
     let (contents, body) = lockfile::read_with_body(path)?;
     let now = now_seconds();
     let (mut reports, mut errors) = audit_packages(
@@ -121,7 +121,7 @@ pub fn run_fix(
 ) -> anyhow::Result<u8> {
     let Options { apply, major, json } = options;
     auditor.start_deadline(crate::commands::audit::AUDIT_BUDGET);
-    let format = lockfile::detect(path)?;
+    let format = lockfile::detect_existing(path)?;
     let (reports, errors) = gather(auditor, allowlist, path, jobs)?;
     let incomplete = !errors.is_empty();
     for error in &errors {

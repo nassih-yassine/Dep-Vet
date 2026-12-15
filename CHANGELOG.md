@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Trust fixes from the repo scan.** The first-run hint now shows
+  `guard --check -- npm install x` (without `--check` guard only parses and
+  says so instead of printing a fake `INFO (exit 3)` verdict); incomplete
+  reports are labelled `INCOMPLETE`, not `INFO`; `-o` writes a human report
+  without ANSI escapes; missing, directory, and manifest paths get path errors
+  instead of "unsupported lockfile", and the OS cause is no longer printed
+  twice; the reusable workflow's opt-in SARIF upload runs in its own
+  least-privilege job with `security-events: write`, which the old shared job
+  could never receive; the input description that made the workflow invalid
+  YAML is quoted. README's advisory-outage wording matches the code.
 - **Yarn dialect detection no longer trusts `.yarnrc.yml` alone.** It reads
   `packageManager`, `yarnPath`, and the config file; conflicting, malformed, or
   missing-too-thin metadata skips the package with manual instructions instead

@@ -818,6 +818,26 @@ fn guard_is_incomplete_when_one_audit_fails() {
         .code(3);
 }
 
+#[test]
+fn first_run_hint_passes_check_to_guard() {
+    binary()
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("guard --check -- npm install x"));
+}
+
+#[test]
+fn guard_without_check_says_nothing_was_vetted() {
+    binary()
+        .args(["guard", "--", "npm install express"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains(
+            "parse only: nothing was vetted; add --check",
+        ))
+        .stdout(predicate::str::contains("(exit").not());
+}
+
 fn hook_input(command: &str) -> String {
     serde_json::json!({
         "session_id": "s",
@@ -7917,7 +7937,78 @@ fn audit_without_a_lockfile_is_a_tool_error() {
         .args(["audit", "package-lock.json"])
         .assert()
         .code(3)
-        .stderr(predicate::str::contains("could not read"));
+        .stderr(predicate::str::contains("no such file"));
+}
+
+#[test]
+fn writing_a_human_report_to_a_file_never_embeds_ansi() {
+    let repo = Repo::new();
+    repo.write(
+        "package-lock.json",
+        &lockfile_json(&[("warn-pkg", "1.0.0")]),
+    );
+    let package = PackageFixture {
+        scripts: r#"{"preinstall":"node before.js"}"#,
+        ..PackageFixture::clean("warn-pkg")
+    };
+    let registry = registry_with(&[package], None);
+    let written = repo.path().join("report.txt");
+    registry
+        .command_with(&[("NO_COLOR", ""), ("FORCE_COLOR", "1")])
+        .current_dir(repo.path())
+        .args([
+            "audit",
+            "package-lock.json",
+            "-o",
+            written.to_str().unwrap(),
+        ])
+        .assert()
+        .code(1);
+    let body = std::fs::read_to_string(&written).unwrap();
+    assert!(
+        !body.contains('\u{1b}'),
+        "a file report must not carry terminal escapes: {body:?}"
+    );
+}
+
+#[test]
+fn a_missing_lockfile_says_no_such_file_not_unsupported_format() {
+    let directory = tempfile::tempdir().unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", "nope.lock"])
+        .assert()
+        .code(3)
+        .stderr(
+            predicate::str::contains("no such file")
+                .and(predicate::str::contains("unsupported lockfile").not()),
+        );
+}
+
+#[test]
+fn a_manifest_is_not_audited_as_a_lockfile() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("package.json"), "{}").unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", "package.json"])
+        .assert()
+        .code(3)
+        .stderr(
+            predicate::str::contains("manifest").and(predicate::str::contains("not a lockfile")),
+        );
+}
+
+#[test]
+fn a_directory_is_not_a_lockfile() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("package-lock.json")).unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", "package-lock.json"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("is a directory, not a lockfile"));
 }
 
 #[test]
