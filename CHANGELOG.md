@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Yarn dialect detection no longer trusts `.yarnrc.yml` alone.** It reads
+  `packageManager`, `yarnPath`, and the config file; conflicting, malformed, or
+  missing-too-thin metadata skips the package with manual instructions instead
+  of running `yarn up` (which Classic would treat as a project script).
+  `vet_fix` over MCP uses the same detection, and Bun uses `--exact` so the
+  manifest pin is exact.
+
 ## 1.6.0 — 2026-12-14
 
 - **Review minors.** Dead finding ids left `KNOWN_FINDINGS`; the guard uses the

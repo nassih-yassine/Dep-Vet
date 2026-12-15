@@ -129,12 +129,17 @@ pub fn plan(
 
         let major = crosses_major(&report.version, target);
         let Some(command) = command_for(format, &report.name, target, major, yarn) else {
-            skipped.push(Skipped {
-                package: report.name.clone(),
-                reason: format!(
+            let reason = if format == Format::Yarn && yarn == YarnFlavor::Unknown {
+                "yarn version could not be determined safely; run the update manually".to_string()
+            } else {
+                format!(
                     "{} has no lockfile-only update command",
                     format_name(format)
-                ),
+                )
+            };
+            skipped.push(Skipped {
+                package: report.name.clone(),
+                reason,
             });
             continue;
         };
@@ -168,26 +173,102 @@ pub fn plan(
     Plan { entries, skipped }
 }
 
-/// Yarn 1 and Yarn 2+ do not share an update command. Berry always ships a
-/// `.yarnrc.yml`, so its presence is the reliable discriminator.
+/// Yarn 1 and Yarn 2+ do not share an update command.
 ///
-/// Classic gets `yarn upgrade --ignore-scripts`; Berry gets `yarn up` with
-/// `--mode=skip-build`, the only supported way to keep dependency build scripts
-/// from running during its install.
+/// Classic has no `up`: `yarn up` falls through to `yarn run up` and runs a
+/// project script of that name. Berry has `up` but runs dependency build
+/// scripts unless told not to. A wrong guess is therefore code execution, so
+/// detection is conservative and returns `Unknown` when the metadata disagrees
+/// or is absent where it matters. `.yarnrc.yml` alone is not proof: a Classic
+/// checkout can inherit one from a template.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YarnFlavor {
     Classic,
     Berry,
+    /// Signals conflict or are too thin to run either dialect safely.
+    Unknown,
 }
 
 impl YarnFlavor {
     pub fn detect(workspace: &std::path::Path) -> Self {
-        if workspace.join(".yarnrc.yml").is_file() {
-            Self::Berry
-        } else {
-            Self::Classic
+        let Ok(manifest) = manifest_yarn_major(workspace) else {
+            return Self::Unknown;
+        };
+        let Ok(pinned) = yarn_path_major(workspace) else {
+            return Self::Unknown;
+        };
+        let has_config = workspace.join(".yarnrc.yml").is_file();
+        if let (Some(from_manifest), Some(from_path)) = (manifest, pinned)
+            && from_manifest != from_path
+        {
+            return Self::Unknown;
+        }
+        match (manifest.or(pinned), has_config) {
+            (Some(1), false) => Self::Classic,
+            // Yarn 1 does not write `.yarnrc.yml`; the pair is contradictory.
+            (Some(1), true) => Self::Unknown,
+            (Some(major), _) if major >= 2 => Self::Berry,
+            // Nothing declares a version: yarn's historical default is Classic.
+            (None, false) => Self::Classic,
+            // `.yarnrc.yml` with no version metadata is ambiguous.
+            _ => Self::Unknown,
         }
     }
+}
+
+/// The major from `packageManager: "yarn@X.Y.Z"`.
+///
+/// `Ok(None)` means no yarn declaration; `Err(())` means the field exists but
+/// is malformed or names another manager, which is untrustworthy metadata.
+fn manifest_yarn_major(workspace: &std::path::Path) -> Result<Option<u32>, ()> {
+    let Ok(body) = std::fs::read_to_string(workspace.join("package.json")) else {
+        return Ok(None);
+    };
+    let manifest: serde_json::Value = serde_json::from_str(&body).map_err(|_| ())?;
+    let Some(spec) = manifest
+        .get("packageManager")
+        .and_then(|value| value.as_str())
+    else {
+        return Ok(None);
+    };
+    let Some(version) = spec.strip_prefix("yarn@") else {
+        return Err(());
+    };
+    let Some(major) = version
+        .split(['.', '-'])
+        .next()
+        .and_then(|m| m.parse().ok())
+    else {
+        return Err(());
+    };
+    Ok(Some(major))
+}
+
+/// The major encoded in `.yarnrc.yml`'s `yarnPath`, e.g. `yarn-4.1.0.cjs`.
+fn yarn_path_major(workspace: &std::path::Path) -> Result<Option<u32>, ()> {
+    let Ok(body) = std::fs::read_to_string(workspace.join(".yarnrc.yml")) else {
+        return Ok(None);
+    };
+    for line in body.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("yarnPath:") else {
+            continue;
+        };
+        let path = rest.trim().trim_matches(['"', '\'']);
+        let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let Some(version) = file.strip_prefix("yarn-") else {
+            return Err(());
+        };
+        let Some(major) = version
+            .split(['.', '-'])
+            .next()
+            .and_then(|m| m.parse().ok())
+        else {
+            return Err(());
+        };
+        return Ok(Some(major));
+    }
+    Ok(None)
 }
 
 /// Lockfile values are untrusted input. A package name may carry a scope
@@ -276,13 +357,18 @@ pub fn command_for(
                 format!("{package}@{version}"),
                 "--mode=skip-build".to_string(),
             ],
+            // Either dialect could run a project script; print manual advice.
+            YarnFlavor::Unknown => return None,
         },
+        // `--exact` pins package.json; `--lockfile-only` skips node_modules
+        // and `--ignore-scripts` skips lifecycle scripts.
         Format::Bun => vec![
             "bun".to_string(),
             "update".to_string(),
             format!("{package}@{version}"),
             "--lockfile-only".to_string(),
             "--ignore-scripts".to_string(),
+            "--exact".to_string(),
         ],
         Format::Cargo => vec![
             "cargo".to_string(),
@@ -596,6 +682,7 @@ mod tests {
                     "pkg@1.2.3",
                     "--lockfile-only",
                     "--ignore-scripts",
+                    "--exact",
                 ]),
             ),
             (
@@ -639,15 +726,136 @@ mod tests {
         assert!(berry.iter().any(|part| part == "--mode=skip-build"));
     }
 
+    /// A wrong guess between Yarn dialects is project-script execution, so
+    /// every ambiguous metadata combination must stay Unknown.
     #[test]
-    fn yarn_flavor_detection_uses_the_berry_config_file() {
-        let dir = std::env::temp_dir().join(format!("depvet-yarn-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let _ = std::fs::remove_file(dir.join(".yarnrc.yml"));
-        assert_eq!(YarnFlavor::detect(&dir), YarnFlavor::Classic);
-        std::fs::write(dir.join(".yarnrc.yml"), "nodeLinker: node-modules\n").unwrap();
-        assert_eq!(YarnFlavor::detect(&dir), YarnFlavor::Berry);
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn yarn_flavor_detection_is_conservative() {
+        let root = std::env::temp_dir().join(format!("depvet-yarn-{}", std::process::id()));
+        let case = |name: &str, manifest: Option<&str>, yarnrc: Option<&str>| {
+            let dir = root.join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            if let Some(body) = manifest {
+                std::fs::write(dir.join("package.json"), body).unwrap();
+            }
+            if let Some(body) = yarnrc {
+                std::fs::write(dir.join(".yarnrc.yml"), body).unwrap();
+            }
+            YarnFlavor::detect(&dir)
+        };
+
+        // Classic with no configuration file.
+        assert_eq!(case("classic", None, None), YarnFlavor::Classic);
+        // Classic with a stray .yarnrc.yml is ambiguous, never Berry.
+        assert_eq!(
+            case("classic-yml", None, Some("nodeLinker: node-modules\n")),
+            YarnFlavor::Unknown
+        );
+        // Berry with .yarnrc.yml and packageManager.
+        assert_eq!(
+            case(
+                "berry",
+                Some(r#"{"packageManager":"yarn@4.1.0"}"#),
+                Some("nodeLinker: node-modules\n")
+            ),
+            YarnFlavor::Berry
+        );
+        // Berry identified through packageManager alone.
+        assert_eq!(
+            case("berry-pm", Some(r#"{"packageManager":"yarn@4.0.0"}"#), None),
+            YarnFlavor::Berry
+        );
+        // yarnPath pins the major too.
+        assert_eq!(
+            case(
+                "berry-path",
+                Some(r#"{"packageManager":"yarn@4.1.0"}"#),
+                Some("yarnPath: .yarn/releases/yarn-4.1.0.cjs\n")
+            ),
+            YarnFlavor::Berry
+        );
+        // Conflicting packageManager and yarnPath.
+        assert_eq!(
+            case(
+                "conflict",
+                Some(r#"{"packageManager":"yarn@1.22.19"}"#),
+                Some("yarnPath: .yarn/releases/yarn-4.1.0.cjs\n")
+            ),
+            YarnFlavor::Unknown
+        );
+        // Classic metadata with a Berry config file.
+        assert_eq!(
+            case(
+                "conflict-yml",
+                Some(r#"{"packageManager":"yarn@1.22.19"}"#),
+                Some("nodeLinker: pnp\n")
+            ),
+            YarnFlavor::Unknown
+        );
+        // Malformed packageManager, malformed JSON, wrong manager.
+        assert_eq!(
+            case(
+                "malformed",
+                Some(r#"{"packageManager":"yarn@latest"}"#),
+                Some("yarnPath: .yarn/releases/yarn-4.1.0.cjs\n")
+            ),
+            YarnFlavor::Unknown
+        );
+        assert_eq!(
+            case(
+                "malformed-json",
+                Some("not json"),
+                Some("nodeLinker: pnp\n")
+            ),
+            YarnFlavor::Unknown
+        );
+        assert_eq!(
+            case(
+                "other-manager",
+                Some(r#"{"packageManager":"pnpm@9.0.0"}"#),
+                None
+            ),
+            YarnFlavor::Unknown
+        );
+        // Missing metadata and no config: Classic is the historical default.
+        assert_eq!(case("missing", Some("{}"), None), YarnFlavor::Classic);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Unknown never yields a command, so `fix --apply` cannot run either
+    /// dialect (and Classic cannot treat `up` as a project script).
+    #[test]
+    fn unknown_yarn_flavor_refuses_to_run_and_explains() {
+        assert_eq!(
+            command_for(
+                Format::Yarn,
+                "left-pad",
+                "1.0.3",
+                false,
+                YarnFlavor::Unknown
+            ),
+            None
+        );
+        let planned = plan(
+            Format::Yarn,
+            &[report(
+                "left-pad",
+                "1.0.0",
+                vec![upgrade(&["1.0.3"], &["GHSA-x"])],
+            )],
+            false,
+            YarnFlavor::Unknown,
+        );
+        assert!(planned.entries.is_empty());
+        assert!(
+            planned
+                .skipped
+                .iter()
+                .any(|entry| entry.reason.contains("could not be determined safely")),
+            "{:?}",
+            planned.skipped
+        );
     }
 
     #[test]
@@ -656,6 +864,7 @@ mod tests {
             command_for(Format::Bun, "left-pad", "1.0.3", false, YarnFlavor::Classic).unwrap();
         assert!(bun.iter().any(|part| part == "--lockfile-only"));
         assert!(bun.iter().any(|part| part == "--ignore-scripts"));
+        assert!(bun.iter().any(|part| part == "--exact"));
     }
 
     #[test]

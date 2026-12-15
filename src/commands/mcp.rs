@@ -179,7 +179,7 @@ pub fn mcp_call(
                     &report.name,
                     version,
                     false,
-                    dep_vet::fix::YarnFlavor::Classic,
+                    dep_vet::fix::YarnFlavor::detect(std::path::Path::new(".")),
                 )
                 .map(|argv| argv.join(" ")),
                 _ => None,

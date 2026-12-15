@@ -457,10 +457,14 @@ to the ecosystem's own resolver (`npm install --package-lock-only`,
 valid instead of being rewritten by hand. Package-manager scripts stay off:
 npm/pnpm/Bun get `--ignore-scripts`, Composer gets `--no-scripts --no-plugins
 --no-install`, Yarn Classic gets `--ignore-scripts`, and Yarn Berry gets
-`--mode=skip-build`. Yarn Classic is detected by the absence of `.yarnrc.yml`
-and uses `yarn upgrade`; Berry uses `yarn up`. `go get` writes `go.mod` and
-downloads modules, and Yarn Berry runs the project install (`yarn up`), so those
-two do more than touch a lockfile.
+`--mode=skip-build`. Yarn's dialect is read from `packageManager`, `yarnPath`,
+and `.yarnrc.yml`; if those disagree or are unreadable the package is left out
+of the plan with manual instructions, because a wrong dialect would run a
+project script. Classic uses `yarn upgrade`; Berry uses `yarn up`. Bun gets
+`--lockfile-only --exact`: it rewrites `package.json` to the exact pin and
+`bun.lock` without installing into `node_modules`. `go get` writes `go.mod` and
+downloads modules, and Yarn Berry runs the project install (`yarn up`), so
+those do more than touch a lockfile.
 
 `--apply` runs the plan in order, stops at the first failing command so the tree
 stays consistent, and then re-audits to prove the finding is gone. Transitive
