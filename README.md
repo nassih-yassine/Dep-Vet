@@ -134,9 +134,10 @@ dep-vet man --roff     # force the roff source
 ```
 
 **Build requirements.** Rust 1.91 or newer (the `rust-version` in
-`Cargo.toml`), edition 2024, and a working C toolchain: `libsqlite3-sys` builds
-its bundled SQLite with `cc` and `ring` builds its assembly. TLS is `rustls`, so
-OpenSSL is never linked. Builds are tested and released for:
+`Cargo.toml`), edition 2024, and a working C toolchain (`cc`/`gcc`/`clang` on
+Unix, MSVC Build Tools on Windows): `libsqlite3-sys` builds its bundled SQLite
+with `cc` and `ring` builds its assembly. TLS is `rustls`, so OpenSSL is never
+linked. Builds are tested and released for:
 
 | Target | Released | Notes |
 |---|---|---|
@@ -930,14 +931,18 @@ Bundles are versioned and bounded on both export and import (compressed and
 decompressed size, entry count, and timestamp validation). Importing merges
 entries by `fetched_at` so a newer local entry is never replaced by an older
 one; entries past the 30-day retention window are skipped and counted. A bundle
-carries raw response bodies without signed provenance: import only bundles from
+carries raw response bodies without a signature or provenance: imported entries
+are **not independently verified registry evidence**. Import only bundles from
 a trusted source and protect exports like the cache itself. Imported entries
-live in a separate cache table: only `--offline` serves them, online checks
-never see them, and the origin `http_cache` table keeps its v1 schema so an
-older binary sharing the cache stays compatible. Export writes through a
+live in a separate `imported_cache` table: only `--offline` serves them, online
+checks never see them, and the origin `http_cache` table keeps its v1 schema so
+an older binary sharing the cache stays compatible. Export writes through a
 `0600` temporary file where the platform supports it and refuses the database
 and its SQLite sidecars, so it cannot truncate a live cache including through a
-hard-linked destination.
+hard-linked destination. Before upgrading, rolling back to an older release, or
+switching binaries while `mcp`/`watch` processes are running, keep a bundle with
+`cache export`: older binaries ignore imported rows, keep using `http_cache`,
+and may not support offline mode themselves.
 
 `DEPVET_CACHE_DIR` moves the database, `DEPVET_CACHE_TTL_SECONDS` changes the
 metadata TTL, and `DEPVET_NO_CACHE=1` is the same as `--no-cache`. The cache is

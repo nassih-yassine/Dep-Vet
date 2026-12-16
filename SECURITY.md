@@ -69,6 +69,31 @@ for 6 hours so an offline machine does not retry it on every run. The same rule
 applies to agent features: the Claude Code hook runs `guard` as a child process,
 and `mcp` speaks JSON-RPC over stdio to the local process.
 
+## Cache bundles and offline mode
+
+`dep-vet cache export` writes a versioned gzip bundle containing raw cached
+registry and OSV response bodies. A bundle is not signed or authenticated:
+imported entries are **not independently verified registry evidence**, and
+`cache import` is an explicit decision to trust the bundle's producer. Import
+only bundles you control or trust, and protect exports like the cache itself
+(the export is written with `0600` permissions on Unix where supported).
+
+Imported rows are stored in a separate `imported_cache` table. Only strict
+`--offline` mode reads them; online checks never see them. The advisory age cap
+is applied to each bundle entry's `fetched_at` timestamp, and future timestamps
+are clamped to import time. Offline missing or over-age advisory data and
+unrun dependency-confusion probes are reported as incomplete (exit `3`), never
+clean.
+
+The origin `http_cache` table and schema version stay at v1, so an older
+binary sharing the cache ignores `imported_cache` and keeps using origin
+responses. Running `mcp` or `watch` processes keep their existing connections
+and see only `http_cache`; imported rows are not visible to them. Rolling back
+to an older release likewise drops no origin rows, but that release may not
+support offline mode or cache bundles, and `cache clear` removes the database
+and both WAL/SHM sidecars including imported rows. Keep a `cache export` backup
+before upgrading or rolling back if offline evidence matters.
+
 ## Scope
 
 In scope: the CLI and its parsing of untrusted input (registry responses,
@@ -236,10 +261,12 @@ offline against the embedded Sigstore root:
 dep-vet inspect npm @nassihyas/dep-vet@1.8.0
 ```
 
-Trusted publishing is configured: `npm-publish.yml` publishes with
-`--provenance`, and `dep-vet inspect` verifies the attestation offline. The
-attestation proves which workflow and commit built the tarball; it does not
-prove the maintainer account was not compromised.
+Trusted publishing is configured: `npm-publish.yml` validates the tag against
+`Cargo.toml`, rebuilds from attested release assets, publishes with
+`--provenance` using OIDC only (no `NPM_TOKEN` fallback), and fails closed if
+GitHub's id-token endpoint is unavailable; `dep-vet inspect` verifies the
+attestation offline. The attestation proves which workflow and commit built the
+tarball; it does not prove the maintainer account was not compromised.
 
 Docker, by digest rather than tag:
 

@@ -675,15 +675,15 @@ touch before editing it.
   not widen it. crates.io has no OIDC trusted publishing for cargo, so this is a
   bearer token, never described as provenance.
 - **npm is published from CI with provenance.** `.github/workflows/npm-publish.yml`
-  runs after the Release workflow (or by dispatch with a tag), rebuilds the
-  package from the release assets, publishes with `--provenance`, then installs
-  the published version and requires `dep-vet inspect npm` to report a verified
-  signature. It publishes with trusted publishing (OIDC) when no `NPM_TOKEN`
-  exists, and falls back to a token stored in the protected `npm-publish`
-  environment. Never publish by hand: a workstation upload carries no
-  provenance. Both trusted publishers and tokens are blocked until account-level
-  2FA exists, so `npm publish` from a workstation is the only fallback and must
-  be recorded in CHANGELOG.
+  runs after the Release workflow (or by dispatch with a tag), validates the
+  tag against `Cargo.toml`, rebuilds and attests the package from the release
+  assets, publishes with `--provenance`, then dogfoods the published version and
+  checks the registry provenance attestation. Publishing is trusted publishing
+  (OIDC) only: there is no `NPM_TOKEN`/`NODE_AUTH_TOKEN` fallback, and the job
+  fails closed when the id-token endpoint is unavailable. Never publish by
+  hand: a workstation upload carries no provenance. If account-level 2FA blocks
+  trusted publishing, fix the npm account configuration rather than adding a
+  token; record any deliberate exception in CHANGELOG.
 - **Release assets are verified by attestation, not only checksum.**
   `scripts/build-npm-packages.py` and the Docker workflow both run
   `gh attestation verify` with `--signer-workflow <repo>/.github/workflows/release.yml`

@@ -31,7 +31,7 @@ pub struct Cli {
     #[arg(long, global = true, help_heading = "Global options")]
     pub no_cache: bool,
 
-    /// Never use the network; serve cached data only (missing data is not checked)
+    /// Never use the network; serve cached data only (missing data exits 3; fix --apply refused)
     #[arg(
         long,
         global = true,

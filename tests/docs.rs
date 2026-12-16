@@ -244,17 +244,147 @@ fn ci_stops_remaining_jobs_after_a_failure() {
         "the test matrix must cancel other OS jobs when one fails"
     );
     assert!(
-        ci.contains("needs: [dogfood, coderabbit]"),
-        "the test matrix must wait for dogfood and CodeRabbit so a failure stops the rest"
+        ci.contains("needs: [dogfood]"),
+        "the test matrix must wait for dogfood so a failure stops the rest"
     );
     assert!(
-        ci.contains("check_coderabbit.py"),
-        "CI must gate merges on CodeRabbit's actionable review findings"
+        !ci.contains("check_coderabbit"),
+        "CI must not interpret a review gate using PR-controlled code"
     );
     assert!(
-        ci.contains("origin/$BASE_REF:scripts/check_coderabbit.py"),
-        "CI must run the gate script from the base branch, not the PR checkout"
+        !ci.contains("coderabbit:"),
+        "the PR-controlled CodeRabbit job should be removed, not re-added as a merge gate"
     );
+}
+
+#[test]
+fn build_requirements_match_the_manifest_and_lockfile() {
+    let cargo = read("Cargo.toml");
+    let rust_version = cargo
+        .lines()
+        .find_map(|line| line.strip_prefix("rust-version = "))
+        .map(|value| value.trim().trim_matches('"'))
+        .expect("Cargo.toml rust-version");
+    let readme = read("README.md");
+    assert!(
+        readme.contains("Build requirements"),
+        "README must document the build requirements"
+    );
+    let normalized = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    for needle in [
+        rust_version,
+        "edition 2024",
+        "C toolchain",
+        "libsqlite3-sys",
+        "ring",
+        "cc",
+        "OpenSSL is never linked",
+    ] {
+        assert!(
+            normalized.contains(needle),
+            "README build requirements must mention {needle:?}"
+        );
+    }
+    let lock = read("Cargo.lock");
+    for crate_name in ["libsqlite3-sys", "ring"] {
+        let marker = format!("name = \"{crate_name}\"");
+        assert!(
+            lock.lines().any(|line| line == marker),
+            "Cargo.lock missing {crate_name}"
+        );
+        let block = lock
+            .lines()
+            .skip_while(|line| *line != marker)
+            .take(12)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            block.contains("\"cc\""),
+            "{crate_name} no longer depends on cc; update README build requirements"
+        );
+    }
+    let changelog = read("CHANGELOG.md");
+    assert!(
+        !changelog.to_ascii_lowercase().contains("no c toolchain"),
+        "CHANGELOG must not claim source builds need no C toolchain"
+    );
+}
+
+#[test]
+fn npm_publish_is_oidc_only_and_keeps_its_checks() {
+    let workflow = read(".github/workflows/npm-publish.yml");
+    for needle in [
+        "id-token: write",
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+        "id-token is not available",
+        "--provenance",
+        "Validate the tag against Cargo.toml",
+        "gh release download",
+        "scripts/build-npm-packages.py",
+        "provenance attestation present",
+        "npx -y",
+    ] {
+        assert!(
+            workflow.contains(needle),
+            "npm-publish.yml must keep {needle:?}"
+        );
+    }
+    let active = workflow
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in [
+        "NPM_TOKEN",
+        "NODE_AUTH_TOKEN",
+        "secrets.NPM_TOKEN",
+        "secrets.",
+    ] {
+        assert!(
+            !active.contains(forbidden),
+            "npm-publish.yml must not read token fallbacks ({forbidden})"
+        );
+    }
+    let docs = read("npm/README.md");
+    assert!(
+        docs.contains("OIDC") && docs.contains("fails closed"),
+        "npm README must document OIDC-only trusted publishing"
+    );
+    assert!(
+        !docs.contains("fallback is an automation token"),
+        "npm README must not document a removed token fallback"
+    );
+}
+
+#[test]
+fn cache_bundle_trust_and_rollback_are_documented() {
+    let readme = read("README.md");
+    for needle in [
+        "not independently verified registry evidence",
+        "cache export",
+        "cache import",
+        "imported_cache",
+        "rolling back",
+    ] {
+        assert!(
+            readme.contains(needle),
+            "README cache section must mention {needle:?}"
+        );
+    }
+    let security = read("SECURITY.md");
+    for needle in [
+        "Cache bundles and offline mode",
+        "not signed",
+        "not independently verified registry evidence",
+        "imported_cache",
+        "offline",
+        "Rolling back",
+    ] {
+        assert!(
+            security.contains(needle),
+            "SECURITY.md must document cache-bundle trust ({needle:?})"
+        );
+    }
 }
 
 #[test]

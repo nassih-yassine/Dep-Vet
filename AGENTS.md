@@ -156,8 +156,7 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 | `src/main.rs` | parse, dispatch, exit-code mapping |
 | `tests/cli.rs` | real binary against a local fake registry |
 | `.agents/skills/` | project skills for coding agents, pinned in `skills-lock.json` |
-| `.github/workflows/ci.yml` | fmt, clippy, tests, dogfood, and the CodeRabbit review gate on push and PR |
-| `scripts/check_coderabbit.py` | waits for CodeRabbit's current-commit review and fails on actionable findings |
+| `.github/workflows/ci.yml` | fmt, clippy, tests, and dogfood on push and PR |
 | `.github/workflows/dep-vet.yml` | reusable PR workflow: run `lock`, update one sticky comment |
 
 ## Traps
