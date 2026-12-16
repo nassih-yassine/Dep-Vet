@@ -9443,6 +9443,57 @@ fn workspace_include_vendored_includes_only_vendor_and_target() {
 }
 
 #[test]
+fn workspace_skipped_directory_overflow_notes_are_visible_end_to_end() {
+    for (count, expected) in [
+        (
+            21,
+            "1 more skipped directory contained lockfiles (not all shown)",
+        ),
+        (
+            22,
+            "2 more skipped directories contained lockfiles (not all shown)",
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        for index in 0..count {
+            let path = directory.path().join(format!("pkg{index:02}/target"));
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("package-lock.json"), lockfile_json(&[])).unwrap();
+        }
+
+        let json = binary()
+            .env("DEPVET_NO_CACHE", "1")
+            .env("DEPVET_NO_NPMRC", "1")
+            .env("DEPVET_NO_PIP_CONFIG", "1")
+            .current_dir(directory.path())
+            .args(["audit", ".", "--json"])
+            .assert()
+            .code(0)
+            .get_output()
+            .stdout
+            .clone();
+        let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(value["skipped_directories"].as_array().unwrap().len(), 20);
+        let notes = serde_json::to_string(&value["notes"]).unwrap();
+        assert!(notes.contains(expected), "{notes}");
+
+        let human = binary()
+            .env("DEPVET_NO_CACHE", "1")
+            .env("DEPVET_NO_NPMRC", "1")
+            .env("DEPVET_NO_PIP_CONFIG", "1")
+            .current_dir(directory.path())
+            .args(["audit", ".", "--no-color"])
+            .assert()
+            .code(0)
+            .get_output()
+            .stdout
+            .clone();
+        let human = String::from_utf8(human).unwrap();
+        assert!(human.contains(expected), "{human}");
+    }
+}
+
+#[test]
 fn workspace_exit_takes_the_worst_file_and_is_not_overwritten_by_a_later_clean_one() {
     let package = PackageFixture::clean("ws-second-clean");
     let registry = registry_with(&[package], None);

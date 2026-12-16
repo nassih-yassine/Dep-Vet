@@ -7,7 +7,8 @@ entry points perform no I/O and stay bounded.
 
 ## Run
 
-Requires a nightly toolchain and `cargo-fuzz`:
+Requires a nightly toolchain and `cargo-fuzz` (CI pins
+`nightly-2026-12-01` and `cargo-fuzz 0.13.2`; update both intentionally):
 
 ```sh
 cargo install cargo-fuzz --version 0.13.2 --locked

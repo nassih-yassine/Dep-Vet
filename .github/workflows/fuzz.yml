@@ -31,15 +31,15 @@ jobs:
 
       - name: Install nightly toolchain and cargo-fuzz
         run: |
-          rustup toolchain install nightly --profile minimal
-          cargo install cargo-fuzz --version 0.13.2 --locked
+          rustup toolchain install nightly-2026-12-01 --profile minimal
+          cargo +nightly-2026-12-01 install cargo-fuzz --version 0.13.2 --locked
 
       - name: Fuzz ${{ matrix.target }}
         env:
           FUZZ_TARGET: ${{ matrix.target }}
         run: |
           cd fuzz
-          cargo +nightly fuzz run "$FUZZ_TARGET" -- -max_total_time=600 -max_len=65536
+          cargo +nightly-2026-12-01 fuzz run "$FUZZ_TARGET" -- -max_total_time=600 -max_len=65536
 
       - name: Upload crash artifacts
         if: failure()
