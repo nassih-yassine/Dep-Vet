@@ -372,6 +372,7 @@ mod tests {
                 recommended: None,
             }],
             dependency_paths: Vec::new(),
+            aliases: Vec::new(),
             findings: vec![dep_vet::model::Finding {
                 id: "typosquat",
                 severity: dep_vet::model::Severity::Info,
