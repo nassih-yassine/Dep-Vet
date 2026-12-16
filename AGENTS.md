@@ -247,7 +247,10 @@ pre-push hook plus CI on every push.
   reviewer is still running; address every actionable suggestion, commit the
   fix, and confirm checks are green again before merging.
 - After a release, bump the reusable workflow's default `ref` to the new tag;
-  `main` moving is not a version. The action downloads the prebuilt installer
+  `main` moving is not a version. Update the pinned Docker digest in
+  `README.md` and `SECURITY.md` together from the published
+  `ghcr.io/nassih-yassine/dep-vet:vX.Y.Z` manifest so both stay immutable and
+  equal. The action downloads the prebuilt installer
   for that ref and only builds from source when no release exists.
 - **Do not push workflow changes while a release is running.** `dist host`
   creates the release with `target_commitish`; GitHub compares that commit with
