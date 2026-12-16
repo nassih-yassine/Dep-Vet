@@ -34,10 +34,7 @@ def actionable_comments(comments, sha):
         comment
         for comment in comments
         if comment.get("user", {}).get("login") == "coderabbitai[bot]"
-        and (
-            comment.get("commit_id") == sha
-            or comment.get("original_commit_id") == sha
-        )
+        and comment.get("original_commit_id", comment.get("commit_id")) == sha
     ]
 
 
@@ -108,6 +105,13 @@ def wait_and_check(api_fn, repo, pr, sha, deadline, interval, sleep, clock):
                 "timed out waiting for the CodeRabbit check on the current commit"
             )
         sleep(interval)
+
+    # CodeRabbit may decline to review a commit (for example its OSS review
+    # quota). There is no review on this commit to evaluate, so do not wait
+    # for a review that will never arrive or count comments carried forward
+    # from older commits as findings on this one.
+    if all(run.get("conclusion") == "skipped" for run in coderabbit):
+        return
 
     reviews_url = f"{requests_base()}/repos/{repo}/pulls/{pr}/reviews"
     comments_url = f"{requests_base()}/repos/{repo}/pulls/{pr}/comments"

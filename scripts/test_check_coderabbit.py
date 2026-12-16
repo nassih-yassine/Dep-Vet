@@ -64,9 +64,16 @@ class CodeRabbitGateTests(unittest.TestCase):
                 "original_commit_id": "old",
             },
             {
+                # GitHub re-anchors an old comment's commit_id as the head
+                # moves; only its original commit says where it was raised.
                 "user": {"login": "coderabbitai[bot]"},
                 "commit_id": "abc123",
                 "original_commit_id": "old",
+            },
+            {
+                "user": {"login": "coderabbitai[bot]"},
+                "commit_id": "abc123",
+                "original_commit_id": "abc123",
             },
             {"user": {"login": "someone"}, "commit_id": "abc123"},
         ]
@@ -140,6 +147,41 @@ class CodeRabbitGateTests(unittest.TestCase):
                 if "/reviews" in url:
                     return [review("No actionable comments were generated.")]
                 return []
+
+            check.paginate = lambda api_fn, url: api(url)
+            check.wait_and_check(
+                api,
+                "o/r",
+                "7",
+                "abc123",
+                100,
+                1,
+                lambda _: None,
+                lambda: 0.0,
+            )
+        finally:
+            check.requests_base = original_base
+            check.paginate = original_paginate
+
+    def test_skipped_coderabbit_check_passes_without_waiting(self):
+        original_base = check.requests_base
+        original_paginate = check.paginate
+        try:
+            check.requests_base = lambda: "https://api.test"
+
+            def api(url):
+                if "check-runs" in url:
+                    return {
+                        "check_runs": [
+                            {
+                                "name": "CodeRabbit",
+                                "status": "completed",
+                                "conclusion": "skipped",
+                                "app": {"slug": "coderabbitai"},
+                            }
+                        ]
+                    }
+                raise AssertionError(f"unexpected review fetch: {url}")
 
             check.paginate = lambda api_fn, url: api(url)
             check.wait_and_check(
