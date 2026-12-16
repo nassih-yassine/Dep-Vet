@@ -8642,12 +8642,14 @@ fn a_directory_is_a_workspace_for_audit_but_not_for_lock() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir(directory.path().join("package-lock.json")).unwrap();
     binary()
+        .env("DEPVET_NO_CACHE", "1")
         .current_dir(directory.path())
         .args(["audit", "package-lock.json"])
         .assert()
         .code(0)
         .stdout(predicate::str::contains("no supported lockfiles found"));
     binary()
+        .env("DEPVET_NO_CACHE", "1")
         .current_dir(directory.path())
         .args(["lock", "package-lock.json"])
         .assert()
@@ -8783,18 +8785,21 @@ fn workspace_exit_takes_the_worst_file_and_is_not_overwritten_by_a_later_clean_o
 fn workspace_audit_refuses_baselines_and_sarif_but_accepts_empty_roots() {
     let directory = tempfile::tempdir().unwrap();
     binary()
+        .env("DEPVET_NO_CACHE", "1")
         .current_dir(directory.path())
         .args(["audit", "."])
         .assert()
         .code(0)
         .stdout(predicate::str::contains("no supported lockfiles found"));
     binary()
+        .env("DEPVET_NO_CACHE", "1")
         .current_dir(directory.path())
         .args(["audit", ".", "--format", "sarif"])
         .assert()
         .code(3)
         .stderr(predicate::str::contains("SARIF output needs one lockfile"));
     binary()
+        .env("DEPVET_NO_CACHE", "1")
         .current_dir(directory.path())
         .args(["audit", ".", "--baseline", "base.json"])
         .assert()
@@ -8802,6 +8807,88 @@ fn workspace_audit_refuses_baselines_and_sarif_but_accepts_empty_roots() {
         .stderr(predicate::str::contains(
             "baseline files apply to one lockfile",
         ));
+}
+
+#[test]
+fn workspace_output_refuses_hard_links_and_replaces_destination_symlinks() {
+    let directory = tempfile::tempdir().unwrap();
+    let lockfile = directory.path().join("package-lock.json");
+    let body = lockfile_json(&[]);
+    std::fs::write(&lockfile, &body).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let hard_link = outside.path().join("report.json");
+    std::fs::hard_link(&lockfile, &hard_link).unwrap();
+
+    binary()
+        .env("DEPVET_NO_CACHE", "1")
+        .current_dir(directory.path())
+        .args(["audit", ".", "--json", "-o"])
+        .arg(&hard_link)
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("refusing to overwrite"));
+    assert_eq!(std::fs::read_to_string(&lockfile).unwrap(), body);
+
+    #[cfg(unix)]
+    {
+        let target = outside.path().join("keep-me.txt");
+        std::fs::write(&target, "original").unwrap();
+        let link = directory.path().join("report.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        binary()
+            .env("DEPVET_NO_CACHE", "1")
+            .current_dir(directory.path())
+            .args(["audit", ".", "--json", "-o", "report.json"])
+            .assert()
+            .code(0);
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "original",
+            "a destination symlink must not redirect the write"
+        );
+        let body = std::fs::read_to_string(&link).unwrap();
+        assert!(body.contains("\"kind\": \"workspace\""), "{body}");
+    }
+}
+
+#[test]
+fn workspace_human_keeps_parser_notes_for_clean_files_and_escapes_control_paths() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("requirements.txt"), "-r base.txt\n").unwrap();
+    let output = binary()
+        .env("DEPVET_NO_CACHE", "1")
+        .current_dir(directory.path())
+        .args(["audit", ".", "--no-color"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let human = String::from_utf8(output).unwrap();
+    assert!(
+        human.contains("note: -r base.txt"),
+        "parser note was hidden for a clean file:\n{human}"
+    );
+
+    #[cfg(unix)]
+    {
+        let odd = tempfile::tempdir().unwrap();
+        let weird = odd.path().join("bad\nname");
+        std::fs::create_dir_all(&weird).unwrap();
+        std::fs::write(weird.join("package-lock.json"), lockfile_json(&[])).unwrap();
+        let output = binary()
+            .env("DEPVET_NO_CACHE", "1")
+            .current_dir(odd.path())
+            .args(["audit", ".", "--no-color", "--verbose"])
+            .assert()
+            .code(0)
+            .get_output()
+            .stdout
+            .clone();
+        let human = String::from_utf8(output).unwrap();
+        assert!(human.contains("bad\\nname"), "{human}");
+        assert!(!human.contains("bad\nname"), "{human}");
+    }
 }
 
 #[test]

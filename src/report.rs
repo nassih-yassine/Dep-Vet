@@ -897,12 +897,10 @@ pub fn render_workspace_human_full(
     fail_on: Severity,
     verbose: bool,
 ) -> String {
-    let mut out = format!("{}{} (workspace)\n\n", unofficial_banner(), report.root);
+    let root = visible_text(&report.root);
+    let mut out = format!("{}{} (workspace)\n\n", unofficial_banner(), root);
     if report.files.is_empty() {
-        out.push_str(&format!(
-            "  no supported lockfiles found under {}\n",
-            report.root
-        ));
+        out.push_str(&format!("  no supported lockfiles found under {root}\n"));
     } else {
         out.push_str(&format!(
             "  {} lockfile{} audited · {} package{} · {} finding{}\n\n",
@@ -916,7 +914,7 @@ pub fn render_workspace_human_full(
         let width = report
             .files
             .iter()
-            .map(|file| file.lockfile.chars().count())
+            .map(|file| visible_text(&file.lockfile).chars().count())
             .max()
             .unwrap_or(8)
             .clamp(12, 56);
@@ -932,9 +930,10 @@ pub fn render_workspace_human_full(
                 .iter()
                 .map(|package| package.findings.len())
                 .sum();
+            let path = visible_text(&file.lockfile);
             out.push_str(&format!(
                 "  {:<width$}  {:<10}  {:<8}  {}\n",
-                truncate(&file.lockfile, width),
+                truncate(&path, width),
                 paint(label, outcome_color(file.verdict(), exit_code), color),
                 file.packages.len(),
                 findings
@@ -948,17 +947,22 @@ pub fn render_workspace_human_full(
             if report.errors.len() == 1 { "" } else { "s" }
         ));
         for error in &report.errors {
-            out.push_str(&format!("    {}: {}\n", error.package, error.message));
+            out.push_str(&format!(
+                "    {}: {}\n",
+                visible_text(&error.package),
+                visible_text(&error.message)
+            ));
         }
         out.push_str("  this report is incomplete\n");
     }
     if !report.notes.is_empty() {
         out.push_str("\n  notes:\n");
         for note in &report.notes {
-            out.push_str(&format!("    {note}\n"));
+            out.push_str(&format!("    {}\n", visible_text(note)));
         }
     }
     for file in &report.files {
+        let path = visible_text(&file.lockfile);
         let actionable = file.verdict() > Severity::Info
             || !file.errors.is_empty()
             || file.packages.iter().any(|package| {
@@ -968,8 +972,42 @@ pub fn render_workspace_human_full(
                     .any(|finding| finding.allowed || finding.is_baselined())
             });
         if verbose || actionable {
-            out.push_str(&format!("\n--- {} ---\n\n", file.lockfile));
-            out.push_str(&render_audit_human_full(file, color, fail_on, verbose));
+            out.push_str(&format!("\n--- {path} ---\n\n"));
+            let mut display = file.clone();
+            display.lockfile = path.clone();
+            for error in &mut display.errors {
+                error.package = visible_text(&error.package);
+                error.message = visible_text(&error.message);
+            }
+            for note in &mut display.notes {
+                *note = visible_text(note);
+            }
+            out.push_str(&render_audit_human_full(&display, color, fail_on, verbose));
+        } else {
+            // A clean file can still carry parser notes or per-package
+            // "not checked" coverage; those explanations disappear if only
+            // actionable package details are rendered.
+            let has_coverage = !file.notes.is_empty()
+                || file
+                    .packages
+                    .iter()
+                    .any(|package| !package.not_checked.is_empty());
+            if has_coverage {
+                out.push_str(&format!("\n--- {path} ---\n"));
+                for note in &file.notes {
+                    out.push_str(&format!("  note: {}\n", visible_text(note)));
+                }
+                for package in &file.packages {
+                    if !package.not_checked.is_empty() {
+                        out.push_str(&format!(
+                            "  {}@{} not checked: {}\n",
+                            visible_text(&package.name),
+                            visible_text(&package.version),
+                            package.not_checked.join(", ")
+                        ));
+                    }
+                }
+            }
         }
     }
     let exit_code = report.exit_code_with(fail_on);
@@ -993,6 +1031,21 @@ pub fn render_workspace_human_full(
             )
         )
     ));
+    out
+}
+
+/// Render path and diagnostic data without terminal control sequences.
+fn visible_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if other.is_control() => out.push_str(&format!("\\u{{{:x}}}", other as u32)),
+            other => out.push(other),
+        }
+    }
     out
 }
 

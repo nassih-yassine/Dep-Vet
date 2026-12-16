@@ -203,7 +203,7 @@ pub fn run_audit(
     };
     if let Some(destination) = destination {
         crate::commands::output::ensure_distinct(path, destination)?;
-        std::fs::write(destination, format!("{output}\n"))
+        crate::commands::output::write_report(destination, &output)
             .with_context(|| format!("writing {}", destination.display()))?;
         return Ok(report.exit_code_with(fail_on));
     }
@@ -241,9 +241,16 @@ fn run_workspace_audit(
         );
     }
     let discovery = dep_vet::workspace::discover(root)?;
+    if destination.is_some() && !discovery.errors.is_empty() {
+        anyhow::bail!(
+            "refusing to write a workspace report when discovery is incomplete ({} error(s)); fix the errors or remove -o",
+            discovery.errors.len()
+        );
+    }
+    auditor.start_deadline(AUDIT_BUDGET);
     let mut files = Vec::with_capacity(discovery.files.len());
     for discovered in &discovery.files {
-        let report = match audit_report(auditor, allowlist, &discovered.path, jobs) {
+        let report = match audit_report_within_budget(auditor, allowlist, &discovered.path, jobs) {
             Ok(mut report) => {
                 report.lockfile = discovered.relative.clone();
                 report
@@ -302,7 +309,7 @@ fn run_workspace_audit(
         for discovered in &discovery.files {
             crate::commands::output::ensure_distinct(&discovered.path, destination)?;
         }
-        std::fs::write(destination, format!("{output}\n"))
+        crate::commands::output::write_report(destination, &output)
             .with_context(|| format!("writing {}", destination.display()))?;
         return Ok(report.exit_code_with(fail_on));
     }
@@ -335,6 +342,17 @@ pub fn audit_report(
     jobs: usize,
 ) -> anyhow::Result<AuditReport> {
     auditor.start_deadline(AUDIT_BUDGET);
+    audit_report_within_budget(auditor, allowlist, path, jobs)
+}
+
+/// Same as [`audit_report`] without restarting the audit deadline; workspace
+/// runs start one deadline for the whole workspace.
+fn audit_report_within_budget(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    path: &std::path::Path,
+    jobs: usize,
+) -> anyhow::Result<AuditReport> {
     let lock_format = lockfile::detect_existing(path)?;
     let (contents, body) = lockfile::read_with_body(path)?;
     // No tree context: every package would otherwise look suspicious

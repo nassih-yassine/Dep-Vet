@@ -23,7 +23,8 @@ pub fn emit_package(cli: &Cli, json: bool, report: &PackageReport) -> anyhow::Re
     emit(&output, report.exit_code_with(fail_on))
 }
 
-/// Refuse to write a report over the lockfile it was built from.
+/// Refuse to write a report over the lockfile it was built from, including
+/// through a symlink, a relative alias, or a hard link to the same inode.
 pub fn ensure_distinct(input: &std::path::Path, output: &std::path::Path) -> anyhow::Result<()> {
     // `absolute` does not resolve symlinks; canonicalize does when the path
     // exists. For a new output, resolve its parent so `dir/../lock` is caught.
@@ -53,13 +54,77 @@ pub fn ensure_distinct(input: &std::path::Path, output: &std::path::Path) -> any
     };
     let input = normalize(resolve(input));
     let output = normalize(resolve(output));
-    if input == output {
+    if input == output || same_file_identity(&input, &output) {
         anyhow::bail!(
             "refusing to overwrite the input lockfile {}; choose another output path",
             output.display()
         );
     }
     Ok(())
+}
+
+/// Compare existing files by device/inode (Unix) or volume/file index (Windows)
+/// so a hard link with a different path is still recognized as the input.
+fn same_file_identity(left: &std::path::Path, right: &std::path::Path) -> bool {
+    let (Ok(left), Ok(right)) = (std::fs::metadata(left), std::fs::metadata(right)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        left.dev() == right.dev() && left.ino() == right.ino()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        left.volume_serial_number().is_some()
+            && left.volume_serial_number() == right.volume_serial_number()
+            && left.file_index().is_some()
+            && left.file_index() == right.file_index()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (left, right);
+        false
+    }
+}
+
+/// Write a UTF-8 report atomically through a sibling temporary file. Replacing
+/// the directory entry does not truncate a hard-linked input or follow a
+/// destination symlink into another file.
+pub fn write_report(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "report".to_string());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temporary = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(contents.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(windows)]
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 pub fn emit(output: &str, code: u8) -> anyhow::Result<u8> {

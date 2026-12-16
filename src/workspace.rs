@@ -90,7 +90,7 @@ pub fn discover_with_limits(
             ));
             continue;
         }
-        let entries = match std::fs::read_dir(&directory) {
+        let read_dir = match std::fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) => {
                 discovery
@@ -99,24 +99,25 @@ pub fn discover_with_limits(
                 continue;
             }
         };
-        let mut entries: Vec<_> = entries
-            .filter_map(|entry| match entry {
-                Ok(entry) => Some(entry),
-                Err(error) => {
-                    discovery
-                        .errors
-                        .push(format!("{}: {error}", directory.display()));
-                    None
-                }
-            })
-            .collect();
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
+        // Bound the read itself, not just the loop over entries collected in
+        // memory: a single wide directory must stop at the entry budget.
+        let mut entries = Vec::new();
+        let mut directory_truncated = false;
+        for entry in read_dir {
             if seen_entries >= max_entries {
-                truncated = true;
+                directory_truncated = true;
                 break;
             }
             seen_entries += 1;
+            match entry {
+                Ok(entry) => entries.push(entry),
+                Err(error) => discovery
+                    .errors
+                    .push(format!("{}: {error}", directory.display())),
+            }
+        }
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
             let Ok(file_type) = entry.file_type() else {
                 discovery
                     .errors
@@ -148,7 +149,8 @@ pub fn discover_with_limits(
                 });
             }
         }
-        if truncated {
+        if truncated || directory_truncated {
+            truncated = true;
             break;
         }
     }
@@ -161,6 +163,28 @@ pub fn discover_with_limits(
     discovery
         .files
         .sort_by(|left, right| left.relative.cmp(&right.relative));
+    // Lossy path rendering can collide for non-UTF-8 names. Refuse ambiguous
+    // attribution instead of publishing two files under one label.
+    let mut unique = Vec::with_capacity(discovery.files.len());
+    let mut index = 0;
+    while index < discovery.files.len() {
+        let start = index;
+        index += 1;
+        while index < discovery.files.len()
+            && discovery.files[index].relative == discovery.files[start].relative
+        {
+            index += 1;
+        }
+        if index - start > 1 {
+            discovery.errors.push(format!(
+                "ambiguous workspace path attribution for {}; audit that lockfile directly",
+                discovery.files[start].relative
+            ));
+        } else {
+            unique.push(discovery.files[start].clone());
+        }
+    }
+    discovery.files = unique;
     Ok(discovery)
 }
 
