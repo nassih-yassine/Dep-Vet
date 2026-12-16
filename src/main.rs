@@ -840,9 +840,11 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             emit(&text, 0)
         }
         Command::Cache { action } => commands::cache::run(action.clone()),
-        Command::Init { write, force } => {
-            commands::init::run(*write, *force).map_err(anyhow::Error::from)
-        }
+        Command::Init {
+            write,
+            force,
+            cooldown_days,
+        } => commands::init::run(*write, *force, *cooldown_days).map_err(anyhow::Error::from),
         Command::Update { check, json } => Ok(dep_vet::update::run(&http, *check, *json)),
         Command::Sbom {
             lockfile,

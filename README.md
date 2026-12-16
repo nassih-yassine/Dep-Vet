@@ -328,7 +328,7 @@ in [Supported ecosystems](#supported-ecosystems); the full rule list is
 | `outdated` | List lockfile packages behind their latest release | `dep-vet outdated package-lock.json --check` |
 | `sbom` | Write a CycloneDX or SPDX inventory from a lockfile | `dep-vet sbom package-lock.json --format cyclonedx` |
 | `cache` | Inspect, export, import, or clear the on-disk HTTP cache | `dep-vet cache info` · `dep-vet cache export cache.bundle.gz` |
-| `init` | Adopt dep-vet here: config, CI caller, and agent instructions | `dep-vet init` |
+| `init` | Adopt dep-vet here: config, CI caller, agent instructions, and optional package-manager cooldown configs | `dep-vet init` · `dep-vet init --cooldown-days 7` |
 | `update` | Report the latest release and how to update this install | `dep-vet update` |
 | `completions` | Print a shell completion script to stdout | `dep-vet completions bash` |
 | `man` | Print the manual: readable text on a terminal, roff when piped | `dep-vet man` |
@@ -646,6 +646,37 @@ A missing age, download figure, provenance signal, or license is reported as
 `not checked`, never as passing. Caps are validated at parse time; an oversized
 number is an error, not a wrapped limit.
 
+`min_release_age_days` is dep-vet's check: a release younger than N days is a
+finding, and `severity = "high"` turns it into exit `2` instead of the default
+warn. Security upgrades are never gated by it. A cooldown delays a brand-new
+release; it does not make an aged package safe, and it is not a substitute for
+the rest of the audit.
+
+`dep-vet init --cooldown-days N` emits the native setting for every package
+manager, converted to each tool's own unit, so the same N-day window applies at
+install time too. With `--write` it creates absent config files; existing
+package-manager files are never overwritten, even with `--force` — their snippet
+is printed to merge manually. `N` is 1-365 days (sub-day windows are not
+supported; the tools' day-granularity settings are the floor). The generated
+`.depvet.toml` gets the matching `min_release_age_days = N`.
+
+| Tool | Setting | File | Unit | 7-day value |
+|---|---|---|---|---|
+| npm | `min-release-age` | `.npmrc` | days | `min-release-age=7` |
+| pnpm | `minimumReleaseAge` | `pnpm-workspace.yaml` | minutes | `minimumReleaseAge: 10080` |
+| Yarn Berry | `npmMinimalAgeGate` | `.yarnrc.yml` | duration | `npmMinimalAgeGate: "7d"` |
+| Bun | `install.minimumReleaseAge` | `bunfig.toml` | seconds | `minimumReleaseAge = 604800` |
+| uv | `exclude-newer` | `uv.toml` or `[tool.uv]` in `pyproject.toml` | duration | `exclude-newer = "7 days"` |
+| pip | `--uploaded-prior-to` | `PIP_UPLOADED_PRIOR_TO` env | ISO-8601 `P<n>D` | `PIP_UPLOADED_PRIOR_TO=P7D` |
+| Renovate | `minimumReleaseAge` | `renovate.json` | duration | `"minimumReleaseAge": "7 days"` |
+| Dependabot | `cooldown.default-days` | `dependabot.yml` per `updates[]` entry | days | `default-days: 7` |
+
+pip and Dependabot are printed as snippets, never created as files (the env
+variable and per-ecosystem `updates[]` entries cannot be guessed safely), and
+`uv.toml` is skipped when `pyproject.toml` exists because a sibling `uv.toml`
+makes uv ignore `[tool.uv]`. Put the Dependabot snippet under
+`.github/dependabot.yml` in each `updates[]` entry.
+
 ### Private registries
 
 Route a scope or a name prefix to a company registry in
@@ -871,6 +902,7 @@ a shell: `$(...)`, `eval`, nested shells, URLs, VCS/path specs, and bare
 
 ```sh
 dep-vet init --write                   # .depvet.toml + pinned CI caller
+dep-vet init --write --cooldown-days 7 # above + native PM cooldown configs
 dep-vet hook install claude --write     # Claude Code PreToolUse hook
 dep-vet hook install cursor --write     # Cursor beforeShellExecution hook
 dep-vet hook install codex --write      # Codex PreToolUse hook

@@ -477,6 +477,10 @@ pub enum Command {
         /// Overwrite files that already exist
         #[arg(long)]
         force: bool,
+
+        /// Also emit native package-manager cooldown configs for this many days (1-365)
+        #[arg(long, value_name = "DAYS")]
+        cooldown_days: Option<u32>,
     },
 
     /// Report the latest release and how to update this install
