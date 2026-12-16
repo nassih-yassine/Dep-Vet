@@ -901,6 +901,7 @@ fn build_report(
                 direct: true,
                 optional: false,
                 peer: false,
+                aliases: Vec::new(),
             })
             .collect(),
         edges: Vec::new(),
@@ -1123,6 +1124,7 @@ fn build_report(
                     direct: item.depth == 0,
                     optional: false,
                     peer: false,
+                    aliases: Vec::new(),
                 });
             }
             report.edges.push(PlannedEdge {
@@ -1133,6 +1135,7 @@ fn build_report(
                     .clone()
                     .unwrap_or_else(|| final_version.clone()),
                 kind: PlanEdgeKind::Normal,
+                alias: None,
             });
             if !is_reactor {
                 chosen.insert(
@@ -1276,6 +1279,7 @@ pub fn plan_pom_with(
             to: module_id,
             range: root_version.clone(),
             kind: PlanEdgeKind::Normal,
+            alias: None,
         });
     }
     Ok(report)

@@ -536,7 +536,10 @@ pub fn audit_manifest_report(
             .edges
             .iter()
             .filter_map(|edge| {
-                let name = names.get(edge.to.as_str())?.to_string();
+                let name = edge
+                    .alias
+                    .clone()
+                    .or_else(|| names.get(edge.to.as_str()).map(|name| (*name).to_string()))?;
                 Some(dep_vet::graph::DependencyEdge {
                     from: edge.from.clone(),
                     to: edge.to.clone(),
@@ -558,7 +561,21 @@ pub fn audit_manifest_report(
         unresolved: Vec::new(),
     };
     dep_vet::graph::attach_dependency_paths(&graph, &mut reports);
+    let aliases: std::collections::HashMap<(&str, &str), &[String]> = plan
+        .nodes
+        .iter()
+        .filter(|node| !node.aliases.is_empty())
+        .map(|node| {
+            (
+                (node.name.as_str(), node.version.as_str()),
+                node.aliases.as_slice(),
+            )
+        })
+        .collect();
     for package in &mut reports {
+        if let Some(found) = aliases.get(&(package.name.as_str(), package.version.as_str())) {
+            package.aliases = found.to_vec();
+        }
         allowlist.apply_at(package, now);
     }
     Ok(AuditReport {

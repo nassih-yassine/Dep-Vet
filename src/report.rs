@@ -164,6 +164,9 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
     if let Some(path) = report.dependency_paths.iter().find(|path| path.len() > 1) {
         push_field(&mut out, "via", &path.join(" > "));
     }
+    if !report.aliases.is_empty() {
+        push_field(&mut out, "aliases", &report.aliases.join(", "));
+    }
     if !report.not_checked.is_empty() {
         push_field(&mut out, "not checked", &report.not_checked.join(", "));
     }
@@ -1798,6 +1801,7 @@ mod tests {
             review_url: None,
             upgrades: Vec::new(),
             dependency_paths: Vec::new(),
+            aliases: Vec::new(),
             findings,
             scorecard: None,
             license: None,

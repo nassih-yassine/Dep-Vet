@@ -9298,6 +9298,179 @@ fn manifest_audit_reports_invalid_names_and_unmatched_ranges() {
 }
 
 #[test]
+fn manifest_audit_resolves_npm_aliases_and_reports_alias_identity() {
+    let registry = manifest_registry(&[
+        (
+            "left-pad",
+            manifest_packument("left-pad", "1.4.0", &[("1.3.0", ""), ("1.4.0", "")]),
+        ),
+        (
+            "@scope/real",
+            manifest_packument("@scope/real", "1.2.0", &[("1.2.0", "")]),
+        ),
+        (
+            "parent",
+            manifest_packument(
+                "parent",
+                "1.0.0",
+                &[(
+                    "1.0.0",
+                    r#", "dependencies": {"transitive-alias": "npm:transitive-real@^2.0.0"}"#,
+                )],
+            ),
+        ),
+        (
+            "transitive-real",
+            manifest_packument("transitive-real", "2.1.0", &[("2.0.0", ""), ("2.1.0", "")]),
+        ),
+    ]);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package.json"),
+        r#"{
+            "dependencies": {
+                "my-pad": "npm:left-pad@1.3.0",
+                "@alias/real": "npm:@scope/real@^1.0.0",
+                "parent": "^1.0.0"
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "package.json", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["kind"], "manifest");
+    assert_eq!(value["exit_code"], 0);
+    assert!(value["errors"].as_array().unwrap().is_empty(), "{value}");
+    let packages = value["packages"].as_array().unwrap();
+    let by_name = |name: &str| {
+        packages
+            .iter()
+            .find(|package| package["name"] == name)
+            .unwrap_or_else(|| panic!("missing package {name}: {value}"))
+    };
+    let left_pad = by_name("left-pad");
+    assert_eq!(left_pad["version"], "1.3.0");
+    assert_eq!(left_pad["aliases"], serde_json::json!(["my-pad"]));
+    let scoped = by_name("@scope/real");
+    assert_eq!(scoped["version"], "1.2.0");
+    assert_eq!(scoped["aliases"], serde_json::json!(["@alias/real"]));
+    let transitive = by_name("transitive-real");
+    assert_eq!(transitive["version"], "2.1.0");
+    assert_eq!(
+        transitive["aliases"],
+        serde_json::json!(["transitive-alias"])
+    );
+    assert_eq!(
+        transitive["dependency_paths"],
+        serde_json::json!([["parent@1.0.0", "transitive-real@2.1.0"]])
+    );
+    assert!(packages.iter().all(|package| {
+        let name = package["name"].as_str().unwrap();
+        name != "my-pad" && name != "@alias/real" && name != "transitive-alias"
+    }));
+
+    let paths = registry.requests();
+    for real in ["/left-pad", "/@scope%2Freal", "/parent", "/transitive-real"] {
+        assert!(
+            paths.iter().any(|path| path == real),
+            "{real} must be fetched: {paths:?}"
+        );
+    }
+    for alias in ["my-pad", "alias", "transitive-alias"] {
+        assert!(
+            paths.iter().all(|path| !path.contains(alias)),
+            "alias key {alias} must never reach the registry: {paths:?}"
+        );
+    }
+
+    let human = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "package.json", "--verbose", "--no-color"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let human = String::from_utf8(human).unwrap();
+    assert!(human.contains("left-pad@1.3.0"), "{human}");
+    assert!(human.contains("aliases"), "{human}");
+    assert!(human.contains("my-pad"), "{human}");
+    assert!(human.contains("@alias/real"), "{human}");
+    assert!(
+        human.contains("parent@1.0.0 > transitive-real@2.1.0"),
+        "{human}"
+    );
+}
+
+#[test]
+fn manifest_audit_reports_malformed_aliases_without_fetching_them() {
+    let registry = manifest_registry(&[(
+        "good",
+        manifest_packument("good", "1.0.0", &[("1.0.0", "")]),
+    )]);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package.json"),
+        r#"{
+            "dependencies": {
+                "good": "^1.0.0",
+                "empty-alias": "npm:",
+                "missing-range": "npm:left-pad@",
+                "missing-separator": "npm:left-pad",
+                "invalid-range": "npm:left-pad@^",
+                "invalid-real": "npm:../evil@1.0.0"
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "package.json", "--json"])
+        .assert()
+        .code(3)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["exit_code"], 3);
+    assert_eq!(value["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(value["packages"][0]["name"], "good");
+    let errors = value["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 5, "{errors:?}");
+    let rendered = serde_json::to_string(errors).unwrap();
+    for alias in [
+        "empty-alias",
+        "missing-range",
+        "missing-separator",
+        "invalid-range",
+        "invalid-real",
+    ] {
+        assert!(rendered.contains(alias), "{alias} missing: {rendered}");
+    }
+    assert!(rendered.contains("invalid npm alias"), "{rendered}");
+
+    let paths = registry.requests();
+    for forbidden in ["left-pad", "evil", "empty-alias"] {
+        assert!(
+            paths.iter().all(|path| !path.contains(forbidden)),
+            "malformed alias must not reach the registry ({forbidden}): {paths:?}"
+        );
+    }
+}
+
+#[test]
 fn malformed_package_json_is_a_tool_error() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("package.json"), "{not json").unwrap();

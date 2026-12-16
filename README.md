@@ -22,7 +22,7 @@ Dep-Vet is a local CLI that checks the package about to be trusted — typosquat
 
 | I want to | Start with |
 |---|---|
-| Try it without installing | `npx @nassihyas/dep-vet@1.8.0 npm express@5.3.0` |
+| Try it without installing | `npx @nassihyas/dep-vet@1.9.0 npm express@5.3.0` |
 | Install it | [one-line installer, npm, Cargo, Docker](#install) |
 | Use it from an agent | `dep-vet mcp` · [client setup](#agents-and-mcp) |
 | Add it to CI | [reusable workflow](#cicd-integration-github-actions) |
@@ -47,18 +47,18 @@ Dep-Vet is not Mozilla's `cargo-vet` or the npm `vetdeps` package.
 
 ## Install
 
-User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.8.0.
+User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.9.0.
 
-macOS/Linux (pinned to `v1.8.0`):
+macOS/Linux (pinned to `v1.9.0`):
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.8.0/dep-vet-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.9.0/dep-vet-installer.sh | sh
 ```
 
-Windows (PowerShell, pinned to `v1.8.0`):
+Windows (PowerShell, pinned to `v1.9.0`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.8.0/dep-vet-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.9.0/dep-vet-installer.ps1 | iex"
 ```
 
 Verify the install:
@@ -68,18 +68,18 @@ dep-vet --version
 ```
 
 ```text
-dep-vet 1.8.0
+dep-vet 1.9.0
 ```
 
 For a downloaded release archive, verify its `.sha256` checksum and SLSA
 attestation before extracting (`gh attestation verify ... --source-ref
-refs/tags/v1.8.0`); the exact commands are in
+refs/tags/v1.9.0`); the exact commands are in
 [SECURITY.md](SECURITY.md#verifying-what-you-download).
 
 No install at all — needs Node only:
 
 ```sh
-npx @nassihyas/dep-vet@1.8.0 npm express@5.3.0
+npx @nassihyas/dep-vet@1.9.0 npm express@5.3.0
 ```
 
 The HTTP response body cap is 64 MB; a larger packument is a tool error (exit 3), not a truncated parse.
@@ -90,13 +90,13 @@ The HTTP response body cap is 64 MB; a larger packument is a tool error (exit 3)
 **npm**
 
 ```sh
-npm install --global @nassihyas/dep-vet@1.8.0
+npm install --global @nassihyas/dep-vet@1.9.0
 ```
 
 **Cargo**
 
 ```sh
-cargo install dep-vet --version 1.8.0 --locked
+cargo install dep-vet --version 1.9.0 --locked
 ```
 
 **Homebrew**
@@ -239,10 +239,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.8.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.9.0
     with:
       lockfile: package-lock.json
-      ref: v1.8.0
+      ref: v1.9.0
 ```
 
 One sticky comment per PR; fails on exit 2/3, warnings pass with findings visible. Details: [CI/CD Integration](#cicd-integration-github-actions).
@@ -484,10 +484,13 @@ dep-vet tree package-lock.json             # the graph npm already resolved
 `dep-vet audit package.json` reads `dependencies`, `devDependencies`,
 `optionalDependencies`, and `peerDependencies`, resolves each declared range and
 its transitive tree through the same bounded npm planner as `plan`, then audits
-every resolved version. It is a preview, not a lockfile verdict: ranges resolve
-to the newest matching release the registry publishes, unresolved specs (git,
-local, URL, workspace, or npm alias specs, missing versions, or truncation) are
-reported as not checked, and an incomplete resolution still exits `3`.
+every resolved version. npm alias specs (`npm:real-package@1.0.0`) resolve and
+audit the real package, never the alias key; the report keeps the alias key on
+the package and dependency edge. It is a preview, not a lockfile verdict:
+ranges resolve to the newest matching release the registry publishes,
+unresolved specs (git, local, URL, workspace specs, malformed aliases, missing
+versions, or truncation) are reported as not checked, and an incomplete
+resolution still exits `3`.
 
 `plan` never installs or downloads a tarball. npm ranges are resolved from
 packuments; Maven is resolved from POMs, applying parent chains, properties,
@@ -730,10 +733,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.8.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.9.0
     with:
       lockfile: package-lock.json
-      ref: v1.8.0
+      ref: v1.9.0
 ```
 
 The action also evaluates `.depvet.toml` from the **base** revision, so a pull

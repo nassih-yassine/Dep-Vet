@@ -20,11 +20,17 @@ pub const MAX_DEPTH: usize = 50;
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PlannedNode {
     pub id: String,
+    /// Real registry package name. For an npm alias this is the aliased
+    /// package, never the alias key.
     pub name: String,
     pub version: String,
     pub direct: bool,
     pub optional: bool,
     pub peer: bool,
+    /// Manifest or dependency-map keys that install this real package under an
+    /// alias, sorted and deduplicated. Empty for unaliased nodes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -39,8 +45,12 @@ pub enum PlanEdgeKind {
 pub struct PlannedEdge {
     pub from: String,
     pub to: String,
+    /// Spec as declared by the parent (`npm:<real>@<range>` for an alias).
     pub range: String,
     pub kind: PlanEdgeKind,
+    /// Dependency key when it differs from the real package name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -116,7 +126,9 @@ pub fn split_spec(input: &str) -> Result<(String, String), String> {
 }
 
 /// npm allows `||`; the semver crate models Cargo requirements, which do not.
-/// Each alternative is tried separately.
+/// Each alternative is tried separately. Any empty `||` alternative means
+/// `"*"` in npm semver; malformed ranges without an empty alternative never
+/// become wildcards.
 pub(crate) fn range_matches(range: &str, version: &Version) -> bool {
     let matches = |part: &str| {
         npm_requirement(part)
@@ -244,14 +256,81 @@ where
         .collect()
 }
 
-/// Distinct names in a frontier, in first-seen order, so one level fetches
-/// each package once even when several parents require it.
-fn frontier_names(frontier: &[(usize, String, String, PlanEdgeKind, usize)]) -> Vec<String> {
+#[derive(Debug, Clone)]
+struct RawDependency {
+    from: usize,
+    name: String,
+    spec: String,
+    kind: PlanEdgeKind,
+    depth: usize,
+}
+
+#[derive(Debug, Clone)]
+struct ReadyDependency {
+    from: usize,
+    declared_name: String,
+    declared_spec: String,
+    registry_name: String,
+    range: String,
+    alias: Option<String>,
+    kind: PlanEdgeKind,
+    depth: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedDependencySpec {
+    registry_name: String,
+    range: String,
+    alias: Option<String>,
+}
+
+/// Classify one declared dependency without touching the network: reject
+/// non-registry specs, parse npm aliases to their real package, and validate
+/// the package name a registry request would use.
+fn resolve_dependency_spec(
+    declared_name: &str,
+    raw_spec: &str,
+) -> Result<ResolvedDependencySpec, String> {
+    let declared = PackageSpec::new(declared_name, None)
+        .map_err(|error| format!("invalid package name: {error}"))?
+        .name;
+    if let Some(reason) = non_registry_reason(raw_spec) {
+        return Err(reason);
+    }
+    if let Some(alias) = parse_npm_alias(raw_spec)? {
+        let alias_key = (declared != alias.name).then_some(declared);
+        return Ok(ResolvedDependencySpec {
+            registry_name: alias.name,
+            range: alias.range,
+            alias: alias_key,
+        });
+    }
+    Ok(ResolvedDependencySpec {
+        registry_name: declared,
+        range: raw_spec.trim().to_string(),
+        alias: None,
+    })
+}
+
+fn record_alias(node: &mut PlannedNode, alias: Option<&str>) {
+    let Some(alias) = alias else {
+        return;
+    };
+    if !node.aliases.iter().any(|existing| existing == alias) {
+        node.aliases.push(alias.to_string());
+        node.aliases.sort();
+    }
+}
+
+/// Distinct registry names in a frontier, in first-seen order, so one level
+/// fetches each package once even when several parents require it through
+/// different aliases.
+fn frontier_names(frontier: &[ReadyDependency]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     frontier
         .iter()
-        .filter(|entry| seen.insert(entry.1.clone()))
-        .map(|entry| entry.1.clone())
+        .filter(|entry| seen.insert(entry.registry_name.clone()))
+        .map(|entry| entry.registry_name.clone())
         .collect()
 }
 
@@ -284,17 +363,43 @@ fn resolve(
         direct: true,
         optional: false,
         peer: false,
+        aliases: Vec::new(),
     }];
     let mut edges = Vec::new();
     let mut unresolved = Vec::new();
     let mut truncated = false;
     let mut seen: HashMap<String, usize> = HashMap::from([(root_id.clone(), 0)]);
-    let mut queue: VecDeque<(usize, String, String, PlanEdgeKind, usize)> = VecDeque::new();
+    let mut queue: VecDeque<RawDependency> = VecDeque::new();
 
     enqueue_dependencies(&mut queue, 0, &root_document.versions[root_version], 1);
 
     'frontier: while !queue.is_empty() {
-        let mut frontier: Vec<_> = queue.drain(..).collect();
+        let mut frontier: Vec<ReadyDependency> = Vec::new();
+        for entry in queue.drain(..) {
+            let parent_id = nodes[entry.from].id.clone();
+            match resolve_dependency_spec(&entry.name, &entry.spec) {
+                Ok(resolved) => frontier.push(ReadyDependency {
+                    from: entry.from,
+                    declared_name: entry.name,
+                    declared_spec: entry.spec,
+                    registry_name: resolved.registry_name,
+                    range: resolved.range,
+                    alias: resolved.alias,
+                    kind: entry.kind,
+                    depth: entry.depth,
+                }),
+                Err(reason) => unresolved.push(Unresolved {
+                    from: parent_id,
+                    name: entry.name,
+                    range: entry.spec,
+                    required: entry.kind == PlanEdgeKind::Normal,
+                    reason,
+                }),
+            }
+        }
+        if frontier.is_empty() {
+            continue;
+        }
         // The cap bounds work, not just inserted nodes: never fetch more than
         // there is room to store.
         let remaining = MAX_NODES.saturating_sub(nodes.len());
@@ -307,12 +412,23 @@ fn resolve(
         let documents: HashMap<String, Result<PlanPackument, String>> =
             names.into_iter().zip(fetched).collect();
         for entry in frontier {
-            let (from, name, range, kind, depth) = entry;
-            // One fetch per name: many parents can require the same package.
-            let document = match documents.get(&name) {
+            let ReadyDependency {
+                from,
+                declared_name,
+                declared_spec,
+                registry_name,
+                range,
+                alias,
+                kind,
+                depth,
+            } = entry;
+            let parent_id = nodes[from].id.clone();
+            // One fetch per registry name: many parents can require the same
+            // package, even under different aliases.
+            let document = match documents.get(&registry_name) {
                 Some(Ok(document)) => Ok(document.clone()),
                 Some(Err(error)) => Err(error.clone()),
-                None => fetch(&name),
+                None => fetch(&registry_name),
             };
             let required = kind == PlanEdgeKind::Normal;
             if nodes.len() >= MAX_NODES {
@@ -322,9 +438,9 @@ fn resolve(
             if depth > MAX_DEPTH {
                 truncated = true;
                 unresolved.push(Unresolved {
-                    from: nodes[from].id.clone(),
-                    name,
-                    range,
+                    from: parent_id,
+                    name: declared_name,
+                    range: declared_spec,
                     required,
                     reason: format!("depth limit ({MAX_DEPTH}) reached"),
                 });
@@ -334,9 +450,9 @@ fn resolve(
                 Ok(document) => document,
                 Err(error) => {
                     unresolved.push(Unresolved {
-                        from: nodes[from].id.clone(),
-                        name,
-                        range,
+                        from: parent_id,
+                        name: declared_name,
+                        range: declared_spec,
                         required,
                         reason: error,
                     });
@@ -345,40 +461,43 @@ fn resolve(
             };
             let Some(version) = choose_version(&document, &range) else {
                 unresolved.push(Unresolved {
-                    from: nodes[from].id.clone(),
-                    name,
-                    range,
+                    from: parent_id,
+                    name: declared_name,
+                    range: declared_spec,
                     required,
                     reason: "no published version matches this range".to_string(),
                 });
                 continue;
             };
-            let id = format!("{name}@{version}");
+            let id = format!("{registry_name}@{version}");
             let to = if let Some(position) = seen.get(&id) {
                 *position
             } else {
                 let position = nodes.len();
                 nodes.push(PlannedNode {
                     id: id.clone(),
-                    name: name.clone(),
+                    name: registry_name.clone(),
                     version: version.clone(),
                     direct: from == 0,
                     optional: kind == PlanEdgeKind::Optional,
                     peer: kind == PlanEdgeKind::Peer,
+                    aliases: Vec::new(),
                 });
                 seen.insert(id.clone(), position);
                 enqueue_dependencies(&mut queue, position, &document.versions[version], depth + 1);
                 position
             };
+            record_alias(&mut nodes[to], alias.as_deref());
             if from == 0 {
                 // A direct dependency can already exist as a transitive node.
                 nodes[to].direct = true;
             }
             edges.push(PlannedEdge {
-                from: nodes[from].id.clone(),
+                from: parent_id,
                 to: id,
-                range,
+                range: declared_spec,
                 kind,
+                alias,
             });
         }
     }
@@ -428,31 +547,37 @@ pub struct ManifestPlan {
 const VIRTUAL_ROOT: usize = usize::MAX;
 
 fn enqueue_dependencies(
-    queue: &mut VecDeque<(usize, String, String, PlanEdgeKind, usize)>,
+    queue: &mut VecDeque<RawDependency>,
     from: usize,
     version: &crate::registry::PlanVersion,
     depth: usize,
 ) {
     for (name, range) in &version.dependencies {
-        queue.push_back((
+        queue.push_back(RawDependency {
             from,
-            name.clone(),
-            range.clone(),
-            PlanEdgeKind::Normal,
+            name: name.clone(),
+            spec: range.clone(),
+            kind: PlanEdgeKind::Normal,
             depth,
-        ));
+        });
     }
     for (name, range) in &version.optional_dependencies {
-        queue.push_back((
+        queue.push_back(RawDependency {
             from,
-            name.clone(),
-            range.clone(),
-            PlanEdgeKind::Optional,
+            name: name.clone(),
+            spec: range.clone(),
+            kind: PlanEdgeKind::Optional,
             depth,
-        ));
+        });
     }
     for (name, range) in &version.peer_dependencies {
-        queue.push_back((from, name.clone(), range.clone(), PlanEdgeKind::Peer, depth));
+        queue.push_back(RawDependency {
+            from,
+            name: name.clone(),
+            spec: range.clone(),
+            kind: PlanEdgeKind::Peer,
+            depth,
+        });
     }
 }
 
@@ -502,12 +627,23 @@ pub fn plan_manifest(
             .plan_packument(name)
             .map_err(|error| error.to_string())
     };
+    plan_manifest_with_fetch(&fetch, manifest, jobs)
+}
+
+fn plan_manifest_with_fetch<F>(
+    fetch: &F,
+    manifest: &crate::manifest::Manifest,
+    jobs: usize,
+) -> ManifestPlan
+where
+    F: Fn(&str) -> Result<PlanPackument, String> + Sync,
+{
     let mut nodes: Vec<PlannedNode> = Vec::new();
     let mut edges: Vec<PlannedEdge> = Vec::new();
     let mut unresolved: Vec<Unresolved> = Vec::new();
     let mut truncated = false;
     let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut queue: VecDeque<(usize, String, String, PlanEdgeKind, usize)> = VecDeque::new();
+    let mut queue: VecDeque<RawDependency> = VecDeque::new();
     for dependency in &manifest.dependencies {
         let kind = dependency.section.edge_kind();
         if let Err(error) = PackageSpec::new(&dependency.name, None) {
@@ -520,35 +656,42 @@ pub fn plan_manifest(
             });
             continue;
         }
-        queue.push_back((
-            VIRTUAL_ROOT,
-            dependency.name.clone(),
-            dependency.range.clone(),
+        queue.push_back(RawDependency {
+            from: VIRTUAL_ROOT,
+            name: dependency.name.clone(),
+            spec: dependency.range.clone(),
             kind,
-            1,
-        ));
+            depth: 1,
+        });
     }
 
     while !queue.is_empty() {
-        let mut frontier: Vec<_> = Vec::new();
+        let mut frontier: Vec<ReadyDependency> = Vec::new();
         for entry in queue.drain(..) {
-            let (from, name, range, kind, depth) = entry;
-            let Some(reason) = non_registry_reason(&range) else {
-                frontier.push((from, name, range, kind, depth));
-                continue;
-            };
-            let parent_label = if from == VIRTUAL_ROOT {
+            let parent_label = if entry.from == VIRTUAL_ROOT {
                 "package.json".to_string()
             } else {
-                nodes[from].id.clone()
+                nodes[entry.from].id.clone()
             };
-            unresolved.push(Unresolved {
-                from: parent_label,
-                name,
-                range,
-                required: kind == PlanEdgeKind::Normal,
-                reason,
-            });
+            match resolve_dependency_spec(&entry.name, &entry.spec) {
+                Ok(resolved) => frontier.push(ReadyDependency {
+                    from: entry.from,
+                    declared_name: entry.name,
+                    declared_spec: entry.spec,
+                    registry_name: resolved.registry_name,
+                    range: resolved.range,
+                    alias: resolved.alias,
+                    kind: entry.kind,
+                    depth: entry.depth,
+                }),
+                Err(reason) => unresolved.push(Unresolved {
+                    from: parent_label,
+                    name: entry.name,
+                    range: entry.spec,
+                    required: entry.kind == PlanEdgeKind::Normal,
+                    reason,
+                }),
+            }
         }
         if frontier.is_empty() {
             continue;
@@ -559,10 +702,20 @@ pub fn plan_manifest(
             truncated = true;
         }
         let names = frontier_names(&frontier);
-        let fetched = fetch_frontier(&fetch, &names, jobs);
+        let fetched = fetch_frontier(fetch, &names, jobs);
         let documents: HashMap<String, Result<PlanPackument, String>> =
             names.into_iter().zip(fetched).collect();
-        for (from, name, range, kind, depth) in frontier {
+        for entry in frontier {
+            let ReadyDependency {
+                from,
+                declared_name,
+                declared_spec,
+                registry_name,
+                range,
+                alias,
+                kind,
+                depth,
+            } = entry;
             let direct = from == VIRTUAL_ROOT;
             let parent_label = if direct {
                 "package.json".to_string()
@@ -578,25 +731,25 @@ pub fn plan_manifest(
                 truncated = true;
                 unresolved.push(Unresolved {
                     from: parent_label,
-                    name,
-                    range,
+                    name: declared_name,
+                    range: declared_spec,
                     required,
                     reason: format!("depth limit ({MAX_DEPTH}) reached"),
                 });
                 continue;
             }
-            let document = match documents.get(&name) {
+            let document = match documents.get(&registry_name) {
                 Some(Ok(document)) => Ok(document.clone()),
                 Some(Err(error)) => Err(error.clone()),
-                None => fetch(&name),
+                None => fetch(&registry_name),
             };
             let document = match document {
                 Ok(document) => document,
                 Err(error) => {
                     unresolved.push(Unresolved {
                         from: parent_label,
-                        name,
-                        range,
+                        name: declared_name,
+                        range: declared_spec,
                         required,
                         reason: error,
                     });
@@ -606,30 +759,32 @@ pub fn plan_manifest(
             let Some(version) = choose_version(&document, &range) else {
                 unresolved.push(Unresolved {
                     from: parent_label,
-                    name,
-                    range,
+                    name: declared_name,
+                    range: declared_spec,
                     required,
                     reason: "no published version matches this range".to_string(),
                 });
                 continue;
             };
-            let id = format!("{name}@{version}");
+            let id = format!("{registry_name}@{version}");
             let to = if let Some(position) = seen.get(&id) {
                 *position
             } else {
                 let position = nodes.len();
                 nodes.push(PlannedNode {
                     id: id.clone(),
-                    name: name.clone(),
+                    name: registry_name.clone(),
                     version: version.clone(),
                     direct,
                     optional: kind == PlanEdgeKind::Optional,
                     peer: kind == PlanEdgeKind::Peer,
+                    aliases: Vec::new(),
                 });
                 seen.insert(id.clone(), position);
                 enqueue_dependencies(&mut queue, position, &document.versions[version], depth + 1);
                 position
             };
+            record_alias(&mut nodes[to], alias.as_deref());
             if direct {
                 nodes[to].direct = true;
             }
@@ -637,8 +792,9 @@ pub fn plan_manifest(
                 edges.push(PlannedEdge {
                     from: nodes[from].id.clone(),
                     to: id,
-                    range,
+                    range: declared_spec,
                     kind,
+                    alias,
                 });
             }
         }
@@ -654,8 +810,82 @@ pub fn plan_manifest(
     }
 }
 
+/// A parsed npm alias: `npm:<real-name>@<range>`. The alias key lives in the
+/// manifest or parent dependency map; this only carries the real package and
+/// the range to resolve against its packument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NpmAlias {
+    name: String,
+    range: String,
+}
+
+/// Parse `npm:<real-name>@<range>` into the real registry name and range.
+///
+/// Returns `Ok(None)` when the spec is not an npm alias. Any spec starting
+/// with `npm:` must be a complete, valid alias: a missing real package, a
+/// missing/empty range, extra `@` separators, or an invalid range is an
+/// explicit error and is never defaulted to a wildcard.
+fn parse_npm_alias(spec: &str) -> Result<Option<NpmAlias>, String> {
+    let trimmed = spec.trim();
+    let Some(body) = trimmed.strip_prefix("npm:") else {
+        return Ok(None);
+    };
+    let (name, range) = if let Some(scoped) = body.strip_prefix('@') {
+        let Some(separator) = scoped.find('@') else {
+            return Err("invalid npm alias: expected npm:<package>@<range>".to_string());
+        };
+        (
+            format!("@{}", &scoped[..separator]),
+            &scoped[separator + 1..],
+        )
+    } else {
+        let Some((name, range)) = body.split_once('@') else {
+            return Err("invalid npm alias: expected npm:<package>@<range>".to_string());
+        };
+        (name.to_string(), range)
+    };
+    if name.is_empty() || range.contains('@') {
+        return Err("invalid npm alias: expected npm:<package>@<range>".to_string());
+    }
+    let name = PackageSpec::new(name, None)
+        .map_err(|error| format!("invalid npm alias package name: {error}"))?
+        .name;
+    let range = range.trim();
+    if range.is_empty() {
+        return Err("invalid npm alias: missing version range".to_string());
+    }
+    if !valid_npm_alias_range(range) {
+        return Err(format!("invalid npm alias version range '{range}'"));
+    }
+    Ok(Some(NpmAlias {
+        name,
+        range: range.to_string(),
+    }))
+}
+
+/// A valid alias range is either a complete npm semver range (each `||`
+/// alternative must parse) or a single dist-tag token. Unknown dist-tags are
+/// valid syntax and simply fail to match a published version later.
+fn valid_npm_alias_range(range: &str) -> bool {
+    let parts: Vec<&str> = range.split("||").map(str::trim).collect();
+    if !parts.is_empty()
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && npm_requirement(part)
+                    .and_then(|requirement| VersionReq::parse(&requirement).ok())
+                    .is_some()
+        })
+    {
+        return true;
+    }
+    let mut chars = range.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// A spec that is not a registry version or range. These must never be sent
-/// to the registry as a package name: the name is local, a URL, or an alias.
+/// to the registry as a package name: the name is local or a URL. npm aliases
+/// are resolved by [`parse_npm_alias`] before any fetch.
 fn non_registry_reason(range: &str) -> Option<String> {
     let trimmed = range.trim();
     if trimmed.starts_with("file:")
@@ -674,8 +904,6 @@ fn non_registry_reason(range: &str) -> Option<String> {
         Some(
             "local, git, URL, and workspace specs cannot be resolved from the registry".to_string(),
         )
-    } else if trimmed.starts_with("npm:") {
-        Some("npm alias specs are not resolved from a manifest yet".to_string())
     } else {
         None
     }
@@ -802,6 +1030,17 @@ pub fn render(report: &PlanReport) -> String {
         &graph,
         &format!("{}/plan", report.ecosystem),
     ));
+    let aliased: Vec<(&str, &PlannedNode)> = report
+        .nodes
+        .iter()
+        .flat_map(|node| node.aliases.iter().map(move |alias| (alias.as_str(), node)))
+        .collect();
+    if !aliased.is_empty() {
+        out.push_str("\n  aliases:\n");
+        for (alias, node) in aliased {
+            out.push_str(&format!("    {alias} -> {}@{}\n", node.name, node.version));
+        }
+    }
     out.push_str(&format!(
         "\n  plan {} (exit {})\n",
         if report.complete() {
@@ -850,12 +1089,267 @@ mod tests {
             "git+https://example.test/repo.git",
             "github:org/repo",
             "https://example.test/pkg.tgz",
-            "npm:other@^1",
         ] {
             assert!(non_registry_reason(spec).is_some(), "{spec}");
         }
+        // npm aliases are registry specs resolved through the alias parser,
+        // not rejected as non-registry specs.
+        assert!(non_registry_reason("npm:other@^1").is_none());
         assert!(non_registry_reason("^1.2.3").is_none());
         assert!(non_registry_reason("latest").is_none());
+    }
+
+    #[test]
+    fn parses_valid_scoped_and_unscoped_npm_aliases() {
+        assert_eq!(
+            parse_npm_alias("npm:left-pad@1.3.0").unwrap(),
+            Some(NpmAlias {
+                name: "left-pad".to_string(),
+                range: "1.3.0".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_npm_alias("npm:@scope/pkg@^1.0.0").unwrap(),
+            Some(NpmAlias {
+                name: "@scope/pkg".to_string(),
+                range: "^1.0.0".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_npm_alias("npm:left-pad@latest").unwrap(),
+            Some(NpmAlias {
+                name: "left-pad".to_string(),
+                range: "latest".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_npm_alias("npm:left-pad@*").unwrap(),
+            Some(NpmAlias {
+                name: "left-pad".to_string(),
+                range: "*".to_string(),
+            })
+        );
+        assert_eq!(parse_npm_alias("^1.0.0").unwrap(), None);
+    }
+
+    #[test]
+    fn malformed_npm_aliases_are_explicit_errors_not_wildcards() {
+        for spec in [
+            "npm:",
+            "npm:left-pad",
+            "npm:left-pad@",
+            "npm:@scope/pkg",
+            "npm:@scope/pkg@",
+            "npm:../evil@1.0.0",
+            "npm:left pad@1.0.0",
+            "npm:left-pad@@1.0.0",
+            "npm:@scope/pkg@1.0.0@extra",
+            "npm:left-pad@^",
+            "npm:left-pad@not a range",
+            "npm:left-pad@git+https://example.test/repo.git",
+        ] {
+            assert!(parse_npm_alias(spec).is_err(), "{spec}");
+        }
+    }
+
+    #[test]
+    fn manifest_plan_resolves_unscoped_and_scoped_aliases_to_real_packages() {
+        let documents = BTreeMap::from([
+            (
+                "left-pad".to_string(),
+                packument(&[("1.3.0", &[]), ("1.4.0", &[])]),
+            ),
+            (
+                "@scope/pkg".to_string(),
+                packument(&[("1.0.0", &[]), ("1.2.0", &[])]),
+            ),
+            ("good".to_string(), packument(&[("1.0.0", &[])])),
+        ]);
+        let manifest = crate::manifest::Manifest {
+            dependencies: vec![
+                manifest_dep("my-pad", "npm:left-pad@1.3.0"),
+                manifest_dep("@alias/pkg", "npm:@scope/pkg@^1.0.0"),
+            ],
+        };
+        let (plan, requested) = plan_manifest_fixture(&manifest, &documents);
+        assert!(plan.unresolved.is_empty(), "{:?}", plan.unresolved);
+        assert_eq!(requested, vec!["left-pad", "@scope/pkg"]);
+        assert_eq!(plan.nodes.len(), 2);
+        let left_pad = plan
+            .nodes
+            .iter()
+            .find(|node| node.name == "left-pad")
+            .expect("real unscoped package");
+        assert_eq!(left_pad.version, "1.3.0");
+        assert_eq!(left_pad.aliases, vec!["my-pad"]);
+        assert!(left_pad.direct);
+        let scoped = plan
+            .nodes
+            .iter()
+            .find(|node| node.name == "@scope/pkg")
+            .expect("real scoped package");
+        assert_eq!(scoped.version, "1.2.0");
+        assert_eq!(scoped.aliases, vec!["@alias/pkg"]);
+        assert!(plan.nodes.iter().all(|node| node.name != "my-pad"));
+    }
+
+    #[test]
+    fn manifest_plan_rejects_malformed_aliases_without_fetching_them() {
+        let documents = BTreeMap::from([("good".to_string(), packument(&[("1.0.0", &[])]))]);
+        let malformed = [
+            ("bad-empty", "npm:"),
+            ("bad-separator", "npm:left-pad"),
+            ("bad-range", "npm:left-pad@"),
+            ("bad-scoped", "npm:@scope/pkg"),
+            ("bad-name", "npm:../evil@1.0.0"),
+            ("bad-extra", "npm:left-pad@@1.0.0"),
+            ("bad-syntax", "npm:left-pad@^"),
+        ];
+        let mut dependencies = vec![manifest_dep("good", "^1.0.0")];
+        dependencies.extend(
+            malformed
+                .iter()
+                .map(|(name, spec)| manifest_dep(name, spec)),
+        );
+        let manifest = crate::manifest::Manifest { dependencies };
+        let (plan, requested) = plan_manifest_fixture(&manifest, &documents);
+        assert_eq!(requested, vec!["good"]);
+        assert_eq!(plan.nodes.len(), 1);
+        assert_eq!(plan.nodes[0].name, "good");
+        assert_eq!(plan.unresolved.len(), malformed.len());
+        for (name, spec) in malformed {
+            let entry = plan
+                .unresolved
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("missing unresolved entry for {name}"));
+            assert_eq!(entry.range, spec);
+            assert!(
+                entry.reason.contains("invalid npm alias"),
+                "{name}: {}",
+                entry.reason
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_plan_resolves_transitive_aliases_and_preserves_edge_attribution() {
+        let documents = BTreeMap::from([
+            (
+                "parent".to_string(),
+                packument(&[(
+                    "1.0.0",
+                    &[
+                        ("my-pad", "npm:left-pad@^1.0.0"),
+                        ("scoped-alias", "npm:@scope/real@~2.0.0"),
+                    ],
+                )]),
+            ),
+            ("left-pad".to_string(), packument(&[("1.0.0", &[])])),
+            ("@scope/real".to_string(), packument(&[("2.0.5", &[])])),
+        ]);
+        let manifest = crate::manifest::Manifest {
+            dependencies: vec![manifest_dep("parent", "^1.0.0")],
+        };
+        let (plan, requested) = plan_manifest_fixture(&manifest, &documents);
+        assert!(plan.unresolved.is_empty(), "{:?}", plan.unresolved);
+        assert_eq!(requested, vec!["parent", "left-pad", "@scope/real"]);
+        let left_pad = plan
+            .nodes
+            .iter()
+            .find(|node| node.name == "left-pad")
+            .unwrap();
+        assert_eq!(left_pad.version, "1.0.0");
+        assert_eq!(left_pad.aliases, vec!["my-pad"]);
+        let scoped = plan
+            .nodes
+            .iter()
+            .find(|node| node.name == "@scope/real")
+            .unwrap();
+        assert_eq!(scoped.version, "2.0.5");
+        assert_eq!(scoped.aliases, vec!["scoped-alias"]);
+        let edge = plan
+            .edges
+            .iter()
+            .find(|edge| edge.to == "left-pad@1.0.0")
+            .expect("alias edge");
+        assert_eq!(edge.from, "parent@1.0.0");
+        assert_eq!(edge.range, "npm:left-pad@^1.0.0");
+        assert_eq!(edge.alias.as_deref(), Some("my-pad"));
+        let scoped_edge = plan
+            .edges
+            .iter()
+            .find(|edge| edge.to == "@scope/real@2.0.5")
+            .expect("scoped alias edge");
+        assert_eq!(scoped_edge.alias.as_deref(), Some("scoped-alias"));
+    }
+
+    #[test]
+    fn manifest_plan_deduplicates_multiple_aliases_of_one_real_package() {
+        let documents = BTreeMap::from([("left-pad".to_string(), packument(&[("1.0.0", &[])]))]);
+        let manifest = crate::manifest::Manifest {
+            dependencies: vec![
+                manifest_dep("first-alias", "npm:left-pad@1.0.0"),
+                manifest_dep("second-alias", "npm:left-pad@1.0.0"),
+            ],
+        };
+        let (plan, requested) = plan_manifest_fixture(&manifest, &documents);
+        assert_eq!(requested, vec!["left-pad"]);
+        assert_eq!(plan.nodes.len(), 1);
+        assert_eq!(plan.nodes[0].name, "left-pad");
+        assert_eq!(plan.nodes[0].aliases, vec!["first-alias", "second-alias"]);
+        assert!(plan.unresolved.is_empty());
+    }
+
+    #[test]
+    fn manifest_plan_reports_transitive_malformed_aliases_without_fetching() {
+        let documents = BTreeMap::from([
+            (
+                "parent".to_string(),
+                packument(&[("1.0.0", &[("bad", "npm:left-pad@")])]),
+            ),
+            ("left-pad".to_string(), packument(&[("1.0.0", &[])])),
+        ]);
+        let manifest = crate::manifest::Manifest {
+            dependencies: vec![manifest_dep("parent", "^1.0.0")],
+        };
+        let (plan, requested) = plan_manifest_fixture(&manifest, &documents);
+        assert_eq!(requested, vec!["parent"]);
+        assert_eq!(plan.nodes.len(), 1);
+        assert_eq!(plan.unresolved.len(), 1);
+        let entry = &plan.unresolved[0];
+        assert_eq!(entry.from, "parent@1.0.0");
+        assert_eq!(entry.name, "bad");
+        assert_eq!(entry.range, "npm:left-pad@");
+        assert!(
+            entry.reason.contains("invalid npm alias"),
+            "{}",
+            entry.reason
+        );
+    }
+
+    fn manifest_dep(name: &str, range: &str) -> crate::manifest::ManifestDependency {
+        crate::manifest::ManifestDependency {
+            name: name.to_string(),
+            range: range.to_string(),
+            section: crate::manifest::DependencySection::Dependencies,
+        }
+    }
+
+    fn plan_manifest_fixture(
+        manifest: &crate::manifest::Manifest,
+        documents: &BTreeMap<String, PlanPackument>,
+    ) -> (ManifestPlan, Vec<String>) {
+        let requested = std::sync::Mutex::new(Vec::new());
+        let fetch = |name: &str| -> Result<PlanPackument, String> {
+            requested.lock().unwrap().push(name.to_string());
+            documents
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("package '{name}' was not found on npm"))
+        };
+        let plan = plan_manifest_with_fetch(&fetch, manifest, 1);
+        (plan, requested.into_inner().unwrap())
     }
 
     #[test]
@@ -1002,6 +1496,7 @@ mod tests {
                 direct,
                 optional: false,
                 peer: false,
+                aliases: Vec::new(),
             }
         };
         let edge = |from: &str, to: &str| PlannedEdge {
@@ -1009,6 +1504,7 @@ mod tests {
             to: to.to_string(),
             range: "^1".to_string(),
             kind: PlanEdgeKind::Normal,
+            alias: None,
         };
         let report = PlanReport {
             ecosystem: Ecosystem::Npm,
@@ -1047,14 +1543,15 @@ mod tests {
     /// Many parents can require the same package; a level fetches it once.
     #[test]
     fn a_frontier_fetches_each_name_once_in_first_seen_order() {
-        let entry = |name: &str| {
-            (
-                0usize,
-                name.to_string(),
-                "^1".to_string(),
-                PlanEdgeKind::Normal,
-                1usize,
-            )
+        let entry = |name: &str| ReadyDependency {
+            from: 0,
+            declared_name: name.to_string(),
+            declared_spec: "^1".to_string(),
+            registry_name: name.to_string(),
+            range: "^1".to_string(),
+            alias: None,
+            kind: PlanEdgeKind::Normal,
+            depth: 1,
         };
         let names = frontier_names(&[entry("a"), entry("b"), entry("a"), entry("c")]);
         assert_eq!(names, vec!["a", "b", "c"]);

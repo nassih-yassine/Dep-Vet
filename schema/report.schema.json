@@ -321,6 +321,23 @@
             "type": "string"
           }
         },
+        "dependency_paths": {
+          "type": "array",
+          "description": "Root-to-package chains from the lockfile graph, each entry name@version.",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "aliases": {
+          "type": "array",
+          "description": "npm manifest dependency keys that install this real package under an alias; absent when unaliased.",
+          "items": {
+            "type": "string"
+          }
+        },
         "upgrades": {
           "type": "array",
           "items": {
