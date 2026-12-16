@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **MCP prompts and resources.** `dep-vet mcp` now advertises two prompts
+  (`vet-package-before-install`, `vet-install-command`) that guide an agent
+  through the pre-install check with `vet_package`/`vet_command`, and two
+  read-only documentation resources (`dep-vet://docs/exit-codes`,
+  `dep-vet://docs/limits`). Adds `prompts/list`, `prompts/get`,
+  `resources/list`, `resources/templates/list`, and `resources/read`; the
+  initialize response advertises all three capabilities. No tools changed.
+
 - **Hardening pass.** README installation examples pin `v1.8.0` installer URLs
   and a digest-pinned Docker image (moving tags are labelled separately), and
   the remote `img.shields.io` README badges are replaced with committed local
