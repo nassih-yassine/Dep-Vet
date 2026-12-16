@@ -74,13 +74,42 @@ jobs:
       - name: Scan this repository's MCP configs
         run: cargo run --quiet --locked -- mcp-config
 
+  coderabbit:
+    # Gate merges on CodeRabbit's review of the current head commit. CodeRabbit's
+    # check can be green while its review still contains Major/Minor findings or
+    # inline comments; this job fails the workflow in that case.
+    if: github.event_name != 'pull_request' || github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Test the CodeRabbit gate
+        run: python3 scripts/test_check_coderabbit.py
+
+      - name: Wait for CodeRabbit and fail on actionable findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT: ${{ github.event_name }}
+        run: python3 scripts/check_coderabbit.py
+
   test:
     # PRs opened by GITHUB_TOKEN need a human approval to run their
     # pull_request workflow, which blocks auto-merge. Skip that duplicate; the
     # refresh workflow dispatches this job explicitly on the bot branch.
     if: github.event_name != 'pull_request' || github.actor != 'github-actions[bot]'
+    # Do not spend the matrix when the self-audit or CodeRabbit gate failed, and
+    # cancel the remaining OS jobs as soon as one of them fails.
+    needs: [dogfood, coderabbit]
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}

@@ -119,7 +119,34 @@ impl Cache {
 
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != SCHEMA_VERSION {
-            connection.execute("DROP TABLE IF EXISTS http_cache", ())?;
+            if version == 1 {
+                // Version 2 adds `imported`; existing rows came from the network
+                // (imported = 0), so migrate instead of throwing away a warm CI
+                // cache and refetching every package.
+                let has_table = connection.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'http_cache'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )? > 0;
+                if has_table {
+                    let mut statement = connection.prepare("PRAGMA table_info(http_cache)")?;
+                    let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
+                    let mut has_imported = false;
+                    for column in columns {
+                        if column? == "imported" {
+                            has_imported = true;
+                        }
+                    }
+                    if !has_imported {
+                        connection.execute(
+                            "ALTER TABLE http_cache ADD COLUMN imported INTEGER NOT NULL DEFAULT 0",
+                            (),
+                        )?;
+                    }
+                }
+            } else {
+                connection.execute("DROP TABLE IF EXISTS http_cache", ())?;
+            }
             connection.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), ())?;
         }
 
@@ -686,6 +713,39 @@ mod tests {
         }
         let cache = Cache::open(&path, 60).unwrap();
         assert_eq!(cache.stale("k").unwrap(), None);
+    }
+
+    #[test]
+    fn a_version_one_cache_is_migrated_without_losing_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.db");
+        let now = now_seconds();
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE http_cache (
+                        key TEXT PRIMARY KEY,
+                        body TEXT NOT NULL,
+                        fetched_at INTEGER NOT NULL
+                    );
+                    PRAGMA user_version = 1;",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO http_cache (key, body, fetched_at) VALUES (?1, ?2, ?3)",
+                    ("k", "body", now),
+                )
+                .unwrap();
+        }
+        let cache = Cache::open(&path, 60).unwrap();
+        assert_eq!(cache.fresh("k", now).unwrap().as_deref(), Some("body"));
+        assert_eq!(
+            cache.fresh_with("k", now, 60).unwrap().as_deref(),
+            Some("body"),
+            "migrated rows are ordinary network cache rows"
+        );
     }
 
     #[test]
