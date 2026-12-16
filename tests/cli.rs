@@ -5063,6 +5063,39 @@ fn policy_download_floor_warns_below_the_minimum() {
 }
 
 #[test]
+fn policy_release_age_high_severity_exits_2() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join(".depvet.toml"),
+        "[policy]\nmin_release_age_days = 7\nseverity = \"high\"\n",
+    )
+    .unwrap();
+    let package = PackageFixture {
+        published_days_ago: 1,
+        ..PackageFixture::clean("fresh-pkg")
+    };
+    let registry = registry_with(&[package], None);
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["npm", "fresh-pkg", "--json"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let finding = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["id"] == "policy-min-release-age")
+        .expect("a fresh release must violate the policy");
+    assert_eq!(finding["severity"], "high");
+}
+
+#[test]
 fn a_scorecard_is_rendered_and_low_scores_pair_with_publisher_changes() {
     let mut package = PackageFixture::clean("scored-pkg");
     package.publisher = "mallory";
@@ -12607,6 +12640,177 @@ fn init_keeps_its_own_exit_code() {
         .assert()
         .code(3)
         .stderr(predicate::str::contains("--fail-on"));
+}
+
+#[test]
+fn init_cooldown_dry_run_writes_nothing_and_prints_all_units() {
+    let repo = Repo::new();
+    let output = dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--cooldown-days", "7"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    for needle in [
+        "package-manager cooldown (7 days)",
+        "min_release_age_days = 7",
+        "min-release-age=7",
+        "minimumReleaseAge: 10080",
+        "npmMinimalAgeGate: \"7d\"",
+        "minimumReleaseAge = 604800",
+        "exclude-newer = \"7 days\"",
+        "PIP_UPLOADED_PRIOR_TO=P7D",
+        "\"minimumReleaseAge\": \"7 days\"",
+        "default-days: 7",
+    ] {
+        assert!(text.contains(needle), "{needle:?} missing:\n{text}");
+    }
+    for path in [
+        ".depvet.toml",
+        ".github",
+        ".npmrc",
+        "pnpm-workspace.yaml",
+        ".yarnrc.yml",
+        "bunfig.toml",
+        "uv.toml",
+        "renovate.json",
+    ] {
+        assert!(
+            !repo.path().join(path).exists(),
+            "{path} must not exist after a dry run"
+        );
+    }
+}
+
+#[test]
+fn init_cooldown_write_creates_absent_files_and_never_clobbers_pm_files() {
+    let repo = Repo::new();
+    let npmrc = "registry=https://example.invalid/\n";
+    repo.write(".npmrc", npmrc);
+    let output = dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write", "--cooldown-days", "7"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("already exists; merge manually"), "{text}");
+    assert!(text.contains("min-release-age=7"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".npmrc")).unwrap(),
+        npmrc
+    );
+    assert!(
+        std::fs::read_to_string(repo.path().join(".depvet.toml"))
+            .unwrap()
+            .contains("min_release_age_days = 7")
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("pnpm-workspace.yaml")).unwrap(),
+        "minimumReleaseAge: 10080\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".yarnrc.yml")).unwrap(),
+        "npmMinimalAgeGate: \"7d\"\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("bunfig.toml")).unwrap(),
+        "[install]\nminimumReleaseAge = 604800\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("uv.toml")).unwrap(),
+        "exclude-newer = \"7 days\"\n"
+    );
+    let renovate: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.path().join("renovate.json")).unwrap())
+            .unwrap();
+    assert_eq!(renovate["minimumReleaseAge"], "7 days");
+    assert!(!repo.path().join(".github/dependabot.yml").exists());
+    assert!(text.contains("PIP_UPLOADED_PRIOR_TO=P7D"), "{text}");
+    assert!(text.contains("default-days: 7"), "{text}");
+
+    // A second write without --force still refuses dep-vet's own files.
+    repo.write("pnpm-workspace.yaml", "# edited\n");
+    dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write", "--cooldown-days", "7"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("--force"));
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("pnpm-workspace.yaml")).unwrap(),
+        "# edited\n"
+    );
+
+    // --force keeps its meaning only for dep-vet's own files.
+    let output = dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write", "--force", "--cooldown-days", "7"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(
+        text.contains("=== pnpm-workspace.yaml (already exists; merge manually) ==="),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("pnpm-workspace.yaml")).unwrap(),
+        "# edited\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".npmrc")).unwrap(),
+        npmrc
+    );
+}
+
+#[test]
+fn init_cooldown_keeps_uv_toml_absent_when_pyproject_exists() {
+    let repo = Repo::new();
+    let pyproject = "[project]\nname = \"demo\"\n";
+    repo.write("pyproject.toml", pyproject);
+    let output = dep_vet()
+        .current_dir(repo.path())
+        .args(["init", "--write", "--cooldown-days", "7"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(!repo.path().join("uv.toml").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("pyproject.toml")).unwrap(),
+        pyproject
+    );
+    assert!(text.contains("uv.toml is not created"), "{text}");
+    assert!(
+        text.contains("[tool.uv]\nexclude-newer = \"7 days\""),
+        "{text}"
+    );
+    assert!(repo.path().join("pnpm-workspace.yaml").exists());
+}
+
+#[test]
+fn init_cooldown_days_out_of_range_is_exit_3() {
+    for days in ["0", "366", "abc"] {
+        let repo = Repo::new();
+        dep_vet()
+            .current_dir(repo.path())
+            .args(["init", "--write", "--cooldown-days", days])
+            .assert()
+            .code(3)
+            .stderr(predicate::str::contains("--cooldown-days"));
+        assert!(!repo.path().join(".depvet.toml").exists());
+        assert!(!repo.path().join(".npmrc").exists());
+    }
 }
 
 /// A packument whose latest tag can differ from the version installed, which

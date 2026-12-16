@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Package-manager cooldowns from `init`.** `dep-vet init --cooldown-days N`
+  (1-365 days) emits each package manager's native release-age setting with
+  the unit converted per tool: npm `min-release-age` (days), pnpm
+  `minimumReleaseAge` (minutes), Yarn `npmMinimalAgeGate` (duration), Bun
+  `install.minimumReleaseAge` (seconds), uv `exclude-newer` (duration), pip
+  `PIP_UPLOADED_PRIOR_TO=PND`, Renovate `minimumReleaseAge` (duration), and a
+  Dependabot `cooldown.default-days` snippet. Dry-run is the default; `--write`
+  creates absent files and never overwrites or edits existing package-manager
+  files, even with `--force` (their snippet is printed to merge manually).
+  `uv.toml` is skipped when `pyproject.toml` exists so uv does not ignore
+  `[tool.uv]`; pip and Dependabot stay print-only snippets. The generated
+  `.depvet.toml` seeds the matching `min_release_age_days = N`, the starter
+  template now documents that policy key, and the README documents
+  `severity = "high"` for exit `2` plus the caveat that an aged package is not
+  automatically safe.
+
 ## 1.9.0 — 2026-12-16
 
 - **Distribution packaging for agents and GitHub.** Added a root composite
