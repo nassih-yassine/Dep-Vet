@@ -366,6 +366,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("workspace");
         std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), root.join("reports")).unwrap();
         let mixed_base = root.join("..").join("workspace");
