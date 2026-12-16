@@ -852,7 +852,9 @@ The MCP server exposes `vet_package`, `vet_command`, `vet_fix`,
 `scan_mcp_config`. `vet_fix` turns a verdict into the exact-pin command that
 closes it (build scripts off), so an agent that gets blocked also gets the fix.
 `vet_manifest` applies the same manifest audit to a `package.json` inside the
-working directory.
+working directory. It also advertises two MCP prompts,
+`vet-package-before-install` and `vet-install-command`, and two read-only
+resources, `dep-vet://docs/exit-codes` and `dep-vet://docs/limits`.
 It is listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`, and in the
 [Glama MCP directory](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet).

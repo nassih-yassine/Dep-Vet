@@ -177,7 +177,7 @@ pub fn handle(
             };
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
                 "serverInfo": {
                     "name": "dep-vet",
                     "version": env!("CARGO_PKG_VERSION"),
@@ -206,6 +206,17 @@ pub fn handle(
             };
             call_tool(name, &arguments)
         }
+        "prompts/list" => Ok(prompts()),
+        "prompts/get" => match request["params"]["name"].as_str() {
+            Some(name) => get_prompt(name, &request["params"]["arguments"]),
+            None => Err((-32602, "missing prompt name".to_string())),
+        },
+        "resources/list" => Ok(resources()),
+        "resources/templates/list" => Ok(json!({"resourceTemplates": []})),
+        "resources/read" => match request["params"]["uri"].as_str() {
+            Some(uri) => read_resource(uri),
+            None => Err((-32602, "missing resource uri".to_string())),
+        },
         _ => Err((-32601, format!("unknown method '{method}'"))),
     };
     if is_notification {
@@ -380,6 +391,181 @@ pub fn tools() -> Value {
     ]})
 }
 
+/// MCP prompts: reusable instruction templates a client can surface to a model.
+pub fn prompts() -> Value {
+    json!({"prompts": [
+        {
+            "name": "vet-package-before-install",
+            "description": "Guide an agent to vet an exact package version with the vet_package tool before installing it, and to report the evidence and unchecked signals accurately.",
+            "arguments": [
+                {
+                    "name": "ecosystem",
+                    "description": "Package ecosystem as used by dep-vet: npm, pypi, crates, go, jsr, rubygems, nuget, maven, composer or pub.",
+                    "required": true
+                },
+                {
+                    "name": "name",
+                    "description": "Package name exactly as its registry spells it, such as express or @scope/pkg.",
+                    "required": true
+                },
+                {
+                    "name": "version",
+                    "description": "Exact version or dist-tag to check. Omit to check the latest published release; ranges are not accepted.",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "vet-install-command",
+            "description": "Guide an agent to vet the packages named in an install command with the vet_command tool before running the command.",
+            "arguments": [
+                {
+                    "name": "command",
+                    "description": "Install command to parse and audit, for example \"npm install express@5.3.0\" or \"pip install requests\".",
+                    "required": true
+                }
+            ]
+        }
+    ]})
+}
+
+fn prompt_argument<'a>(
+    prompt: &str,
+    arguments: &'a Value,
+    name: &str,
+) -> Result<&'a str, (i64, String)> {
+    match arguments.get(name).and_then(Value::as_str) {
+        Some(value) if !value.trim().is_empty() => Ok(value),
+        _ => Err((
+            -32602,
+            format!("missing or invalid argument '{name}' for prompt '{prompt}'"),
+        )),
+    }
+}
+
+/// Render one prompt template. `arguments` is the MCP `arguments` object;
+/// prompt text is static guidance, never a tool call.
+pub fn get_prompt(name: &str, arguments: &Value) -> Result<Value, (i64, String)> {
+    if !arguments.is_null() && !arguments.is_object() {
+        return Err((-32602, "prompt arguments must be an object".to_string()));
+    }
+    match name {
+        "vet-package-before-install" => {
+            let ecosystem = prompt_argument(name, arguments, "ecosystem")?;
+            let package = prompt_argument(name, arguments, "name")?;
+            let version = match arguments.get("version") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(value)) if !value.trim().is_empty() => Some(value.as_str()),
+                Some(_) => {
+                    return Err((
+                        -32602,
+                        "invalid argument 'version' for prompt 'vet-package-before-install'"
+                            .to_string(),
+                    ));
+                }
+            };
+            let target = match version {
+                Some(version) => {
+                    format!("the {ecosystem} package `{package}` at exact version `{version}`")
+                }
+                None => {
+                    format!("the latest published version of the {ecosystem} package `{package}`")
+                }
+            };
+            let mut call = json!({"ecosystem": ecosystem, "name": package});
+            if let Some(version) = version {
+                call["version"] = json!(version);
+            }
+            let text = format!(
+                "Vet {target} with dep-vet before installing it.\n\nCall the `vet_package` tool with arguments {call}. Do not install, download, extract or execute the package while checking it.\n\nReport:\n1. The verdict and exit code.\n2. Every finding with its severity, rule or advisory ID, and evidence URL.\n3. Anything listed as not checked.\n4. The next action when a finding names a fixed version or replacement.\n\nExit 0 is not a guarantee that the package is safe: it means no findings at WARN or above from the signals that ran. Exit 3 means the check could not finish; treat it as incomplete, never as clean."
+            );
+            Ok(json!({
+                "description": "Vet an exact package version with dep-vet before installing it.",
+                "messages": [{"role": "user", "content": {"type": "text", "text": text}}]
+            }))
+        }
+        "vet-install-command" => {
+            let command = prompt_argument(name, arguments, "command")?;
+            let text = format!(
+                "Vet this install command with dep-vet before running it:\n\n{command}\n\nCall the `vet_command` tool with the command exactly as written. Do not run the install command yourself until you have reviewed the result.\n\nSummarize:\n1. Which packages were vetted, each verdict, and the exit code.\n2. Every finding with its severity and evidence URL.\n3. Anything listed as not checked and any parser notes. dep-vet is a best-effort parser, not a shell: command substitution, eval, nested shells, URLs, VCS/path specs and bare `npm install` are noted rather than silently passed, and transitive dependencies are not checked by this tool.\n\nExit 3 means the check could not finish; never treat it as clean."
+            );
+            Ok(json!({
+                "description": "Vet the packages an install command names before running it.",
+                "messages": [{"role": "user", "content": {"type": "text", "text": text}}]
+            }))
+        }
+        _ => Err((-32602, format!("unknown prompt '{name}'"))),
+    }
+}
+
+/// MCP resources: read-only documentation an agent can attach as context.
+pub fn resources() -> Value {
+    json!({"resources": [
+        {
+            "uri": "dep-vet://docs/exit-codes",
+            "name": "Exit codes and verdicts",
+            "description": "dep-vet's 0/1/2/3 exit-code contract, --fail-on thresholds, and why exit 3 is never clean.",
+            "mimeType": "text/markdown"
+        },
+        {
+            "uri": "dep-vet://docs/limits",
+            "name": "Scope and limits",
+            "description": "What dep-vet checks do not cover: read-only scope, direct-only single-package checks, advisory scope, hooks, text scans, private registries and response caps.",
+            "mimeType": "text/markdown"
+        }
+    ]})
+}
+
+/// Read one static documentation resource.
+pub fn read_resource(uri: &str) -> Result<Value, (i64, String)> {
+    let text = match uri {
+        "dep-vet://docs/exit-codes" => EXIT_CODES_DOC,
+        "dep-vet://docs/limits" => LIMITS_DOC,
+        _ => return Err((-32002, format!("unknown resource '{uri}'"))),
+    };
+    Ok(json!({
+        "contents": [{"uri": uri, "mimeType": "text/markdown", "text": text}]
+    }))
+}
+
+const EXIT_CODES_DOC: &str = r##"# dep-vet exit codes and verdicts
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | No findings at WARN or above from the signals that ran, or informational findings only. |
+| `1` | Warnings: review before adding. |
+| `2` | High risk: a HIGH finding such as malware-shaped install behavior or a near-identical name. |
+| `3` | The check could not run or could not finish (bad input, a registry request that failed, an unreadable response, or a lockfile package that could not be fetched). |
+
+Exit 0 is not "safe": it means no findings above INFO from the signals that actually ran for that exact version. Signals that could not run are listed under `not checked`, never treated as a pass. A report with packages that could not be checked says `INCOMPLETE` on its verdict line instead of `INFO`.
+
+Exit 3 is never folded into 0, 1 or 2. It exists so CI and callers can distinguish "this package is risky" from "the scanner could not check it" (unreachable registry, unreadable lockfile, malformed input, or a truncated check). Usage errors are remapped to 3 rather than clap's 2, because 2 means high risk; `--help` and `--version` still exit 0.
+
+`--fail-on` moves the threshold that fails the run for `audit`, `lock`, and the single-package checks:
+
+- `warn` (default): warnings exit 1 and high risk exits 2.
+- `high`: warnings are reported, but the process exits 0 unless a HIGH finding exists.
+- `info`: any finding, including informational, exits 1 (never 2).
+
+If only the advisory service is unreachable, the report lists `advisories (source unavailable)` under `not checked`; the default `--fail-on warn` exits 1 while `--fail-on high` lets that outage pass. Commands that own their exit code (for example `guard`, `hook`, `plan`, `inspect`, `workflows`, `mcp-config`, `update` and `outdated`) refuse `--fail-on` with exit 3 rather than ignoring it. JSON and SARIF carry the same effective status under `exit_code` and `exitCode`.
+"##;
+
+const LIMITS_DOC: &str = r##"# dep-vet scope and limits
+
+- It is not a replacement for `npm audit`, Dependabot, or a hosted service. It adds the pre-install question those tools skip.
+- It is not a risk score. Every finding links to its evidence, and no LLM is in a verdict.
+- Advisories describe the named version, not the transitive install scripts it would run.
+- Transitive coverage depends on input: lockfiles give the installed tree, `plan` resolves npm and Maven, and single-package checks cover direct packages only.
+- Typosquatting uses a seed list, names shorter than four characters are skipped, and an established package is not flagged for merely resembling a nearby one.
+- `audit`, `lock`, `guard`, `inspect`, and `diff` do not install or execute the package under review. `fix --apply` runs your package manager and prints each command first; Yarn Berry runs the project install and `go get` downloads modules.
+- Agent hooks are advisory against a hostile agent: absolute paths, `python -c`, nested subprocesses, and a bare `npm install` can bypass the command parser. It is not a sandbox.
+- Workflow, MCP-config, and instruction-file scans are text passes with documented blind spots; they do not replace a semantic analyzer.
+- Maven has no lockfile. Trees come from `mvn dependency:tree` or `plan maven`; version ranges and `LATEST`/`RELEASE` remain unresolved.
+- Private-registry support is npm and PyPI only. Routing never falls back to the public registry, and metadata a simple index cannot answer is reported as not checked.
+- HTTP response bodies are capped at 64 MB. A larger packument is a tool error (exit 3), not a truncated parse.
+- Exit 0 is not "safe": missing signals appear as `not checked`, and an incomplete audit exits 3.
+"##;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,6 +673,134 @@ mod tests {
         assert_eq!(response["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(response["result"]["serverInfo"]["name"], "dep-vet");
         assert!(response["result"]["capabilities"]["tools"].is_object());
+        assert!(response["result"]["capabilities"]["prompts"].is_object());
+        assert!(response["result"]["capabilities"]["resources"].is_object());
+    }
+
+    #[test]
+    fn prompts_are_described_and_render_their_arguments() {
+        let prompts = prompts();
+        let list = prompts["prompts"].as_array().expect("prompts array");
+        assert_eq!(list.len(), 2);
+        for prompt in list {
+            assert!(prompt["name"].as_str().is_some_and(|name| !name.is_empty()));
+            assert!(
+                prompt["description"]
+                    .as_str()
+                    .is_some_and(|description| description.len() > 20)
+            );
+            let arguments = prompt["arguments"].as_array().expect("arguments array");
+            assert!(!arguments.is_empty());
+            for argument in arguments {
+                assert!(
+                    argument["name"]
+                        .as_str()
+                        .is_some_and(|name| !name.is_empty())
+                );
+                assert!(
+                    argument["description"]
+                        .as_str()
+                        .is_some_and(|description| description.len() > 20)
+                );
+            }
+        }
+
+        let package = get_prompt(
+            "vet-package-before-install",
+            &json!({"ecosystem": "npm", "name": "crossenv", "version": "0.0.2-security"}),
+        )
+        .unwrap();
+        let text = package["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.contains("npm"), "{text}");
+        assert!(text.contains("crossenv"), "{text}");
+        assert!(text.contains("0.0.2-security"), "{text}");
+        assert!(text.contains("vet_package"), "{text}");
+        assert!(text.contains("exit 3") || text.contains("Exit 3"), "{text}");
+
+        let command = get_prompt(
+            "vet-install-command",
+            &json!({"command": "npm install express@5.3.0"}),
+        )
+        .unwrap();
+        let text = command["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.contains("npm install express@5.3.0"), "{text}");
+        assert!(text.contains("vet_command"), "{text}");
+        assert!(text.contains("exit 3") || text.contains("Exit 3"), "{text}");
+
+        for request in [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": "nope"}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "prompts/get", "params": {"name": "vet-package-before-install", "arguments": {"ecosystem": "npm"}}}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": {"name": "vet-package-before-install", "arguments": {"ecosystem": "npm", "name": "x", "version": 4}}}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "prompts/get", "params": {"name": "vet-install-command", "arguments": {}}}),
+        ] {
+            let response = handle(&request, &mut no_tools).unwrap();
+            assert_eq!(response["error"]["code"], -32602, "{response}");
+        }
+
+        let response = handle(
+            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            &mut no_tools,
+        );
+        assert!(response.is_none());
+    }
+
+    #[test]
+    fn resources_are_described_and_readable() {
+        let resources = resources();
+        let list = resources["resources"].as_array().expect("resources array");
+        assert_eq!(list.len(), 2);
+        let uris: Vec<&str> = list
+            .iter()
+            .map(|resource| resource["uri"].as_str().unwrap())
+            .collect();
+        assert!(uris.contains(&"dep-vet://docs/exit-codes"));
+        assert!(uris.contains(&"dep-vet://docs/limits"));
+        for resource in list {
+            assert!(resource["name"].as_str().is_some());
+            assert!(
+                resource["description"]
+                    .as_str()
+                    .is_some_and(|description| description.len() > 20)
+            );
+            assert_eq!(resource["mimeType"], "text/markdown");
+        }
+
+        let exit_codes = read_resource("dep-vet://docs/exit-codes").unwrap();
+        let contents = exit_codes["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0]["uri"], "dep-vet://docs/exit-codes");
+        assert_eq!(contents[0]["mimeType"], "text/markdown");
+        let text = contents[0]["text"].as_str().unwrap();
+        assert!(text.contains("Exit 0 is not"), "{text}");
+        assert!(text.contains("Exit 3"), "{text}");
+        assert!(text.contains("--fail-on"), "{text}");
+
+        let limits = read_resource("dep-vet://docs/limits").unwrap();
+        let text = limits["contents"][0]["text"].as_str().unwrap();
+        assert!(text.contains("not a replacement"), "{text}");
+        assert!(text.contains("sandbox"), "{text}");
+        assert!(text.contains("64 MB"), "{text}");
+
+        let response = handle(
+            &json!({"jsonrpc": "2.0", "id": 5, "method": "resources/templates/list"}),
+            &mut no_tools,
+        )
+        .unwrap();
+        assert_eq!(response["result"]["resourceTemplates"], json!([]));
+
+        for (code, request) in [
+            (
+                -32602,
+                json!({"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {}}),
+            ),
+            (
+                -32002,
+                json!({"jsonrpc": "2.0", "id": 7, "method": "resources/read", "params": {"uri": "dep-vet://docs/missing"}}),
+            ),
+        ] {
+            let response = handle(&request, &mut no_tools).unwrap();
+            assert_eq!(response["error"]["code"], code, "{response}");
+        }
     }
 
     #[test]
