@@ -763,6 +763,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             output,
             baseline,
             write_baseline,
+            include_vendored,
         } => {
             let format = format.unwrap_or(if *json {
                 OutputFormat::Json
@@ -783,6 +784,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 },
                 cli,
                 jobs,
+                *include_vendored,
             )
         }
 

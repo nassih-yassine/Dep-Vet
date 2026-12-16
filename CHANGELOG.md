@@ -14,6 +14,30 @@
   not the release archive binary. MCP tools now expose titles and
   read-only/local annotations, and `dep-vet init` lists all eight tools and the
   hook install command. Existing pins remain at 1.9.0.
+- **Empty npm ranges mean any version.** A `package.json` dependency range that
+  is empty, whitespace-only, or has any empty `||` alternative (including
+  `"||"` and `"1.x || "`) now resolves like `"*"`, matching npm semver.
+  Malformed ranges still do not become wildcards, and exact keys, dist-tags,
+  `x`, and `*` retain precedence.
+- **Workspace skips are disclosed.** Human and JSON workspace reports list
+  skipped directories that contain supported lockfiles (sorted, capped at 20
+  with overflow in `notes`; the probe is bounded and does not follow symlinks),
+  without changing the exit code. `audit --include-vendored` walks only
+  `vendor` and `target`; `.git`, `node_modules`, and other generated trees stay
+  skipped and disclosed. The JSON schema documents `skipped_directories`.
+- **Readable cache-import errors.** `cache import` no longer repeats the OS
+  cause in its error chain; the path and cause are printed once.
+- **Standalone fuzzing.** Added the `fuzz/` Cargo workspace with nine bounded
+  targets (lockfiles, archives, npm manifest/planning, registry JSON, cache
+  bundles, dates/versions, install intents, workflows, and MCP configs),
+  committed seed corpora, and a weekly non-required `fuzz` workflow that uploads
+  crash artifacts. `fuzz-api` is optional and excluded from normal builds.
+- **Security regression coverage and settings fix.** Added tests for URL
+  normalization and ambiguous IPv4/IPv6 literals, userinfo redaction, redirect
+  hop revalidation, bearer-token cache/error isolation, archive traversal,
+  hard links, duplicates, truncation, and size lies, fix-argv metacharacters,
+  workspace path replacement and output destinations, and hook settings. Hook
+  settings now refuse to replace a read-only settings file and keep it intact.
 - **npm alias specs in manifest vetting.** `audit package.json` (and MCP
   `vet_manifest`) resolves `npm:<real-package>@<range>` aliases, including
   scoped real packages and scoped alias keys, to the real registry package and

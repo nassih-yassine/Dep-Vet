@@ -328,9 +328,10 @@ mod tests {
             let mut header = tar::Header::new_gnu();
             header.set_size(bytes.len() as u64);
             header.set_mode(0o644);
-            if path.contains("..") {
-                // tar's safe API refuses traversal, which is the point; forge
-                // the raw header so extraction is tested against a hostile file.
+            if path.contains("..") || path.starts_with('/') {
+                // tar's safe API refuses traversal and absolute paths, which
+                // is the point; forge the raw header so extraction is tested
+                // against a hostile file.
                 let name = path.as_bytes();
                 header.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name);
             } else {
@@ -443,6 +444,80 @@ mod tests {
         let out = extract(ArchiveKind::TarGz, &bytes, Limits::default()).unwrap();
         assert!(out.files.is_empty());
         assert!(out.skipped_unsafe >= 2, "{out:?}");
+    }
+
+    #[test]
+    fn absolute_paths_and_hard_links_are_skipped() {
+        let tar = tar_gz(&[("/etc/passwd", b"root\n")], None);
+        let out = extract(ArchiveKind::TarGz, &tar, Limits::default()).unwrap();
+        assert!(out.files.is_empty());
+        assert!(out.skipped_unsafe >= 1, "{out:?}");
+
+        let zip = zip_bytes(&[("/etc/passwd", b"root\n")]);
+        let out = extract(ArchiveKind::Zip, &zip, Limits::default()).unwrap();
+        assert!(out.files.is_empty());
+        assert!(out.skipped_unsafe >= 1, "{out:?}");
+
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Link);
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_path("hard.js").unwrap();
+        header.set_link_name("real.js").unwrap();
+        header.set_cksum();
+        builder.append(&header, &[][..]).unwrap();
+        let bytes = builder.into_inner().unwrap().finish().unwrap();
+        let out = extract(ArchiveKind::TarGz, &bytes, Limits::default()).unwrap();
+        assert!(out.files.is_empty());
+        assert_eq!(out.skipped_unsafe, 1);
+    }
+
+    #[test]
+    fn duplicate_names_stay_in_archive_order_and_nested_archives_are_not_extracted() {
+        let duplicates = tar_gz(&[("dup.js", b"one"), ("dup.js", b"two")], None);
+        let out = extract(ArchiveKind::TarGz, &duplicates, Limits::default()).unwrap();
+        let paths: Vec<&str> = out.files.iter().map(|file| file.path.as_str()).collect();
+        let texts: Vec<&str> = out.files.iter().map(|file| file.text.as_str()).collect();
+        assert_eq!(paths, vec!["dup.js", "dup.js"]);
+        assert_eq!(texts, vec!["one", "two"]);
+
+        let inner = tar_gz(&[("inner.js", b"eval(atob('payload'));\n")], None);
+        let outer = tar_gz(&[("inner.tgz", &inner)], None);
+        let out = extract(ArchiveKind::TarGz, &outer, Limits::default()).unwrap();
+        assert!(out.files.iter().all(|file| file.path != "inner.js"));
+        assert_eq!(out.skipped_binary, 1);
+    }
+
+    #[test]
+    fn truncated_and_lying_archives_fail_without_panicking() {
+        let tar = tar_gz(&[("a.js", b"hello world")], None);
+        let _ = extract(ArchiveKind::TarGz, &tar[..tar.len() / 2], Limits::default());
+        let zip = zip_bytes(&[("a.js", b"hello world")]);
+        let _ = extract(ArchiveKind::Zip, &zip[..zip.len() / 2], Limits::default());
+
+        let mut header = tar::Header::new_gnu();
+        header.set_size(1024);
+        header.set_mode(0o644);
+        header.set_path("lie.js").unwrap();
+        header.set_cksum();
+        let mut raw = header.as_bytes().to_vec();
+        raw.extend_from_slice(b"abc");
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&raw).unwrap();
+        let lying = encoder.finish().unwrap();
+        let result = extract(ArchiveKind::TarGz, &lying, Limits::default());
+        assert!(result.is_err() || result.unwrap().truncated);
+    }
+
+    #[test]
+    fn malformed_zip64_headers_are_rejected_without_panicking() {
+        let bytes = b"PK\x03\x04\x2d\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+\xff\xff\xff\xff\xff\xff\xff\xff\x01\x00\x02\x00x\x01\x00";
+        assert!(extract(ArchiveKind::Zip, bytes, Limits::default()).is_err());
     }
 
     #[test]

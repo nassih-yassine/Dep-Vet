@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0B2138"/>
+      <stop offset="1" stop-color="#061320"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect x="0" y="0" width="18" height="512" fill="#5FE3C0"/>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <polygon points="256,86 354,141 354,251 256,306 158,251 158,141" fill="#5FE3C0" fill-opacity="0.08" stroke="#5FE3C0" stroke-width="16"/>
+    <path d="M207 198 L242 233 L311 158" stroke="#FFFFFF" stroke-width="24"/>
+  </g>
+  <text x="265" y="410" text-anchor="middle" fill="#FFFFFF" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="86" letter-spacing="-1">Dep-Vet</text>
+  <text x="265" y="456" text-anchor="middle" fill="#8AA6BD" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-weight="600" font-size="23" letter-spacing="3">CHECK BEFORE INSTALL</text>
+</svg>

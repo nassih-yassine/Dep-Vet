@@ -70,7 +70,10 @@ pub struct ImportSummary {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BundleError {
-    #[error("could not read cache bundle: {0}")]
+    /// The OS cause is kept as `source()` so anyhow's `{:#}` chain renders it
+    /// once. Standalone `Display` names only the bundle read step; callers
+    /// formatting this error directly should use a chained formatter.
+    #[error("could not read cache bundle")]
     Io(#[from] std::io::Error),
     #[error("cache bundle is compressed to more than {0} bytes")]
     TooLargeCompressed(u64),
@@ -478,6 +481,20 @@ fn read_compressed<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, BundleErro
     Ok(compressed)
 }
 
+/// Decode a gzip-compressed bundle with caller-provided bounds. The file
+/// reader and fuzz harness share this path so the bounds are enforced once.
+#[cfg_attr(not(feature = "fuzz-api"), allow(dead_code))]
+pub(crate) fn decode_bundle_bytes(
+    compressed: &[u8],
+    max_compressed: u64,
+    max_decompressed: u64,
+) -> Result<Vec<CacheEntry>, BundleError> {
+    if compressed.len() as u64 > max_compressed {
+        return Err(BundleError::TooLargeCompressed(max_compressed));
+    }
+    decode_compressed(compressed, max_decompressed, None)
+}
+
 fn read_decompressed<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, BundleError> {
     let decoder = MultiGzDecoder::new(reader);
     let mut json = Vec::new();
@@ -489,6 +506,40 @@ fn read_decompressed<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, BundleEr
         return Err(BundleError::TooLargeDecompressed(limit));
     }
     Ok(json)
+}
+
+fn decode_compressed(
+    compressed: &[u8],
+    max_decompressed: u64,
+    expected_sha256: Option<&str>,
+) -> Result<Vec<CacheEntry>, BundleError> {
+    if let Some(expected) = expected_sha256 {
+        let actual = sha256_hex(compressed);
+        let expected = expected.to_ascii_lowercase();
+        if expected != actual {
+            return Err(BundleError::ChecksumMismatch { expected, actual });
+        }
+    }
+    let json = read_decompressed(Cursor::new(compressed), max_decompressed)?;
+    let bundle: Bundle = serde_json::from_slice(&json)
+        .map_err(|error| BundleError::InvalidJson(error.to_string()))?;
+    if bundle.format != BUNDLE_FORMAT {
+        return Err(BundleError::WrongFormat(bundle.format));
+    }
+    if bundle.version != BUNDLE_VERSION {
+        return Err(BundleError::UnsupportedVersion {
+            version: bundle.version,
+        });
+    }
+    if bundle.entries.len() > MAX_BUNDLE_ENTRIES {
+        return Err(BundleError::TooManyEntries(bundle.entries.len()));
+    }
+    for (index, entry) in bundle.entries.iter().enumerate() {
+        if entry.key.is_empty() {
+            return Err(BundleError::EmptyKey(index));
+        }
+    }
+    Ok(bundle.entries)
 }
 
 /// Read and validate a cache bundle without touching the local cache.
@@ -509,33 +560,7 @@ pub fn read_bundle_verified(
         return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
     }
     let compressed = read_compressed(file, MAX_BUNDLE_COMPRESSED_BYTES)?;
-    if let Some(expected) = expected_sha256 {
-        let actual = sha256_hex(&compressed);
-        let expected = expected.to_ascii_lowercase();
-        if expected != actual {
-            return Err(BundleError::ChecksumMismatch { expected, actual });
-        }
-    }
-    let json = read_decompressed(Cursor::new(compressed), MAX_BUNDLE_DECOMPRESSED_BYTES)?;
-    let bundle: Bundle = serde_json::from_slice(&json)
-        .map_err(|error| BundleError::InvalidJson(error.to_string()))?;
-    if bundle.format != BUNDLE_FORMAT {
-        return Err(BundleError::WrongFormat(bundle.format));
-    }
-    if bundle.version != BUNDLE_VERSION {
-        return Err(BundleError::UnsupportedVersion {
-            version: bundle.version,
-        });
-    }
-    if bundle.entries.len() > MAX_BUNDLE_ENTRIES {
-        return Err(BundleError::TooManyEntries(bundle.entries.len()));
-    }
-    for (index, entry) in bundle.entries.iter().enumerate() {
-        if entry.key.is_empty() {
-            return Err(BundleError::EmptyKey(index));
-        }
-    }
-    Ok(bundle.entries)
+    decode_compressed(&compressed, MAX_BUNDLE_DECOMPRESSED_BYTES, expected_sha256)
 }
 
 pub fn cache_directory() -> Option<PathBuf> {

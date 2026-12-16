@@ -1,0 +1,81 @@
+[package]
+name = "dep-vet-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.dep-vet]
+path = ".."
+features = ["fuzz-api"]
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "lockfile_parse"
+path = "fuzz_targets/lockfile_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_extract"
+path = "fuzz_targets/archive_extract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_and_plan"
+path = "fuzz_targets/manifest_and_plan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "registry_json"
+path = "fuzz_targets/registry_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cache_bundle_import"
+path = "fuzz_targets/cache_bundle_import.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "date_and_version"
+path = "fuzz_targets/date_and_version.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "intent_parse"
+path = "fuzz_targets/intent_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workflows_scan"
+path = "fuzz_targets/workflows_scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_config_scan"
+path = "fuzz_targets/mcp_config_scan.rs"
+test = false
+doc = false
+bench = false

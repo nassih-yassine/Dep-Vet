@@ -1,0 +1,50 @@
+name: fuzz
+
+on:
+  schedule:
+    # Weekly on Monday morning; non-required, crash artifacts are retained.
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - lockfile_parse
+          - archive_extract
+          - manifest_and_plan
+          - registry_json
+          - cache_bundle_import
+          - date_and_version
+          - intent_parse
+          - workflows_scan
+          - mcp_config_scan
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly-2026-12-01 --profile minimal
+          cargo +nightly-2026-12-01 install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+        run: |
+          cd fuzz
+          cargo +nightly-2026-12-01 fuzz run "$FUZZ_TARGET" -- -max_total_time=600 -max_len=65536
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts
+          if-no-files-found: ignore

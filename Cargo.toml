@@ -12,6 +12,11 @@ license = "MIT"
 keywords = ["security", "supply-chain", "vulnerability", "typosquat", "npm"]
 categories = ["command-line-utilities", "development-tools"]
 
+[features]
+# Narrow pure entry points consumed by the standalone fuzz/ workspace.
+# Not enabled by default and not part of the normal CLI surface.
+fuzz-api = []
+
 [dependencies]
 anyhow = "1.0.104"
 base64 = "0.23.1"

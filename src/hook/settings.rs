@@ -172,6 +172,15 @@ pub fn atomic_write(path: &Path, contents: &str) -> Result<(), SettingsError> {
         }
         ancestor = directory.parent();
     }
+    if let Ok(metadata) = std::fs::symlink_metadata(path)
+        && metadata.file_type().is_file()
+        && metadata.permissions().readonly()
+    {
+        return Err(SettingsError::Write {
+            path: path.display().to_string(),
+            error: "refusing to replace a read-only settings file".to_string(),
+        });
+    }
     std::fs::create_dir_all(parent).map_err(|error| SettingsError::Write {
         path: path.display().to_string(),
         error: error.to_string(),
@@ -472,6 +481,37 @@ mod tests {
     }
 
     #[test]
+    fn jsonc_comments_and_trailing_commas_are_rejected() {
+        for body in [
+            "{ // comment\n}",
+            r#"{"theme":"dark", // comment
+                "hooks":{}}"#,
+            r#"{"theme":"dark",}"#,
+        ] {
+            assert!(
+                matches!(
+                    merge("settings.json", body, "dep-vet hook claude", 30),
+                    Err(SettingsError::Parse { .. })
+                ),
+                "{body:?} must not parse as strict JSON"
+            );
+        }
+    }
+
+    #[test]
+    fn existing_user_bash_hooks_are_preserved_alongside_ours() {
+        let existing = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"user-audit"}]}]}}"#;
+        let merged = merge("settings.json", existing, "dep-vet hook claude", 30).unwrap();
+        let value: Value = serde_json::from_str(&merged).unwrap();
+        let groups = value["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(groups.len(), 1, "{value}");
+        let handlers = groups[0]["hooks"].as_array().unwrap();
+        assert_eq!(handlers.len(), 2, "{value}");
+        assert_eq!(handlers[0]["command"], "user-audit");
+        assert_eq!(handlers[1]["command"], "dep-vet hook claude");
+    }
+
+    #[test]
     fn remove_takes_only_our_handler() {
         let merged = merge(
             "settings.json",
@@ -523,7 +563,61 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(".claude").join("settings.json");
         atomic_write(&path, "{}").unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        let leftovers: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(leftovers, vec!["settings.json".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_replaces_a_symlinked_settings_file_without_touching_the_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("target.json");
+        std::fs::write(&target, "original").unwrap();
+        let path = directory.path().join("settings.json");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        atomic_write(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
+
+    #[test]
+    fn atomic_write_refuses_a_read_only_settings_file_and_keeps_it_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, "original").unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions).unwrap();
+
+        let error = atomic_write(&path, "new").unwrap_err();
+        assert!(
+            error.to_string().contains("read-only"),
+            "expected a clear read-only error, got {error}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(false);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        }
     }
 
     #[test]

@@ -862,6 +862,8 @@ pub fn render_workspace_json_with(
         root: &'a str,
         files: Vec<FileJson<'a>>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
+        skipped_directories: &'a Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
         notes: &'a Vec<String>,
         errors: &'a [crate::model::LockFetchError],
         verdict: Severity,
@@ -883,6 +885,7 @@ pub fn render_workspace_json_with(
         kind: "workspace",
         root: &report.root,
         files,
+        skipped_directories: &report.skipped_directories,
         notes: &report.notes,
         errors: &report.errors,
         verdict: report.verdict(),
@@ -908,7 +911,11 @@ pub fn render_workspace_human_full(
     let root = visible_text(&report.root);
     let mut out = format!("{}{} (workspace)\n\n", unofficial_banner(), root);
     if report.files.is_empty() {
-        out.push_str(&format!("  no supported lockfiles found under {root}\n"));
+        if report.skipped_directories.is_empty() {
+            out.push_str(&format!("  no supported lockfiles found under {root}\n"));
+        } else {
+            out.push_str("  no lockfiles audited; skipped directories contain lockfiles\n");
+        }
     } else {
         out.push_str(&format!(
             "  {} lockfile{} audited · {} package{} · {} finding{}\n\n",
@@ -962,6 +969,12 @@ pub fn render_workspace_human_full(
             ));
         }
         out.push_str("  this report is incomplete\n");
+    }
+    if !report.skipped_directories.is_empty() {
+        out.push_str("\n  skipped directories containing lockfiles (not audited):\n");
+        for directory in &report.skipped_directories {
+            out.push_str(&format!("    {}\n", visible_text(directory)));
+        }
     }
     if !report.notes.is_empty() {
         out.push_str("\n  notes:\n");

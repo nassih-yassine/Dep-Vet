@@ -262,6 +262,10 @@ pub enum Command {
         /// Write the current findings to this baseline file
         #[arg(long, value_name = "PATH")]
         write_baseline: Option<std::path::PathBuf>,
+
+        /// Include vendor and target trees in workspace discovery; .git and node_modules stay skipped (normal workspace limits still apply)
+        #[arg(long)]
+        include_vendored: bool,
     },
 
     /// Print the update each finding needs, and optionally run it
@@ -950,7 +954,9 @@ mod tests {
                 output,
                 baseline,
                 write_baseline,
+                include_vendored,
             } => {
+                assert!(!include_vendored);
                 assert_eq!(lockfile, std::path::PathBuf::from("package-lock.json"));
                 assert!(!json);
                 assert!(format.is_none());

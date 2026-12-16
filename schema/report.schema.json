@@ -100,6 +100,13 @@
         "type": "object"
       }
     },
+    "skipped_directories": {
+      "type": "array",
+      "description": "Relative paths of skipped directories whose bounded probe found a supported lockfile but which were not audited. Sorted, capped at 20, and omitted when empty; notes records any overflow or probe truncation.",
+      "items": {
+        "type": "string"
+      }
+    },
     "packages": {
       "type": "array",
       "items": {
