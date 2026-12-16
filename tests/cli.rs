@@ -1838,6 +1838,49 @@ fn mcp_lists_eight_strict_tools() {
     let _ = child.wait();
 }
 
+#[test]
+fn mcp_lists_prompts_and_resources() {
+    let registry = registry_with(&[], None);
+    let (mut child, mut stdin, mut reader) = mcp_session(&registry);
+    mcp_initialize(&mut stdin, &mut reader);
+
+    mcp_send(
+        &mut stdin,
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "prompts/list"}),
+    );
+    let response = mcp_read(&mut reader);
+    let prompts = response["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["name"], "vet-package-before-install");
+
+    mcp_send(
+        &mut stdin,
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list"}),
+    );
+    let response = mcp_read(&mut reader);
+    let resources = response["result"]["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 2);
+    assert_eq!(resources[0]["mimeType"], "text/markdown");
+
+    mcp_send(
+        &mut stdin,
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "resources/read",
+            "params": {"uri": "dep-vet://docs/exit-codes"}
+        }),
+    );
+    let response = mcp_read(&mut reader);
+    assert!(
+        response["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Exit 3")
+    );
+
+    drop(stdin);
+    let _ = child.wait();
+}
+
 fn mcp_call(
     stdin: &mut std::process::ChildStdin,
     reader: &mut std::io::BufReader<std::process::ChildStdout>,

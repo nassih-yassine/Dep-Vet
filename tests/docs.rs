@@ -990,6 +990,53 @@ fn mcp_tool_list_matches_both_readmes() {
     }
 }
 
+/// Prompts and resources are part of the MCP surface too. If a prompt or its
+/// URI is renamed, both READMEs must follow.
+#[test]
+fn mcp_prompts_and_resources_match_both_readmes() {
+    let prompts = dep_vet::mcp::prompts();
+    let prompt_names: Vec<String> = prompts["prompts"]
+        .as_array()
+        .expect("prompts() must return a prompts array")
+        .iter()
+        .filter_map(|prompt| prompt["name"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        prompt_names.len(),
+        2,
+        "unexpected MCP prompt list: {prompt_names:?}"
+    );
+
+    let resources = dep_vet::mcp::resources();
+    let resource_uris: Vec<String> = resources["resources"]
+        .as_array()
+        .expect("resources() must return a resources array")
+        .iter()
+        .filter_map(|resource| resource["uri"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        resource_uris.len(),
+        2,
+        "unexpected MCP resource list: {resource_uris:?}"
+    );
+
+    for readme in ["README.md", "npm/dep-vet/README.md"] {
+        let body = read(readme);
+        for name in &prompt_names {
+            assert!(
+                body.contains(&format!("`{name}`")),
+                "{readme} does not document MCP prompt {name}"
+            );
+        }
+        for uri in &resource_uris {
+            assert!(
+                body.contains(&format!("`{uri}`")),
+                "{readme} does not document MCP resource {uri}"
+            );
+        }
+    }
+}
+
 /// The metrics script shells out to gh and curl; its contract test is the only
 /// thing keeping a failed lookup from becoming a blank table cell. A test that
 /// never runs is not a guard.
