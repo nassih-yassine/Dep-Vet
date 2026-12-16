@@ -477,10 +477,13 @@ dep-vet tree package-lock.json             # the graph npm already resolved
 `dep-vet audit package.json` reads `dependencies`, `devDependencies`,
 `optionalDependencies`, and `peerDependencies`, resolves each declared range and
 its transitive tree through the same bounded npm planner as `plan`, then audits
-every resolved version. It is a preview, not a lockfile verdict: ranges resolve
-to the newest matching release the registry publishes, unresolved specs (git,
-local, URL, workspace, or npm alias specs, missing versions, or truncation) are
-reported as not checked, and an incomplete resolution still exits `3`.
+every resolved version. npm alias specs (`npm:real-package@1.0.0`) resolve and
+audit the real package, never the alias key; the report keeps the alias key on
+the package and dependency edge. It is a preview, not a lockfile verdict:
+ranges resolve to the newest matching release the registry publishes,
+unresolved specs (git, local, URL, workspace specs, malformed aliases, missing
+versions, or truncation) are reported as not checked, and an incomplete
+resolution still exits `3`.
 
 `plan` never installs or downloads a tarball. npm ranges are resolved from
 packuments; Maven is resolved from POMs, applying parent chains, properties,

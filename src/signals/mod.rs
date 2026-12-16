@@ -202,6 +202,7 @@ pub fn report_with_policy(
         review_url: meta.review_url,
         upgrades,
         dependency_paths: Vec::new(),
+        aliases: Vec::new(),
         findings,
         notes,
         offline: false,
