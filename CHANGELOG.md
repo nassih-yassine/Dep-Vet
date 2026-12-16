@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **npm alias specs in manifest vetting.** `audit package.json` (and MCP
+  `vet_manifest`) resolves `npm:<real-package>@<range>` aliases, including
+  scoped real packages and scoped alias keys, to the real registry package and
+  audits that package and its transitive tree. Reports identify the real
+  package and keep the alias key on the package and dependency edge; the alias
+  key is never sent to the registry. Malformed aliases are explicit unresolved
+  errors (exit `3`), never dropped or treated as wildcards. Empty npm ranges
+  resolve like `"*"` while exact versions and dist-tags keep their precedence.
+
 ## 1.8.0 — 2026-12-16
 
 - **Workspace audit.** `dep-vet audit .` discovers every supported lockfile

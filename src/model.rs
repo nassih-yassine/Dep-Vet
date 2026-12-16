@@ -966,6 +966,11 @@ pub struct PackageReport {
     /// the package; never guessed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dependency_paths: Vec<Vec<String>>,
+    /// npm manifest or dependency keys that install this real package under an
+    /// alias, sorted and deduplicated. Empty for unaliased and lockfile
+    /// reports.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     /// What to do about this package, when there is something to do.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub upgrades: Vec<Upgrade>,
@@ -1596,6 +1601,7 @@ mod tests {
             review_url: None,
             upgrades: Vec::new(),
             dependency_paths: Vec::new(),
+            aliases: Vec::new(),
             findings,
             scorecard: None,
             license: None,
