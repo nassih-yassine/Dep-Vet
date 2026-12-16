@@ -1583,7 +1583,7 @@ mod tests {
     #[test]
     fn an_allowlisted_or_baselined_unrun_probe_stays_offline_incomplete() {
         for (allowed, baselined) in [(true, false), (false, true)] {
-            let mut probe = Finding {
+            let probe = Finding {
                 id: "dependency-confusion-unchecked",
                 severity: Severity::Info,
                 title: String::new(),
@@ -1592,7 +1592,6 @@ mod tests {
                 baselined,
                 evidence: Vec::new(),
             };
-            probe.allowed = allowed;
             let mut report = report(vec![probe]);
             report.offline = true;
             assert!(report.offline_incomplete());

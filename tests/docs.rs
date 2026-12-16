@@ -288,13 +288,18 @@ fn build_requirements_match_the_manifest_and_lockfile() {
     let lock = read("Cargo.lock");
     for crate_name in ["libsqlite3-sys", "ring"] {
         let marker = format!("name = \"{crate_name}\"");
-        let start = lock
-            .find(&marker)
-            .unwrap_or_else(|| panic!("Cargo.lock missing {crate_name}"));
-        let block = &lock[start..start + 600.min(lock.len() - start)];
-        let entry = block.split("\n\n").next().unwrap_or(block);
         assert!(
-            entry.contains("\"cc\""),
+            lock.lines().any(|line| line == marker),
+            "Cargo.lock missing {crate_name}"
+        );
+        let block = lock
+            .lines()
+            .skip_while(|line| *line != marker)
+            .take(12)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            block.contains("\"cc\""),
             "{crate_name} no longer depends on cc; update README build requirements"
         );
     }
