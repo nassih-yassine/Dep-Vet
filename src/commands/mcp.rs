@@ -40,10 +40,14 @@ pub fn run(
 }
 
 pub fn tool_result(structured: serde_json::Value, text: String) -> serde_json::Value {
+    let is_error = structured
+        .get("exit_code")
+        .and_then(serde_json::Value::as_u64)
+        == Some(u64::from(dep_vet::model::TOOL_ERROR_EXIT_CODE));
     serde_json::json!({
         "content": [{"type": "text", "text": text}],
         "structuredContent": structured,
-        "isError": false
+        "isError": is_error
     })
 }
 
@@ -167,11 +171,7 @@ pub fn mcp_call(
             };
             let structured: serde_json::Value =
                 serde_json::from_str(&guard.to_json()).unwrap_or_else(|_| serde_json::json!({}));
-            let mut result = tool_result(structured, text);
-            if result["structuredContent"]["exit_code"] == 3 {
-                result["isError"] = serde_json::json!(true);
-            }
-            Ok(result)
+            Ok(tool_result(structured, text))
         }
         "vet_fix" => {
             let (ecosystem, report) = audit_one_argument(auditor, allowlist, arguments)?;
@@ -273,19 +273,14 @@ pub fn mcp_call(
                 None => crate::commands::audit::audit_report(auditor, allowlist, &path, jobs)
                     .map_err(|error| (-32603, error.to_string()))?,
             };
-            let exit = report.exit_code();
             let rendered = dep_vet::report::render_audit_json(&report)
                 .map_err(|error| (-32603, error.to_string()))?;
             let structured: serde_json::Value =
                 serde_json::from_str(&rendered).map_err(|error| (-32603, error.to_string()))?;
-            let mut result = tool_result(
+            Ok(tool_result(
                 structured,
                 dep_vet::report::render_audit_human(&report, false),
-            );
-            if exit == 3 {
-                result["isError"] = serde_json::json!(true);
-            }
-            Ok(result)
+            ))
         }
         "vet_manifest" => {
             let manifest = arguments["manifest"]
@@ -295,19 +290,14 @@ pub fn mcp_call(
             let report =
                 crate::commands::audit::audit_manifest_report(auditor, allowlist, &path, jobs)
                     .map_err(|error| (-32603, error.to_string()))?;
-            let exit = report.exit_code();
             let rendered = dep_vet::report::render_manifest_json(&report)
                 .map_err(|error| (-32603, error.to_string()))?;
             let structured: serde_json::Value =
                 serde_json::from_str(&rendered).map_err(|error| (-32603, error.to_string()))?;
-            let mut result = tool_result(
+            Ok(tool_result(
                 structured,
                 dep_vet::report::render_manifest_human(&report, false),
-            );
-            if exit == 3 {
-                result["isError"] = serde_json::json!(true);
-            }
-            Ok(result)
+            ))
         }
         "scan_workflows" => {
             let path = arguments["path"]
@@ -449,14 +439,10 @@ pub fn run_mcp_lockfile(
         "exit_code": report.exit_code(),
         "unofficial_registry": dep_vet::netpolicy::insecure_active(),
     });
-    let mut result = tool_result(
+    Ok(tool_result(
         structured,
         dep_vet::report::render_lock_human(&report, false),
-    );
-    if report.exit_code() == 3 {
-        result["isError"] = serde_json::json!(true);
-    }
-    Ok(result)
+    ))
 }
 
 #[cfg(test)]
@@ -465,6 +451,19 @@ mod tests {
 
     /// An advisory summary can be multibyte. Byte 20,000 landed inside `é`
     /// and `String::truncate` panicked instead of answering the client.
+    #[test]
+    fn tool_result_marks_incomplete_exit_code_as_error() {
+        let incomplete = tool_result(
+            serde_json::json!({"exit_code": dep_vet::model::TOOL_ERROR_EXIT_CODE}),
+            "incomplete".to_string(),
+        );
+        assert_eq!(incomplete["isError"], true);
+        let clean = tool_result(serde_json::json!({"exit_code": 0}), "ok".to_string());
+        assert_eq!(clean["isError"], false);
+        let unrelated = tool_result(serde_json::json!({"ok": true}), "ok".to_string());
+        assert_eq!(unrelated["isError"], false);
+    }
+
     #[test]
     fn mcp_truncation_respects_a_char_boundary() {
         let mut text = "a".repeat(19_999);
