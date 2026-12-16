@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 — 2026-12-16
 
 - **Package-manager cooldowns from `init`.** `dep-vet init --cooldown-days N`
   (1-365 days) emits each package manager's native release-age setting with
@@ -17,9 +17,6 @@
   template now documents that policy key, and the README documents
   `severity = "high"` for exit `2` plus the caveat that an aged package is not
   automatically safe.
-
-## 1.9.0 — 2026-12-16
-
 - **Distribution packaging for agents and GitHub.** Added a root composite
   GitHub Action (`action.yml`) for path-based checks that verifies the release
   archive checksum and SLSA attestation before extracting the binary, derives a
