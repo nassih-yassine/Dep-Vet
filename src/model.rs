@@ -1131,11 +1131,10 @@ impl PackageReport {
             && (self
                 .not_checked
                 .contains(&"advisories (source unavailable)")
-                || self.findings.iter().any(|finding| {
-                    finding.id == "dependency-confusion-unchecked"
-                        && !finding.allowed
-                        && !finding.is_baselined()
-                }))
+                || self
+                    .findings
+                    .iter()
+                    .any(|finding| finding.id == "dependency-confusion-unchecked"))
     }
 
     pub fn verdict(&self) -> Severity {
@@ -1633,6 +1632,25 @@ mod tests {
             .not_checked
             .push("advisories (source unavailable)");
         assert_eq!(concurrent.exit_code(), 2);
+    }
+
+    #[test]
+    fn an_allowlisted_or_baselined_unrun_probe_stays_offline_incomplete() {
+        for (allowed, baselined) in [(true, false), (false, true)] {
+            let probe = Finding {
+                id: "dependency-confusion-unchecked",
+                severity: Severity::Info,
+                title: String::new(),
+                detail: String::new(),
+                allowed,
+                baselined,
+                evidence: Vec::new(),
+            };
+            let mut report = report(vec![probe]);
+            report.offline = true;
+            assert!(report.offline_incomplete());
+            assert_eq!(report.exit_code(), TOOL_ERROR_EXIT_CODE);
+        }
     }
 
     fn finding(severity: Severity) -> Finding {

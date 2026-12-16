@@ -47,11 +47,11 @@ Dispatch it once npm has nothing to do with it:
 gh workflow run npm-publish.yml -f tag=v1.7.0
 ```
 
-Trusted publishing (OIDC) is preferred and needs no secret: configure a trusted
-publisher for the package on npmjs.com with repository `nassih-yassine/Dep-Vet`,
-workflow `npm-publish.yml`, environment `npm-publish`. The fallback is an
-automation token stored as `NPM_TOKEN` in the protected `npm-publish`
-environment.
+Publishing uses npm trusted publishing (OIDC) only and needs no secret:
+configure a trusted publisher for the package on npmjs.com with repository
+`nassih-yassine/Dep-Vet`, workflow `npm-publish.yml`, environment `npm-publish`.
+The workflow reads no `NPM_TOKEN` or `NODE_AUTH_TOKEN` and fails closed when
+GitHub's OIDC id-token endpoint is unavailable.
 
 The workflow finishes by installing the published version and requiring
 `dep-vet inspect npm` to report a verified signature, so a package without

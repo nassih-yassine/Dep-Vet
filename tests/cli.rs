@@ -893,25 +893,40 @@ fn hook_denies_a_typosquat_with_an_actionable_reason() {
 fn hook_keeps_offline_mode_in_its_guard_child() {
     let package = PackageFixture::clean("hook-offline");
     let registry = registry_with(&[package], None);
-    let output = registry
-        .command()
-        .args(["--offline", "hook", "claude"])
-        .write_stdin(hook_input("npm i hook-offline"))
-        .assert()
-        .code(0)
-        .get_output()
-        .stdout
-        .clone();
-    assert!(
-        registry.requests().is_empty(),
-        "offline hook must not reach the registry: {:?}",
-        registry.requests()
-    );
-    let output = String::from_utf8(output).unwrap();
-    assert!(
-        output.contains("could not check"),
-        "the hook must disclose that it could not check offline: {output}"
-    );
+    for agent in ["claude", "codex", "cursor"] {
+        let input = if agent == "cursor" {
+            r#"{"command":"npm i hook-offline"}"#.to_string()
+        } else {
+            hook_input("npm i hook-offline")
+        };
+        for offline_env in [false, true] {
+            registry.requests.lock().unwrap().clear();
+            let mut command = registry.command();
+            if offline_env {
+                command.env("DEPVET_OFFLINE", "1");
+                command.args(["hook", agent]);
+            } else {
+                command.args(["--offline", "hook", agent]);
+            }
+            let output = command
+                .write_stdin(input.clone())
+                .assert()
+                .code(0)
+                .get_output()
+                .stdout
+                .clone();
+            assert!(
+                registry.requests().is_empty(),
+                "offline {agent} hook must not reach the registry: {:?}",
+                registry.requests()
+            );
+            let output = String::from_utf8(output).unwrap();
+            assert!(
+                output.to_ascii_lowercase().contains("could not") || output.contains("not checked"),
+                "the {agent} hook must disclose that it could not check offline: {output}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -922,17 +937,59 @@ fn fix_apply_is_refused_in_offline_mode() {
         r#"{"lockfileVersion":3,"packages":{}}"#,
     )
     .unwrap();
-    binary()
-        .env("DEPVET_CACHE_DIR", directory.path().join("cache"))
-        .current_dir(directory.path())
-        .args(["fix", "package-lock.json", "--apply", "--offline"])
-        .assert()
-        .code(3)
-        .stderr(
+    for use_env in [false, true] {
+        let mut command = binary();
+        command
+            .env("DEPVET_CACHE_DIR", directory.path().join("cache"))
+            .current_dir(directory.path());
+        if use_env {
+            command.env("DEPVET_OFFLINE", "1");
+            command.args(["fix", "package-lock.json", "--apply"]);
+        } else {
+            command.args(["fix", "package-lock.json", "--apply", "--offline"]);
+        }
+        command.assert().code(3).stderr(
             predicate::str::contains("offline mode")
                 .and(predicate::str::contains("--apply"))
                 .and(predicate::str::contains("package manager")),
         );
+    }
+}
+
+#[test]
+fn fix_offline_preview_returns_three_when_a_package_is_incomplete() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package-lock.json"),
+        lockfile_json(&[("offline-fix-pkg", "1.0.0")]),
+    )
+    .unwrap();
+    let package = PackageFixture::clean("offline-fix-pkg");
+    let registry = registry_and_osv(&[package], None, 500, "{}", None);
+    let cache_dir = tempfile::tempdir().unwrap();
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .current_dir(directory.path())
+        .args(["audit", "package-lock.json"])
+        .assert()
+        .code(1);
+    registry.requests.lock().unwrap().clear();
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .current_dir(directory.path())
+        .args(["fix", "package-lock.json", "--offline"])
+        .assert()
+        .code(3);
+    assert!(
+        registry.requests().is_empty(),
+        "offline fix preview must not use the network"
+    );
 }
 
 #[test]
@@ -1869,6 +1926,7 @@ fn mcp_vet_command_reports_unchecked_installs() {
         serde_json::json!({"command": "npm install"}),
     );
     assert_eq!(response["result"]["structuredContent"]["exit_code"], 3);
+    assert_eq!(response["result"]["isError"], true);
     assert!(
         response["result"]["content"][0]["text"]
             .as_str()
@@ -5298,6 +5356,24 @@ fn offline_missing_dependency_confusion_probe_is_incomplete_exit_three() {
         .stdout(predicate::str::contains("public registry was not checked"));
     assert!(private.requests().is_empty(), "{:?}", private.requests());
     assert!(public.requests().is_empty(), "{:?}", public.requests());
+
+    // Accepting the unchecked-probe finding must not make the offline check
+    // look complete.
+    std::fs::write(
+        work.path().join(".depvet.toml"),
+        "[[allow]]\npackage = \"@acme/offline\"\nfinding = \"dependency-confusion-unchecked\"\nreason = \"reviewed\"\n",
+    )
+    .unwrap();
+    let mut allowed = private.command();
+    configure(&mut allowed);
+    allowed
+        .current_dir(work.path())
+        .args(["npm", "@acme/offline", "--offline"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("INCOMPLETE"));
+    assert!(private.requests().is_empty(), "{:?}", private.requests());
+    assert!(public.requests().is_empty(), "{:?}", public.requests());
 }
 
 #[test]
@@ -5482,6 +5558,57 @@ fn cache_export_protects_sqlite_storage_from_sidecar_or_hard_link_writes() {
         .assert()
         .code(0)
         .stdout(predicate::str::contains("integrity ok"));
+}
+
+#[test]
+fn cache_export_overwrites_atomically_and_rejects_symlink_storage_aliases() {
+    let cache_dir = tempfile::tempdir().unwrap();
+    let bundles = tempfile::tempdir().unwrap();
+    let bundle = bundles.path().join("cache.bundle.gz");
+    std::fs::write(&bundle, b"old bundle").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["cache", "export"])
+        .arg(&bundle)
+        .assert()
+        .code(0);
+    let bytes = std::fs::read(&bundle).unwrap();
+    assert_eq!(&bytes[..2], &[0x1f, 0x8b]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&bundle).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "re-export must keep owner-only mode");
+    }
+
+    // Create the database so the WAL/SHM paths exist for alias tests.
+    dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["cache", "import"])
+        .arg(&bundle)
+        .assert()
+        .code(0);
+    let db = cache_dir.path().join("http-cache.db");
+    #[cfg(unix)]
+    {
+        let alias = bundles.path().join("db-symlink.gz");
+        std::os::unix::fs::symlink(&db, &alias).unwrap();
+        dep_vet()
+            .env_remove("DEPVET_NO_CACHE")
+            .env("DEPVET_CACHE_DIR", cache_dir.path())
+            .args(["cache", "export"])
+            .arg(&alias)
+            .assert()
+            .code(3)
+            .stderr(predicate::str::contains("refusing to write"));
+    }
 }
 
 #[test]

@@ -38,7 +38,11 @@
   <bundle.gz>` merges one by newest `fetched_at`, with size, entry-count,
   format, version, and timestamp bounds; imported rows live in a separate table
   that only offline mode reads, keeping the origin cache schema and older
-  binaries compatible.
+  binaries compatible. Corrected the v1.3.0 build note: source installs need a
+  working C toolchain. Documented that npm publishing is
+  OIDC-only and that cache bundles carry unsigned, unverified response bodies;
+  they are imported only from trusted sources and are never used as online
+  registry evidence.
 
 ## 1.7.0 — 2026-12-16
 
@@ -534,7 +538,9 @@
   override.
 
 - **README documents the build floor and release targets.** Rust 1.91
-  (edition 2024), no C toolchain, and a table of the seven released targets.
+  (edition 2024), a working C toolchain (`libsqlite3-sys` builds bundled SQLite
+  and `ring` builds assembly with `cc`), and a table of the seven released
+  targets. OpenSSL is not required.
 
 - **The reusable action verifies what it installs.** It used to pipe a
   downloaded installer into `sh`. It now downloads the musl archive, checks its
