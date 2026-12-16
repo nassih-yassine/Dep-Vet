@@ -139,6 +139,29 @@ pub fn run_audit(
             jobs,
         );
     }
+    run_single_file_audit(
+        auditor,
+        allowlist,
+        path,
+        output_options,
+        baseline_args,
+        cli,
+        jobs,
+    )
+}
+
+/// Audit one lockfile or manifest without ever dispatching to workspace
+/// discovery. `watch` uses this explicitly so a path replaced by a directory
+/// cannot expand its scope.
+pub fn run_single_file_audit(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    path: &std::path::Path,
+    output_options: Output<'_>,
+    baseline_args: BaselineArgs<'_>,
+    cli: &Cli,
+    jobs: usize,
+) -> anyhow::Result<u8> {
     let format = output_options.format;
     let destination = output_options.destination;
     let baseline_path = baseline_args.read;
@@ -150,6 +173,9 @@ pub fn run_audit(
         audit_report(auditor, allowlist, path, jobs)?
     };
     let now = now_seconds();
+    if let Some(destination) = destination {
+        crate::commands::output::validate_report_destination(path, destination)?;
+    }
     if let Some(record) = write_baseline {
         let snapshot = dep_vet::baseline::Baseline::from_reports(&report.packages, now);
         let target = dep_vet::baseline::resolve(path, record);
@@ -202,7 +228,6 @@ pub fn run_audit(
         OutputFormat::Sarif => dep_vet::sarif::render_with(&report, fail_on)?,
     };
     if let Some(destination) = destination {
-        crate::commands::output::ensure_distinct(path, destination)?;
         crate::commands::output::write_report(destination, &output)
             .with_context(|| format!("writing {}", destination.display()))?;
         return Ok(report.exit_code_with(fail_on));
@@ -250,20 +275,22 @@ fn run_workspace_audit(
     auditor.start_deadline(AUDIT_BUDGET);
     let mut files = Vec::with_capacity(discovery.files.len());
     for discovered in &discovery.files {
-        let report = match dep_vet::workspace::verify_discovered_file(root, discovered)
-            .map_err(anyhow::Error::msg)
-            .and_then(|()| audit_report_within_budget(auditor, allowlist, &discovered.path, jobs))
-        {
-            Ok(mut report) => {
-                report.lockfile = discovered.relative.clone();
-                report
-            }
+        let report = match dep_vet::workspace::open_discovered_file(root, discovered) {
+            Ok(opened) => audit_parsed_lockfile(
+                auditor,
+                allowlist,
+                &discovered.relative,
+                opened.format,
+                opened.contents,
+                opened.body,
+                jobs,
+            ),
             Err(error) => AuditReport {
                 lockfile: discovered.relative.clone(),
                 packages: Vec::new(),
                 errors: vec![LockFetchError {
                     package: "lockfile".to_string(),
-                    message: format!("{error:#}"),
+                    message: error,
                 }],
                 notes: Vec::new(),
             },
@@ -360,6 +387,26 @@ fn audit_report_within_budget(
 ) -> anyhow::Result<AuditReport> {
     let lock_format = lockfile::detect_existing(path)?;
     let (contents, body) = lockfile::read_with_body(path)?;
+    Ok(audit_parsed_lockfile(
+        auditor,
+        allowlist,
+        &path.display().to_string(),
+        lock_format,
+        contents,
+        body,
+        jobs,
+    ))
+}
+
+fn audit_parsed_lockfile(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    lockfile_label: &str,
+    lock_format: lockfile::Format,
+    contents: lockfile::LockContents,
+    body: String,
+    jobs: usize,
+) -> AuditReport {
     // No tree context: every package would otherwise look suspicious
     // to every other one. The seed list is the comparison set.
     let now = now_seconds();
@@ -381,12 +428,12 @@ fn audit_report_within_budget(
     for package in &mut reports {
         allowlist.apply_at(package, now);
     }
-    Ok(AuditReport {
-        lockfile: path.display().to_string(),
+    AuditReport {
+        lockfile: lockfile_label.to_string(),
         packages: reports,
         errors,
         notes: contents.notes,
-    })
+    }
 }
 
 /// Whether `path` is an npm `package.json` manifest rather than a lockfile.

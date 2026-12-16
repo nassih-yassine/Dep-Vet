@@ -1048,7 +1048,9 @@ fn visible_text(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            other if other.is_control() => out.push_str(&format!("\\u{{{:x}}}", other as u32)),
+            other if other.is_control() || !other.is_ascii() => {
+                out.push_str(&format!("\\u{{{:x}}}", other as u32));
+            }
             other => out.push(other),
         }
     }
@@ -2144,6 +2146,8 @@ mod tests {
         assert_ne!(visible_text("bad\nname"), visible_text("bad\\nname"));
         assert_eq!(visible_text("bad\nname"), "bad\\nname");
         assert_eq!(visible_text("bad\\nname"), "bad\\\\nname");
+        assert_ne!(visible_text("café"), visible_text("cafe"));
+        assert_eq!(visible_text("café"), "caf\\u{e9}");
         let path = format!("dir/{}/lockfile-with-a-unique-suffix.json", "x".repeat(80));
         let shown = truncate_middle(&path, 32);
         assert!(

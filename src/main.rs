@@ -901,7 +901,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             lockfile::detect_existing(&path)?;
             let report = |path: &std::path::Path| {
                 dep_vet::watch::ensure_file_target(path).map_err(anyhow::Error::msg)?;
-                commands::audit::run_audit(
+                commands::audit::run_single_file_audit(
                     &auditor,
                     &allowlist,
                     path,

@@ -69,21 +69,56 @@ fn same_file_identity(left: &std::path::Path, right: &std::path::Path) -> bool {
     same_file::is_same_file(left, right).unwrap_or(false)
 }
 
+fn strip_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let mut path = path;
+        if let Some(stripped) = path.to_string_lossy().strip_prefix(r"\\?\") {
+            path = std::path::PathBuf::from(stripped);
+        }
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
+}
+
+/// Absolute path with `.` and `..` folded lexically, without resolving any
+/// symlink components. Containment must compare this with a canonical base.
+fn normalized_absolute(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use std::path::Component;
+
+    let absolute = std::path::absolute(path)?;
+    let mut out = std::path::PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Ok(strip_verbatim(out))
+}
+
 /// Reject symlinked directories in the destination's parent path beneath
 /// `base`. A checkout must not be able to redirect a report write through a
-/// planted directory symlink.
+/// planted directory symlink. Compare a canonical base identity with a
+/// lexically normalized destination so mixed spellings cannot skip the check.
 fn reject_symlinked_parent_below(
     base: &std::path::Path,
     path: &std::path::Path,
 ) -> std::io::Result<()> {
     use std::path::Component;
 
-    let base = std::path::absolute(base)?;
+    let base = strip_verbatim(std::fs::canonicalize(base).or_else(|_| normalized_absolute(base))?);
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    let absolute_parent = std::path::absolute(parent)?;
+    let absolute_parent = normalized_absolute(parent)?;
     let Ok(relative) = absolute_parent.strip_prefix(&base) else {
         return Ok(());
     };
@@ -122,6 +157,58 @@ pub fn ensure_no_symlinked_ancestors_below(
     reject_symlinked_parent_below(root, destination)
 }
 
+/// Validate a report path that is about to be replaced. Preserve a named pipe,
+/// socket, directory, or read-only file instead of replacing it with a regular
+/// staging file.
+pub fn ensure_writable_report_path(path: &std::path::Path) -> std::io::Result<()> {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    let file_type = metadata.file_type();
+    if file_type.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to replace directory {}", path.display()),
+        ));
+    }
+    if !file_type.is_file() && !file_type.is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to replace non-regular output path {}",
+                path.display()
+            ),
+        ));
+    }
+    if file_type.is_file() && metadata.permissions().readonly() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing to replace read-only report {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate both input/output isolation and destination replaceability before
+/// any adjacent side effect (such as writing a baseline) commits.
+pub fn validate_report_destination(
+    input: &std::path::Path,
+    destination: &std::path::Path,
+) -> anyhow::Result<()> {
+    ensure_distinct(input, destination)?;
+    if let Ok(cwd) = std::env::current_dir() {
+        reject_symlinked_parent_below(&cwd, destination)?;
+    }
+    if let Some(parent) = input
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        reject_symlinked_parent_below(parent, destination)?;
+    }
+    ensure_writable_report_path(destination)?;
+    Ok(())
+}
+
 /// Write a UTF-8 report atomically through a sibling temporary file. Replacing
 /// the directory entry does not truncate a hard-linked input or follow a
 /// destination symlink into another file.
@@ -129,6 +216,7 @@ pub fn write_report(path: &std::path::Path, contents: &str) -> std::io::Result<(
     if let Ok(cwd) = std::env::current_dir() {
         reject_symlinked_parent_below(&cwd, path)?;
     }
+    ensure_writable_report_path(path)?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -270,6 +358,53 @@ mod tests {
         let path = directory.path().join("a".repeat(240));
         write_report(&path, "{}").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mixed_spelling_base_still_refuses_a_symlinked_destination_ancestor() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("reports")).unwrap();
+        let mixed_base = root.join("..").join("workspace");
+        let destination = root.join("reports/out.json");
+        let error = ensure_no_symlinked_ancestors_below(&mixed_base, &destination).unwrap_err();
+        assert!(error.to_string().contains("symlinked directory"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_to_replace_a_non_regular_output_path() {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let error = write_report(&path, "{}").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_socket(),
+            "the endpoint must survive"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_to_replace_a_read_only_report() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.json");
+        std::fs::write(&path, "original").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let error = write_report(&path, "{}").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
     }
 
     #[cfg(unix)]

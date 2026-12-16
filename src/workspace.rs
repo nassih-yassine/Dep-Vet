@@ -64,25 +64,125 @@ pub fn discover(root: &Path) -> Result<Discovery, WorkspaceError> {
     )
 }
 
-/// Re-check a discovered path immediately before reading it. Discovery is a
-/// point-in-time decision; a file replaced by a symlink or directory must not
-/// turn a workspace audit into a read outside the selected root.
-pub fn verify_discovered_file(root: &Path, discovered: &DiscoveredLockfile) -> Result<(), String> {
-    let root = std::fs::canonicalize(root).map_err(|error| format!("workspace root: {error}"))?;
-    let metadata = std::fs::symlink_metadata(&discovered.path)
+/// A lockfile opened and parsed from one verified file handle. The audit uses
+/// this parsed body rather than reopening the pathname, so replacing the file
+/// or an ancestor after verification cannot redirect the read.
+pub struct OpenedLockfile {
+    pub format: crate::lockfile::Format,
+    pub contents: crate::lockfile::LockContents,
+    pub body: String,
+}
+
+/// Open beneath the canonical workspace root without following any final or
+/// ancestor symlink, bound the read, and parse from that same handle.
+pub fn open_discovered_file(
+    root: &Path,
+    discovered: &DiscoveredLockfile,
+) -> Result<OpenedLockfile, String> {
+    let format = crate::lockfile::detect(&discovered.path).map_err(|error| error.to_string())?;
+    let relative = discovered
+        .path
+        .strip_prefix(root)
+        .map_err(|_| format!("{}: outside the selected workspace", discovered.relative))?;
+    let file = open_beneath(root, relative)
+        .map_err(|error| format!("{}: {error}", discovered.relative))?;
+    let metadata = file
+        .metadata()
         .map_err(|error| format!("{}: {error}", discovered.relative))?;
     if !metadata.file_type().is_file() {
         return Err(format!("{}: no longer a regular file", discovered.relative));
     }
-    let canonical = std::fs::canonicalize(&discovered.path)
-        .map_err(|error| format!("{}: {error}", discovered.relative))?;
-    if !canonical.starts_with(&root) {
+    if metadata.len() > crate::lockfile::MAX_LOCKFILE_BYTES {
         return Err(format!(
-            "{}: resolved outside the selected workspace",
-            discovered.relative
+            "{}: larger than {} bytes; refusing to read it",
+            discovered.relative,
+            crate::lockfile::MAX_LOCKFILE_BYTES
         ));
     }
-    Ok(())
+    use std::io::Read as _;
+    let mut body = String::new();
+    file.take(crate::lockfile::MAX_LOCKFILE_BYTES + 1)
+        .read_to_string(&mut body)
+        .map_err(|error| format!("{}: {error}", discovered.relative))?;
+    if body.len() as u64 > crate::lockfile::MAX_LOCKFILE_BYTES {
+        return Err(format!(
+            "{}: larger than {} bytes; refusing to read it",
+            discovered.relative,
+            crate::lockfile::MAX_LOCKFILE_BYTES
+        ));
+    }
+    let contents = crate::lockfile::parse(format, &body)
+        .map_err(|error| format!("{}: {error}", discovered.relative))?;
+    Ok(OpenedLockfile {
+        format,
+        contents,
+        body,
+    })
+}
+
+#[cfg(unix)]
+fn open_beneath(root: &Path, relative: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+
+    let root = std::fs::canonicalize(root)?;
+    let mut components = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(name) => components.push(name),
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "workspace lockfile path is not a plain relative path",
+                ));
+            }
+        }
+    }
+    let Some((file_name, parents)) = components.split_last() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "workspace lockfile path is empty",
+        ));
+    };
+    let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut directory = open(&root, directory_flags, Mode::empty())?;
+    for parent in parents {
+        directory = openat(&directory, *parent, directory_flags, Mode::empty())?;
+    }
+    let fd = openat(
+        &directory,
+        *file_name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    Ok(std::fs::File::from(fd))
+}
+
+#[cfg(not(unix))]
+fn open_beneath(root: &Path, relative: &Path) -> std::io::Result<std::fs::File> {
+    let root = std::fs::canonicalize(root)?;
+    let candidate = root.join(relative);
+    let metadata = std::fs::symlink_metadata(&candidate)?;
+    if !metadata.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "workspace lockfile is no longer a regular file",
+        ));
+    }
+    let canonical = std::fs::canonicalize(&candidate)?;
+    if !canonical.starts_with(&root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "workspace lockfile resolved outside the selected root",
+        ));
+    }
+    let file = std::fs::File::open(&candidate)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "workspace lockfile is no longer a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 pub fn discover_with_limits(
@@ -136,6 +236,11 @@ pub fn discover_with_limits(
                     .errors
                     .push(format!("{}: {error}", directory.display())),
             }
+        }
+        if directory_truncated {
+            // Do not publish whichever prefix read_dir happened to enumerate;
+            // truncation makes the directory incomplete, not a sample.
+            entries.clear();
         }
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
@@ -267,14 +372,35 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let lockfile = root.join("package-lock.json");
-        std::fs::write(&lockfile, "{}").unwrap();
+        let valid = r#"{"lockfileVersion":3,"packages":{"":{"name":"app"}}}"#;
+        std::fs::write(&lockfile, valid).unwrap();
         let discovery = discover(root).unwrap();
+        let opened = open_discovered_file(root, &discovery.files[0]).unwrap();
+        assert_eq!(opened.body, valid);
         let outside = tempfile::tempdir().unwrap();
         let target = outside.path().join("package-lock.json");
-        std::fs::write(&target, "{}").unwrap();
+        std::fs::write(&target, valid).unwrap();
         std::fs::remove_file(&lockfile).unwrap();
         std::os::unix::fs::symlink(&target, &lockfile).unwrap();
-        assert!(verify_discovered_file(root, &discovery.files[0]).is_err());
+        assert!(open_discovered_file(root, &discovery.files[0]).is_err());
+    }
+
+    #[test]
+    fn a_truncated_directory_does_not_publish_an_arbitrary_enumerated_sample() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(root.join("package-lock.json"), "{}").unwrap();
+        std::fs::write(root.join("Cargo.lock"), "").unwrap();
+        let discovery = discover_with_limits(root, 10, 1, 8).unwrap();
+        assert!(discovery.files.is_empty(), "{:?}", discovery.files);
+        assert!(
+            discovery
+                .errors
+                .iter()
+                .any(|error| error.contains("truncated")),
+            "{:?}",
+            discovery.errors
+        );
     }
 
     #[cfg(unix)]

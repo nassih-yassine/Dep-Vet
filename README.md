@@ -434,9 +434,10 @@ Discovery skips symlinks and generated dependency/build trees (`node_modules`,
 directory levels; unreadable directories or a truncated walk are reported as
 incomplete. Workspace audit supports human and JSON output; SARIF and baseline
 files apply to one lockfile, so pass that lockfile path instead. Output is
-written atomically and refuses to overwrite a discovered lockfile or to travel
-through a symlinked destination directory; new report files are created
-private and replacing an existing report keeps its permissions.
+written atomically and refuses to overwrite a discovered lockfile, to travel
+through a symlinked destination directory, or to replace a non-regular or
+read-only destination; new report files are created private and replacing an
+existing report keeps its permissions.
 
 A pnpm workspace keeps one `pnpm-lock.yaml` at the root, so one run covers every
 package; pass that file, not the per-package manifests. `dep-vet audit
