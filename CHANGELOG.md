@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 — 2026-12-16
 
 - **Distribution packaging for agents and GitHub.** Added a root composite
   GitHub Action (`action.yml`) for path-based checks that verifies the release
@@ -13,7 +13,15 @@
   and optionally mirrors to Docker Hub; the image is cosign/buildx-attested,
   not the release archive binary. MCP tools now expose titles and
   read-only/local annotations, and `dep-vet init` lists all eight tools and the
-  hook install command. Existing pins remain at 1.8.0.
+  hook install command. Existing pins remain at 1.9.0.
+- **npm alias specs in manifest vetting.** `audit package.json` (and MCP
+  `vet_manifest`) resolves `npm:<real-package>@<range>` aliases, including
+  scoped real packages and scoped alias keys, to the real registry package and
+  audits that package and its transitive tree. Reports identify the real
+  package and keep the alias key on the package and dependency edge; the alias
+  key is never sent to the registry. Malformed aliases are explicit unresolved
+  errors (exit `3`), never dropped or treated as wildcards. Empty npm ranges
+  resolve like `"*"` while exact versions and dist-tags keep their precedence.
 - **MCP prompts and resources.** `dep-vet mcp` now advertises two prompts
   (`vet-package-before-install`, `vet-install-command`) that guide an agent
   through the pre-install check with `vet_package`/`vet_command`, and two
@@ -21,7 +29,6 @@
   `dep-vet://docs/limits`). Adds `prompts/list`, `prompts/get`,
   `resources/list`, `resources/templates/list`, and `resources/read`; the
   initialize response advertises all three capabilities. No tools changed.
-
 - **Hardening pass.** README installation examples pin `v1.8.0` installer URLs
   and a digest-pinned Docker image (moving tags are labelled separately), and
   the remote `img.shields.io` README badges are replaced with committed local

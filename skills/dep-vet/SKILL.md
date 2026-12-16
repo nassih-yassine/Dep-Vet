@@ -6,7 +6,7 @@ compatibility: "Requires network access to package registries; uses the dep-vet 
 allowed-tools: "Bash(dep-vet:*) Bash(npx:*)"
 metadata:
   author: nassih-yassine
-  version: "1.8.0"
+  version: "1.9.0"
 ---
 
 # Dep-Vet
@@ -42,7 +42,7 @@ Single package:
 ```sh
 dep-vet <ecosystem> <name>@<version>
 # fallback when dep-vet is not installed:
-npx -y @nassihyas/dep-vet@1.8.0 <ecosystem> <name>@<version>
+npx -y @nassihyas/dep-vet@1.9.0 <ecosystem> <name>@<version>
 ```
 
 Before running a package-manager command:

@@ -317,6 +317,7 @@ mod tests {
             review_url: None,
             upgrades: Vec::new(),
             dependency_paths: Vec::new(),
+            aliases: Vec::new(),
             findings: Vec::new(),
             scorecard: None,
             license: None,

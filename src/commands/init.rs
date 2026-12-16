@@ -12,7 +12,7 @@ use std::path::Path;
 /// The release the generated workflow calls. Bumping a release means bumping
 /// this constant; `tests/docs.rs` fails when it drifts from the workflow's
 /// default ref.
-pub const WORKFLOW_REF: &str = "v1.8.0";
+pub const WORKFLOW_REF: &str = "v1.9.0";
 
 pub const CONFIG_PATH: &str = ".depvet.toml";
 pub const WORKFLOW_PATH: &str = ".github/workflows/dep-vet.yml";

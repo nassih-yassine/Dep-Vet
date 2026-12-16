@@ -126,7 +126,7 @@
     },
     {
       "name": "vet_manifest",
-      "description": "Vet every dependency declared by an npm package.json before a lockfile exists. Resolves declared ranges and their transitive tree from registry metadata, audits each resolved version, and reports unresolved or non-registry specs as not checked. Read-only: nothing is installed or executed. An incomplete check reports 3 and sets isError.",
+      "description": "Vet every dependency declared by an npm package.json before a lockfile exists. Resolves declared ranges, npm aliases (to the real package while preserving alias attribution), and their transitive tree from registry metadata, audits each resolved version, and reports unresolved or non-registry specs as not checked. Read-only: nothing is installed or executed. An incomplete check reports 3 and sets isError.",
       "arguments": {
         "type": "object",
         "additionalProperties": false,
