@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 — 2026-12-16
 
 - **Distribution surfaces.** The README now routes terminal, installer, agent,
   CI, and lockfile readers from the first screen; `COMPARISON.md` explains the
