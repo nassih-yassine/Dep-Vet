@@ -3,6 +3,9 @@
 Vet a dependency for **supply-chain risk before it enters your lockfile**.
 Ten ecosystems, one binary, no account, no code execution.
 
+Not Mozilla's `cargo-vet` or the npm `vetdeps` package:
+[how the tools differ](https://github.com/nassih-yassine/Dep-Vet/blob/main/COMPARISON.md).
+
 ```sh
 npx @nassihyas/dep-vet npm crossenv
 ```
@@ -52,8 +55,9 @@ Exit codes: `0` clean, `1` warnings, `2` high risk, `3` the check could not run.
 
 ## MCP server
 
-`dep-vet mcp` speaks stdio JSON-RPC with four tools: `vet_package`,
-`vet_command`, `vet_fix`, and `vet_lockfile_change`. Listed in the official MCP Registry as
+`dep-vet mcp` speaks stdio JSON-RPC with eight tools: `vet_package`,
+`vet_command`, `vet_fix`, `vet_lockfile_change`, `vet_lockfile`, `vet_manifest`,
+`scan_workflows`, and `scan_mcp_config`. Listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`.
 
 ```sh

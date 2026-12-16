@@ -17,13 +17,17 @@ Dep-Vet is a local CLI that checks the package about to be trusted — typosquat
 
 </div>
 
-[Install](#install) • [Quick start](#quick-start) • [Commands at a glance](#commands-at-a-glance) • [Exit codes](#exit-codes-are-part-of-the-interface) • [CI/CD integration](#cicd-integration-github-actions) • [Security](SECURITY.md)
+[Install](#install) • [Quick start](#quick-start) • [Commands at a glance](#commands-at-a-glance) • [Exit codes](#exit-codes-are-part-of-the-interface) • [CI/CD integration](#cicd-integration-github-actions) • [Agents and MCP](#agents-and-mcp) • [Security](SECURITY.md)
 
-**Try it — no install:**
+**Pick your path:**
 
-```sh
-npx @nassihyas/dep-vet npm express@5.3.0
-```
+| I want to | Start with |
+|---|---|
+| Try it without installing | `npx @nassihyas/dep-vet@1.7.0 npm express@5.3.0` |
+| Install it | [one-line installer, npm, Cargo, Docker](#install) |
+| Use it from an agent | `dep-vet mcp` · [client setup](#agents-and-mcp) |
+| Add it to CI | [reusable workflow](#cicd-integration-github-actions) |
+| Audit a whole lockfile | `dep-vet audit package-lock.json` |
 
 One Rust binary. No account, no API key, no telemetry, no score out of 100. The
 checks never install or execute the package under review; only `fix --apply`
@@ -38,6 +42,9 @@ runs your package manager, and it prints each command before running it.
 - Never installs or executes the package under review.
 - A missing signal is listed as `not checked`, never treated as clean.
 - Exit 3 means the check could not run — never folded into 0/1/2.
+
+Dep-Vet is not Mozilla's `cargo-vet` or the npm `vetdeps` package.
+[See how the tools differ →](COMPARISON.md)
 
 ## Install
 
@@ -68,7 +75,7 @@ dep-vet 1.7.0
 No install at all — needs Node only:
 
 ```sh
-npx @nassihyas/dep-vet npm express@5.3.0
+npx @nassihyas/dep-vet@1.7.0 npm express@5.3.0
 ```
 
 The HTTP response body cap is 64 MB; a larger packument is a tool error (exit 3), not a truncated parse.
@@ -792,6 +799,14 @@ dep-vet mcp                             # stdio JSON-RPC MCP server
 dep-vet mcp --print-config              # .mcp.json snippet
 ```
 
+<p align="center">
+  <img alt="dep-vet guard blocking the crossenv typosquat before npm runs, then approving express" src="assets/demo-agent.gif" width="760">
+</p>
+
+`dep-vet guard --check` is the engine behind the hooks: it resolves the install
+command, audits the named packages, and exits `2` on HIGH so the agent stops
+before npm runs.
+
 The Claude hook always exits `0` and prints one `hookSpecificOutput` object,
 because Claude treats exit `2` as BLOCK while dep-vet uses it for HIGH. HIGH
 denies, WARN asks (deny with `--strict`), clean allows, and an audit that cannot
@@ -872,15 +887,18 @@ dep-vet update --check
 dep-vet update --json
 ```
 
-## How Dep-Vet compares to npm audit and Socket
+## How Dep-Vet compares
 
 | | Dep-Vet | `npm audit` | Socket.dev |
 |---|---|---|---|
-| Runs before install | **Yes** — checks a name/version or a lockfile tree before anything executes | No — needs a lockfile or an install, and reports after the fact | **Yes** — analyzes packages before install |
-| Account / API key | None | None for the npm CLI; registry access only | Account and GitHub app or CLI token for private analysis |
+| Runs before install | **Yes** — checks a name/version or a lockfile tree before anything executes | No — needs a lockfile or an install, and reports after the fact | **Yes** — with Socket Firewall |
+| Account / API key | None | None for the npm CLI; registry access only | Account and API token for full analysis |
 | Speed / runtime | Single static Rust binary; public registry + OSV requests, with a local cache | npm CLI; network per run | Cloud analysis; depends on the service and plan |
-| Evidence transparency | Every finding links to its OSV record, registry field, EPSS/KEV entry, Scorecard, or workflow line | Advisory IDs and severities from the npm advisory database | Risk signals and scores are not defined in this repository |
+| Evidence transparency | Every finding links to its OSV record, registry field, EPSS/KEV entry, Scorecard, or workflow line | Advisory IDs and severities from the npm advisory database | Proprietary risk signals and scores |
 | CI exit codes | `0` no findings at WARN+, `1` warning, `2` high risk, `3` incomplete | `1` when vulnerabilities are found | CLI exit codes; cloud alerts are the primary channel |
+
+Full comparison, including `cargo-vet`, `cargo-deny`, `cargo-audit`, and
+`vetdeps`: [COMPARISON.md](COMPARISON.md).
 
 ## Cache and network
 
