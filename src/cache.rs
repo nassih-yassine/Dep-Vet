@@ -10,6 +10,7 @@ use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 pub const DEFAULT_TTL_SECONDS: i64 = 24 * 60 * 60;
 /// Entries older than this are deleted on open; the data is refetchable.
@@ -44,10 +45,18 @@ struct Bundle {
     entries: Vec<CacheEntry>,
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportSummary {
     pub entries: usize,
     pub bytes: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -65,6 +74,8 @@ pub enum BundleError {
     Io(#[from] std::io::Error),
     #[error("cache bundle is compressed to more than {0} bytes")]
     TooLargeCompressed(u64),
+    #[error("cache bundle SHA-256 mismatch: expected {expected}, got {actual}")]
+    ChecksumMismatch { expected: String, actual: String },
     #[error("cache bundle expands to more than {0} bytes")]
     TooLargeDecompressed(u64),
     #[error("cache bundle is not valid gzip: {0}")]
@@ -406,10 +417,12 @@ pub fn write_bundle(path: &Path, entries: &[CacheEntry]) -> Result<ExportSummary
     if compressed.len() as u64 > MAX_BUNDLE_COMPRESSED_BYTES {
         return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
     }
+    let sha256 = sha256_hex(&compressed);
     write_atomic(path, &compressed)?;
     Ok(ExportSummary {
         entries: entries.len(),
         bytes: compressed.len() as u64,
+        sha256,
     })
 }
 
@@ -465,25 +478,45 @@ fn read_compressed<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, BundleErro
     Ok(compressed)
 }
 
+fn read_decompressed<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, BundleError> {
+    let decoder = MultiGzDecoder::new(reader);
+    let mut json = Vec::new();
+    decoder
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut json)
+        .map_err(|error| BundleError::NotGzip(error.to_string()))?;
+    if json.len() as u64 > limit {
+        return Err(BundleError::TooLargeDecompressed(limit));
+    }
+    Ok(json)
+}
+
 /// Read and validate a cache bundle without touching the local cache.
 pub fn read_bundle(path: &Path) -> Result<Vec<CacheEntry>, BundleError> {
+    read_bundle_verified(path, None)
+}
+
+/// Read a bundle and optionally verify the SHA-256 digest of its compressed
+/// bytes before decompressing. The checksum proves transfer integrity only;
+/// imported entries remain producer-trusted offline evidence.
+pub fn read_bundle_verified(
+    path: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<Vec<CacheEntry>, BundleError> {
     let file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     if metadata.len() > MAX_BUNDLE_COMPRESSED_BYTES {
         return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
     }
     let compressed = read_compressed(file, MAX_BUNDLE_COMPRESSED_BYTES)?;
-    let decoder = MultiGzDecoder::new(Cursor::new(compressed));
-    let mut limited = decoder.take(MAX_BUNDLE_DECOMPRESSED_BYTES + 1);
-    let mut json = Vec::new();
-    limited
-        .read_to_end(&mut json)
-        .map_err(|error| BundleError::NotGzip(error.to_string()))?;
-    if json.len() as u64 > MAX_BUNDLE_DECOMPRESSED_BYTES {
-        return Err(BundleError::TooLargeDecompressed(
-            MAX_BUNDLE_DECOMPRESSED_BYTES,
-        ));
+    if let Some(expected) = expected_sha256 {
+        let actual = sha256_hex(&compressed);
+        let expected = expected.to_ascii_lowercase();
+        if expected != actual {
+            return Err(BundleError::ChecksumMismatch { expected, actual });
+        }
     }
+    let json = read_decompressed(Cursor::new(compressed), MAX_BUNDLE_DECOMPRESSED_BYTES)?;
     let bundle: Bundle = serde_json::from_slice(&json)
         .map_err(|error| BundleError::InvalidJson(error.to_string()))?;
     if bundle.format != BUNDLE_FORMAT {
@@ -933,6 +966,54 @@ mod tests {
         );
         let exact = read_compressed(Cursor::new(vec![b'x'; 16]), 16).unwrap();
         assert_eq!(exact.len(), 16);
+    }
+
+    #[test]
+    fn decompressed_read_is_bounded_with_a_small_limit() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&vec![b'x'; 1024]).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let error = read_decompressed(Cursor::new(compressed), 16).unwrap_err();
+        assert!(matches!(error, BundleError::TooLargeDecompressed(16)));
+        let exact = read_decompressed(
+            Cursor::new({
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+                encoder.write_all(b"1234567890123456").unwrap();
+                encoder.finish().unwrap()
+            }),
+            16,
+        )
+        .unwrap();
+        assert_eq!(exact, b"1234567890123456");
+    }
+
+    #[test]
+    fn write_atomic_replaces_alias_without_truncating_its_hard_link_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("sidecar");
+        let alias = directory.path().join("alias.gz");
+        std::fs::write(&original, b"original-content").unwrap();
+        std::fs::hard_link(&original, &alias).unwrap();
+        write_atomic(&alias, b"bundle-bytes").unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"original-content");
+        assert_eq!(std::fs::read(&alias).unwrap(), b"bundle-bytes");
+    }
+
+    #[test]
+    fn bundle_export_digest_is_checked_before_decode() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.bundle.gz");
+        let entries = vec![CacheEntry {
+            key: "k".to_string(),
+            body: "body".to_string(),
+            fetched_at: 100,
+        }];
+        let summary = write_bundle(&path, &entries).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(summary.sha256, sha256_hex(&bytes));
+        assert!(read_bundle_verified(&path, Some(&summary.sha256)).is_ok());
+        let error = read_bundle_verified(&path, Some(&"0".repeat(64))).unwrap_err();
+        assert!(matches!(error, BundleError::ChecksumMismatch { .. }));
     }
 
     #[test]

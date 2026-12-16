@@ -57,8 +57,10 @@ Exit codes: `0` clean, `1` warnings, `2` high risk, `3` the check could not run.
 
 `dep-vet mcp` speaks stdio JSON-RPC with eight tools: `vet_package`,
 `vet_command`, `vet_fix`, `vet_lockfile_change`, `vet_lockfile`, `vet_manifest`,
-`scan_workflows`, and `scan_mcp_config`. Listed in the official MCP Registry as
-`io.github.nassih-yassine/dep-vet`.
+`scan_workflows`, and `scan_mcp_config`. It also serves the prompts
+`vet-package-before-install` and `vet-install-command`, plus the resources
+`dep-vet://docs/exit-codes` and `dep-vet://docs/limits`. Listed in the official
+MCP Registry as `io.github.nassih-yassine/dep-vet`.
 
 ```sh
 dep-vet mcp --print-config   # .mcp.json snippet and claude mcp add line
