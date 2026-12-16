@@ -779,6 +779,9 @@ pub struct LockFetchError {
 pub struct WorkspaceReport {
     pub root: String,
     pub files: Vec<AuditReport>,
+    /// Skipped directories whose bounded probe found a supported lockfile.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_directories: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
     pub errors: Vec<LockFetchError>,

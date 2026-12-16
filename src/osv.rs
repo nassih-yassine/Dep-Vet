@@ -332,7 +332,7 @@ fn check_len(lists: Vec<AdvisoryList>, expected: usize) -> Result<Vec<AdvisoryLi
 /// One id list per query, in query order, plus how many duplicates or extras
 /// were dropped. An empty result stays empty. Deduplication and the cap happen
 /// while reading, so a hostile batch cannot allocate an unbounded id list.
-fn parse_batch_ids(body: &str) -> Result<Vec<(Vec<String>, usize)>, OsvError> {
+pub(crate) fn parse_batch_ids(body: &str) -> Result<Vec<(Vec<String>, usize)>, OsvError> {
     let response: BatchResponse =
         serde_json::from_str(body).map_err(|error| OsvError::Decode(error.to_string()))?;
 
@@ -496,7 +496,11 @@ fn merge_group(mut group: Vec<Advisory>) -> Advisory {
     }
 }
 
-fn parse_advisory(body: &str, ecosystem: Ecosystem, name: &str) -> Result<Advisory, OsvError> {
+pub(crate) fn parse_advisory(
+    body: &str,
+    ecosystem: Ecosystem,
+    name: &str,
+) -> Result<Advisory, OsvError> {
     let vuln: VulnRecord =
         serde_json::from_str(body).map_err(|error| OsvError::Decode(error.to_string()))?;
     let fixed_versions = fixed_for(&vuln, ecosystem, name);

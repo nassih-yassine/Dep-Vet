@@ -848,7 +848,7 @@ enum RepoField {
     List(Vec<RepoField>),
 }
 
-fn parse_packument(
+pub(crate) fn parse_packument(
     spec: &PackageSpec,
     body: &str,
     url: &str,

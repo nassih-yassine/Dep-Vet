@@ -950,6 +950,62 @@ mod tests {
     }
 
     #[test]
+    fn shell_metacharacters_and_whitespace_never_reach_argv_in_any_format() {
+        let formats = [
+            Format::Npm,
+            Format::Bun,
+            Format::Pnpm,
+            Format::Yarn,
+            Format::Deno,
+            Format::Pip,
+            Format::Poetry,
+            Format::Uv,
+            Format::Cargo,
+            Format::Go,
+            Format::Gemfile,
+            Format::NugetLock,
+            Format::Composer,
+            Format::PubspecLock,
+            Format::Gradle,
+            Format::MavenTree,
+            Format::Pipfile,
+            Format::PackagesConfig,
+        ];
+        let packages = [
+            "-g", "--prefix", "left pad", "pkg;rm", "pkg$(x)", "pkg`x`", "pkg|cat", "pkg&",
+            "pkg\nx", "pkg'x", "pkg\"x",
+        ];
+        let versions = [
+            "-1.0.0",
+            "1.0.0 2.0.0",
+            "1.0.0;rm",
+            "1.0.0$(x)",
+            "1.0.0`x`",
+            "1.0.0|cat",
+            "1.0.0&",
+            "1.0.0\nx",
+            "1.0.0'x",
+            "1.0.0\"x",
+        ];
+        for format in formats {
+            for package in packages {
+                assert_eq!(
+                    command_for(format, package, "1.0.0", false, YarnFlavor::Berry),
+                    None,
+                    "{format:?} accepted package {package:?}"
+                );
+            }
+            for version in versions {
+                assert_eq!(
+                    command_for(format, "pkg", version, false, YarnFlavor::Berry),
+                    None,
+                    "{format:?} accepted version {version:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_unsupported_format_is_skipped_not_planned() {
         let planned = plan(
             Format::Gemfile,

@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- **Empty npm ranges mean any version.** A `package.json` dependency range that
+  is empty, whitespace-only, or only `||` now resolves like `"*"` instead of
+  being reported unresolved. Mixed ranges such as `"1.x || "` keep their
+  original meaning, and exact keys, dist-tags, `x`, and `*` retain precedence.
+- **Workspace skips are disclosed.** Human and JSON workspace reports list
+  skipped directories that contain supported lockfiles (sorted, capped at 20
+  with overflow in `notes`; the probe is bounded and does not follow symlinks),
+  without changing the exit code. `audit --include-vendored` walks only
+  `vendor` and `target`; `.git`, `node_modules`, and other generated trees stay
+  skipped and disclosed. The JSON schema documents `skipped_directories`.
+- **Readable cache-import errors.** `cache import` no longer repeats the OS
+  cause in its error chain; the path and cause are printed once.
+- **Standalone fuzzing.** Added the `fuzz/` Cargo workspace with nine bounded
+  targets (lockfiles, archives, npm manifest/planning, registry JSON, cache
+  bundles, dates/versions, install intents, workflows, and MCP configs),
+  committed seed corpora, and a weekly non-required `fuzz` workflow that uploads
+  crash artifacts. `fuzz-api` is optional and excluded from normal builds.
+- **Security regression coverage and settings fix.** Added tests for URL
+  normalization and ambiguous IPv4/IPv6 literals, userinfo redaction, redirect
+  hop revalidation, bearer-token cache/error isolation, archive traversal,
+  hard links, duplicates, truncation, and size lies, fix-argv metacharacters,
+  workspace path replacement and output destinations, and hook settings. Hook
+  settings now refuse to replace a read-only settings file and keep it intact.
+- **Tracked limitation.** npm alias spec resolution remains unsupported for
+  manifest vetting and is tracked in
+  [#27](https://github.com/nassih-yassine/Dep-Vet/issues/27).
+
 ## 1.8.0 — 2026-12-16
 
 - **Workspace audit.** `dep-vet audit .` discovers every supported lockfile

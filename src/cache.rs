@@ -61,7 +61,7 @@ pub struct ImportSummary {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BundleError {
-    #[error("could not read cache bundle: {0}")]
+    #[error("could not read cache bundle")]
     Io(#[from] std::io::Error),
     #[error("cache bundle is compressed to more than {0} bytes")]
     TooLargeCompressed(u64),
@@ -465,24 +465,24 @@ fn read_compressed<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, BundleErro
     Ok(compressed)
 }
 
-/// Read and validate a cache bundle without touching the local cache.
-pub fn read_bundle(path: &Path) -> Result<Vec<CacheEntry>, BundleError> {
-    let file = std::fs::File::open(path)?;
-    let metadata = file.metadata()?;
-    if metadata.len() > MAX_BUNDLE_COMPRESSED_BYTES {
-        return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
+/// Decode a gzip-compressed bundle with caller-provided bounds. The file
+/// reader and fuzz harness share this path so the bounds are enforced once.
+pub(crate) fn decode_bundle_bytes(
+    compressed: &[u8],
+    max_compressed: u64,
+    max_decompressed: u64,
+) -> Result<Vec<CacheEntry>, BundleError> {
+    if compressed.len() as u64 > max_compressed {
+        return Err(BundleError::TooLargeCompressed(max_compressed));
     }
-    let compressed = read_compressed(file, MAX_BUNDLE_COMPRESSED_BYTES)?;
     let decoder = MultiGzDecoder::new(Cursor::new(compressed));
-    let mut limited = decoder.take(MAX_BUNDLE_DECOMPRESSED_BYTES + 1);
+    let mut limited = decoder.take(max_decompressed.saturating_add(1));
     let mut json = Vec::new();
     limited
         .read_to_end(&mut json)
         .map_err(|error| BundleError::NotGzip(error.to_string()))?;
-    if json.len() as u64 > MAX_BUNDLE_DECOMPRESSED_BYTES {
-        return Err(BundleError::TooLargeDecompressed(
-            MAX_BUNDLE_DECOMPRESSED_BYTES,
-        ));
+    if json.len() as u64 > max_decompressed {
+        return Err(BundleError::TooLargeDecompressed(max_decompressed));
     }
     let bundle: Bundle = serde_json::from_slice(&json)
         .map_err(|error| BundleError::InvalidJson(error.to_string()))?;
@@ -503,6 +503,21 @@ pub fn read_bundle(path: &Path) -> Result<Vec<CacheEntry>, BundleError> {
         }
     }
     Ok(bundle.entries)
+}
+
+/// Read and validate a cache bundle without touching the local cache.
+pub fn read_bundle(path: &Path) -> Result<Vec<CacheEntry>, BundleError> {
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.len() > MAX_BUNDLE_COMPRESSED_BYTES {
+        return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
+    }
+    let compressed = read_compressed(file, MAX_BUNDLE_COMPRESSED_BYTES)?;
+    decode_bundle_bytes(
+        &compressed,
+        MAX_BUNDLE_COMPRESSED_BYTES,
+        MAX_BUNDLE_DECOMPRESSED_BYTES,
+    )
 }
 
 pub fn cache_directory() -> Option<PathBuf> {

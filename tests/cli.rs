@@ -5454,6 +5454,31 @@ fn cache_export_and_import_move_a_warmed_cache_between_machines() {
 }
 
 #[test]
+fn cache_import_missing_bundle_prints_the_os_cause_once() {
+    let cache_dir = tempfile::tempdir().unwrap();
+    let bundles = tempfile::tempdir().unwrap();
+    let missing = bundles.path().join("missing.bundle.gz");
+    let cause = std::fs::File::open(&missing).unwrap_err().to_string();
+    let expected = format!(
+        "dep-vet: reading {}: could not read cache bundle: {cause}\ndep-vet could not finish the check; this is not a verdict (exit 3).\n",
+        missing.display()
+    );
+
+    let output = dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .env("DEPVET_NO_NPMRC", "1")
+        .env("DEPVET_NO_PIP_CONFIG", "1")
+        .args(["cache", "import"])
+        .arg(&missing)
+        .assert()
+        .code(3)
+        .get_output()
+        .clone();
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+}
+
+#[test]
 fn cache_bundle_errors_are_exit_three_and_do_not_damage_the_cache() {
     let cache_dir = tempfile::tempdir().unwrap();
     let bundles = tempfile::tempdir().unwrap();
@@ -9042,6 +9067,38 @@ fn audit_package_json_audits_a_manifest_without_a_lockfile() {
 }
 
 #[test]
+fn manifest_audit_treats_an_empty_range_as_wildcard() {
+    let registry = manifest_registry(&[(
+        "left-pad",
+        manifest_packument("left-pad", "1.3.0", &[("1.2.0", ""), ("1.3.0", "")]),
+    )]);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package.json"),
+        r#"{"dependencies":{"left-pad":""}}"#,
+    )
+    .unwrap();
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", "package.json", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["kind"], "manifest");
+    assert_eq!(value["packages"][0]["name"], "left-pad");
+    assert_eq!(value["packages"][0]["version"], "1.3.0");
+    assert!(
+        value["errors"].as_array().unwrap().is_empty(),
+        "an empty range must not be reported unresolved: {value}"
+    );
+}
+
+#[test]
 fn manifest_audit_flags_a_dependency_and_reports_unresolved_specs() {
     let package = PackageFixture {
         scripts: r#"{"postinstall":"node setup.js"}"#,
@@ -9283,6 +9340,109 @@ fn audit_dot_audits_every_lockfile_with_per_file_attribution() {
 }
 
 #[test]
+fn workspace_discloses_skipped_directories_without_changing_the_exit_code() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(directory.path().join("vendor/x")).unwrap();
+    std::fs::create_dir_all(directory.path().join("node_modules/y")).unwrap();
+    std::fs::create_dir_all(directory.path().join("target/empty")).unwrap();
+    std::fs::write(
+        directory.path().join("vendor/x/package-lock.json"),
+        lockfile_json(&[]),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.path().join("node_modules/y/package-lock.json"),
+        lockfile_json(&[]),
+    )
+    .unwrap();
+
+    let output = binary()
+        .env("DEPVET_NO_CACHE", "1")
+        .env("DEPVET_NO_NPMRC", "1")
+        .env("DEPVET_NO_PIP_CONFIG", "1")
+        .current_dir(directory.path())
+        .args(["audit", ".", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["kind"], "workspace");
+    assert_eq!(value["exit_code"], 0);
+    assert_eq!(value["errors"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        value["skipped_directories"],
+        serde_json::json!(["node_modules", "vendor"])
+    );
+
+    let human = binary()
+        .env("DEPVET_NO_CACHE", "1")
+        .env("DEPVET_NO_NPMRC", "1")
+        .env("DEPVET_NO_PIP_CONFIG", "1")
+        .current_dir(directory.path())
+        .args(["audit", ".", "--no-color"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let human = String::from_utf8(human).unwrap();
+    assert!(
+        human.contains("skipped directories containing lockfiles (not audited):"),
+        "{human}"
+    );
+    assert!(
+        human.contains("no lockfiles audited; skipped directories contain lockfiles"),
+        "{human}"
+    );
+    assert!(!human.contains("no supported lockfiles found"), "{human}");
+    assert!(human.contains("node_modules"), "{human}");
+    assert!(human.contains("vendor"), "{human}");
+    assert!(!human.contains("target"), "{human}");
+}
+
+#[test]
+fn workspace_include_vendored_includes_only_vendor_and_target() {
+    let directory = tempfile::tempdir().unwrap();
+    for skipped in [".git", "node_modules", "target", "vendor"] {
+        std::fs::create_dir_all(directory.path().join(skipped)).unwrap();
+        std::fs::write(
+            directory.path().join(skipped).join("package-lock.json"),
+            lockfile_json(&[]),
+        )
+        .unwrap();
+    }
+
+    let output = binary()
+        .env("DEPVET_NO_CACHE", "1")
+        .env("DEPVET_NO_NPMRC", "1")
+        .env("DEPVET_NO_PIP_CONFIG", "1")
+        .current_dir(directory.path())
+        .args(["audit", ".", "--include-vendored", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let files: Vec<&str> = value["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|file| file["lockfile"].as_str())
+        .collect();
+    assert_eq!(
+        files,
+        vec!["target/package-lock.json", "vendor/package-lock.json"]
+    );
+    assert_eq!(
+        value["skipped_directories"],
+        serde_json::json!([".git", "node_modules"])
+    );
+}
+
+#[test]
 fn workspace_exit_takes_the_worst_file_and_is_not_overwritten_by_a_later_clean_one() {
     let package = PackageFixture::clean("ws-second-clean");
     let registry = registry_with(&[package], None);
@@ -9419,6 +9579,44 @@ fn baseline_is_not_written_when_the_report_destination_is_refused() {
         !directory.path().join("baseline.json").exists(),
         "a refused report destination must not leave a committed baseline"
     );
+}
+
+#[test]
+fn workspace_output_refuses_directories_and_read_only_destinations() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package-lock.json"),
+        lockfile_json(&[]),
+    )
+    .unwrap();
+    let directory_target = directory.path().join("report-dir");
+    std::fs::create_dir(&directory_target).unwrap();
+
+    binary()
+        .env("DEPVET_NO_CACHE", "1")
+        .current_dir(directory.path())
+        .args(["audit", ".", "--json", "-o", "report-dir"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("refusing to replace directory"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let read_only = directory.path().join("read-only.json");
+        std::fs::write(&read_only, "original").unwrap();
+        std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o444)).unwrap();
+        binary()
+            .env("DEPVET_NO_CACHE", "1")
+            .current_dir(directory.path())
+            .args(["audit", ".", "--json", "-o", "read-only.json"])
+            .assert()
+            .code(3)
+            .stderr(predicate::str::contains(
+                "refusing to replace read-only report",
+            ));
+        assert_eq!(std::fs::read_to_string(&read_only).unwrap(), "original");
+    }
 }
 
 #[test]

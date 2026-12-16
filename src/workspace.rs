@@ -5,11 +5,18 @@
 //! hitting a cap is reported as an incomplete scan instead of quietly returning
 //! a partial workspace.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 pub const MAX_WORKSPACE_FILES: usize = 1_000;
 pub const MAX_WORKSPACE_ENTRIES: usize = 100_000;
 pub const MAX_WORKSPACE_DEPTH: usize = 64;
+/// Cap the number of skipped directories listed in a report; the remainder is
+/// disclosed as a count so a giant generated tree cannot flood output.
+pub const MAX_SKIPPED_DIRECTORIES: usize = 20;
+/// Bound the extra walk used to tell whether a skipped directory contains a
+/// supported lockfile. This budget is shared by every probe in one discovery.
+pub const MAX_SKIPPED_PROBE_ENTRIES: usize = 10_000;
 
 /// Directories that hold build output or installed dependencies rather than
 /// project lockfiles. Keeping this list small avoids hiding real projects.
@@ -41,6 +48,17 @@ pub struct Discovery {
     /// the workspace report incomplete.
     pub errors: Vec<String>,
     pub skipped_symlinks: usize,
+    /// Skipped directories whose bounded probe found a supported lockfile.
+    /// Entries are relative to the workspace root and sorted.
+    pub skipped_directories: Vec<String>,
+    /// Skipped directories found with lockfiles beyond the display cap.
+    pub skipped_directories_omitted: usize,
+    /// True when a skipped-directory probe could not finish (entry budget or
+    /// an unreadable path), so the disclosure itself may be incomplete.
+    pub skipped_probe_truncated: bool,
+    /// True when two distinct skipped directories rendered to the same lossy
+    /// label, so the list cannot uniquely name them.
+    pub skipped_directories_ambiguous: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -56,11 +74,23 @@ pub enum WorkspaceError {
 }
 
 pub fn discover(root: &Path) -> Result<Discovery, WorkspaceError> {
-    discover_with_limits(
+    discover_with_options(root, false)
+}
+
+/// Discover lockfiles, optionally walking only the `vendor` and `target`
+/// skipped directories. `.git`, `node_modules`, and every other generated
+/// directory remain skipped and are still disclosed when they hold a lockfile.
+pub fn discover_with_options(
+    root: &Path,
+    include_vendored: bool,
+) -> Result<Discovery, WorkspaceError> {
+    discover_with_options_and_limits(
         root,
+        include_vendored,
         MAX_WORKSPACE_FILES,
         MAX_WORKSPACE_ENTRIES,
         MAX_WORKSPACE_DEPTH,
+        MAX_SKIPPED_PROBE_ENTRIES,
     )
 }
 
@@ -191,6 +221,24 @@ pub fn discover_with_limits(
     max_entries: usize,
     max_depth: usize,
 ) -> Result<Discovery, WorkspaceError> {
+    discover_with_options_and_limits(
+        root,
+        false,
+        max_files,
+        max_entries,
+        max_depth,
+        max_entries.min(MAX_SKIPPED_PROBE_ENTRIES),
+    )
+}
+
+fn discover_with_options_and_limits(
+    root: &Path,
+    include_vendored: bool,
+    max_files: usize,
+    max_entries: usize,
+    max_depth: usize,
+    max_probe_entries: usize,
+) -> Result<Discovery, WorkspaceError> {
     let metadata = std::fs::metadata(root).map_err(|source| WorkspaceError::Read {
         path: root.display().to_string(),
         source,
@@ -202,6 +250,10 @@ pub fn discover_with_limits(
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut seen_entries = 0usize;
     let mut truncated = false;
+    let mut skipped_directories: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut skipped_probe_truncated = false;
+    let mut skipped_directories_ambiguous = false;
+    let mut skipped_probe_budget = max_probe_entries;
 
     while let Some((directory, depth)) = stack.pop() {
         if depth > max_depth {
@@ -257,10 +309,24 @@ pub fn discover_with_limits(
             let path = entry.path();
             if file_type.is_dir() {
                 let name = entry.file_name();
-                if SKIPPED_DIRECTORIES
-                    .iter()
-                    .any(|skipped| name.to_string_lossy() == *skipped)
-                {
+                let name = name.to_string_lossy();
+                let skipped = SKIPPED_DIRECTORIES.iter().any(|skipped| name == *skipped);
+                let included = include_vendored && matches!(name.as_ref(), "vendor" | "target");
+                if skipped && !included {
+                    let remaining_depth = max_depth.saturating_sub(depth + 1);
+                    let outcome =
+                        probe_skipped_directory(&path, remaining_depth, &mut skipped_probe_budget);
+                    if outcome.incomplete {
+                        skipped_probe_truncated = true;
+                    }
+                    if outcome.found {
+                        let label = display_relative(root, &path);
+                        if let Some(previous) = skipped_directories.insert(label, path.clone())
+                            && previous != path
+                        {
+                            skipped_directories_ambiguous = true;
+                        }
+                    }
                     continue;
                 }
                 stack.push((path, depth + 1));
@@ -311,7 +377,96 @@ pub fn discover_with_limits(
         }
     }
     discovery.files = unique;
+    let mut skipped_directories: Vec<String> = skipped_directories.into_keys().collect();
+    let skipped_directories_omitted = skipped_directories
+        .len()
+        .saturating_sub(MAX_SKIPPED_DIRECTORIES);
+    skipped_directories.truncate(MAX_SKIPPED_DIRECTORIES);
+    discovery.skipped_directories = skipped_directories;
+    discovery.skipped_directories_omitted = skipped_directories_omitted;
+    discovery.skipped_probe_truncated = skipped_probe_truncated;
+    discovery.skipped_directories_ambiguous = skipped_directories_ambiguous;
     Ok(discovery)
+}
+
+struct ProbeOutcome {
+    found: bool,
+    incomplete: bool,
+}
+
+/// Bounded, symlink-safe check for a supported lockfile beneath a skipped
+/// directory. It never mutates discovery errors: the probe is only for
+/// disclosure, and an unreadable or budget-limited path is reported as an
+/// incomplete disclosure instead.
+fn probe_skipped_directory(
+    directory: &Path,
+    remaining_depth: usize,
+    budget: &mut usize,
+) -> ProbeOutcome {
+    let mut stack = vec![(directory.to_path_buf(), 0usize)];
+    while let Some((directory, depth)) = stack.pop() {
+        if depth > remaining_depth {
+            continue;
+        }
+        let Ok(mut read_dir) = std::fs::read_dir(&directory) else {
+            return ProbeOutcome {
+                found: false,
+                incomplete: true,
+            };
+        };
+        let mut entries = Vec::new();
+        let mut incomplete = false;
+        loop {
+            match read_dir.next() {
+                None => break,
+                Some(entry) => {
+                    if *budget == 0 {
+                        incomplete = true;
+                        break;
+                    }
+                    *budget -= 1;
+                    match entry {
+                        Ok(entry) => entries.push(entry),
+                        Err(_) => incomplete = true,
+                    }
+                }
+            }
+        }
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let Ok(file_type) = entry.file_type() else {
+                incomplete = true;
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if file_type.is_dir() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if SKIPPED_DIRECTORIES.iter().any(|skipped| name == *skipped) {
+                    continue;
+                }
+                stack.push((path, depth + 1));
+            } else if file_type.is_file() && crate::lockfile::detect(&path).is_ok() {
+                return ProbeOutcome {
+                    found: true,
+                    incomplete,
+                };
+            }
+        }
+        if incomplete {
+            return ProbeOutcome {
+                found: false,
+                incomplete: true,
+            };
+        }
+    }
+    ProbeOutcome {
+        found: false,
+        incomplete: false,
+    }
 }
 
 fn display_relative(root: &Path, path: &Path) -> String {
@@ -421,6 +576,60 @@ mod tests {
         assert_eq!(discovery.skipped_symlinks, 2);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_directory_is_reported() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let locked = root.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("package-lock.json"), "{}").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let still_readable = std::fs::read_dir(&locked).is_ok();
+        let discovery = discover(root).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if still_readable {
+            // Running as root can read mode 000 directories; no assertion possible.
+            return;
+        }
+        assert!(discovery.files.is_empty(), "{:?}", discovery.files);
+        assert!(
+            discovery
+                .errors
+                .iter()
+                .any(|error| error.contains("locked")),
+            "{:?}",
+            discovery.errors
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lossy_relative_path_collisions_are_rejected() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for bytes in [b"dir\xff".to_vec(), b"dir\xfe".to_vec()] {
+            let name = std::ffi::OsString::from_vec(bytes);
+            let path = root.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("package-lock.json"), "{}").unwrap();
+        }
+        let discovery = discover(root).unwrap();
+        assert!(discovery.files.is_empty(), "{:?}", discovery.files);
+        assert!(
+            discovery
+                .errors
+                .iter()
+                .any(|error| error.contains("ambiguous workspace path attribution")),
+            "{:?}",
+            discovery.errors
+        );
+    }
+
     #[test]
     fn directory_depth_limit_is_reported() {
         let directory = tempfile::tempdir().unwrap();
@@ -437,6 +646,190 @@ mod tests {
             "{:?}",
             discovery.errors
         );
+
+        let within = discover_with_limits(root, 10, 100, 2).unwrap();
+        assert_eq!(within.files.len(), 1);
+        assert!(within.files[0].relative.ends_with("a/b/package-lock.json"));
+        assert!(within.errors.is_empty(), "{:?}", within.errors);
+    }
+
+    #[test]
+    fn a_lockfile_replaced_by_a_directory_after_discovery_is_an_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let path = root.join("package-lock.json");
+        std::fs::write(&path, "{}").unwrap();
+        let discovery = discover(root).unwrap();
+        assert_eq!(discovery.files.len(), 1);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let error = match open_discovered_file(root, &discovery.files[0]) {
+            Ok(_) => panic!("a directory must not open as a lockfile"),
+            Err(error) => error,
+        };
+        assert!(error.contains("no longer a regular file"), "{error}");
+    }
+
+    #[test]
+    fn skipped_directories_with_lockfiles_are_disclosed_sorted_without_becoming_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("vendor/x")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/y")).unwrap();
+        std::fs::create_dir_all(root.join("target/empty")).unwrap();
+        std::fs::write(root.join("vendor/x/package-lock.json"), "{}").unwrap();
+        std::fs::write(root.join("node_modules/y/package-lock.json"), "{}").unwrap();
+
+        let discovery = discover(root).unwrap();
+        assert!(discovery.files.is_empty(), "{:?}", discovery.files);
+        assert!(discovery.errors.is_empty(), "{:?}", discovery.errors);
+        assert_eq!(
+            discovery.skipped_directories,
+            vec!["node_modules".to_string(), "vendor".to_string()]
+        );
+        assert_eq!(discovery.skipped_directories_omitted, 0);
+    }
+
+    #[test]
+    fn skipped_directory_disclosure_is_sorted_and_capped_with_an_omitted_count() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for index in 0..MAX_SKIPPED_DIRECTORIES + 2 {
+            let path = root.join(format!("pkg{index:02}/target"));
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("package-lock.json"), "{}").unwrap();
+        }
+        let discovery = discover(root).unwrap();
+        assert_eq!(discovery.skipped_directories.len(), MAX_SKIPPED_DIRECTORIES);
+        assert_eq!(discovery.skipped_directories_omitted, 2);
+        let mut sorted = discovery.skipped_directories.clone();
+        sorted.sort();
+        assert_eq!(discovery.skipped_directories, sorted);
+        assert!(discovery.files.is_empty());
+    }
+
+    #[test]
+    fn include_vendored_includes_only_vendor_and_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for skipped in [".git", "node_modules", "target", "vendor"] {
+            std::fs::create_dir_all(root.join(skipped)).unwrap();
+            std::fs::write(root.join(skipped).join("package-lock.json"), "{}").unwrap();
+        }
+        let default = discover(root).unwrap();
+        assert!(default.files.is_empty());
+        assert_eq!(
+            default.skipped_directories,
+            vec![
+                ".git".to_string(),
+                "node_modules".to_string(),
+                "target".to_string(),
+                "vendor".to_string()
+            ]
+        );
+
+        let included = discover_with_options(root, true).unwrap();
+        let files: Vec<&str> = included
+            .files
+            .iter()
+            .map(|file| file.relative.as_str())
+            .collect();
+        assert_eq!(
+            files,
+            vec!["target/package-lock.json", "vendor/package-lock.json"]
+        );
+        assert_eq!(
+            included.skipped_directories,
+            vec![".git".to_string(), "node_modules".to_string()]
+        );
+    }
+
+    #[test]
+    fn skipped_directory_probe_is_bounded_and_never_follows_symlinks() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("vendor")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("package-lock.json"), "{}").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), root.join("vendor/linked")).unwrap();
+        let bounded = discover_with_options_and_limits(root, false, 10, 100, 8, 5).unwrap();
+        assert!(bounded.skipped_directories.is_empty());
+        assert!(bounded.errors.is_empty());
+
+        std::fs::create_dir_all(root.join("vendor/nested")).unwrap();
+        std::fs::write(root.join("vendor/nested/package-lock.json"), "{}").unwrap();
+        let found = discover_with_options_and_limits(root, false, 10, 100, 8, 5).unwrap();
+        assert_eq!(found.skipped_directories, vec!["vendor".to_string()]);
+
+        std::fs::create_dir_all(root.join("node_modules/many")).unwrap();
+        for index in 0..10 {
+            std::fs::write(root.join(format!("node_modules/many/file{index}")), "x").unwrap();
+        }
+        let truncated = discover_with_options_and_limits(root, false, 100, 100, 8, 3).unwrap();
+        assert!(truncated.skipped_probe_truncated);
+        assert!(truncated.errors.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_skipped_directory_marks_the_probe_incomplete() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let vendor = root.join("vendor");
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::write(vendor.join("package-lock.json"), "{}").unwrap();
+        std::fs::set_permissions(&vendor, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let still_readable = std::fs::read_dir(&vendor).is_ok();
+        let discovery = discover(root).unwrap();
+        std::fs::set_permissions(&vendor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if still_readable {
+            return;
+        }
+        assert!(discovery.files.is_empty());
+        assert!(discovery.errors.is_empty(), "{:?}", discovery.errors);
+        assert!(
+            discovery.skipped_probe_truncated,
+            "an unreadable skipped directory must mark the probe incomplete"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ambiguous_skipped_directory_labels_are_disclosed() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for bytes in [b"dir\xff".to_vec(), b"dir\xfe".to_vec()] {
+            let parent = root.join(std::ffi::OsString::from_vec(bytes));
+            let skipped = parent.join("node_modules");
+            std::fs::create_dir_all(&skipped).unwrap();
+            std::fs::write(skipped.join("package-lock.json"), "{}").unwrap();
+        }
+        let discovery = discover(root).unwrap();
+        assert!(discovery.files.is_empty());
+        assert_eq!(discovery.skipped_directories.len(), 1);
+        assert!(
+            discovery.skipped_directories_ambiguous,
+            "two skipped paths rendering identically must be disclosed"
+        );
+        assert!(discovery.errors.is_empty(), "{:?}", discovery.errors);
+    }
+
+    #[test]
+    fn skipped_dir_probe_budget_truncation_is_disclosed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("node_modules/many")).unwrap();
+        for index in 0..10 {
+            std::fs::write(root.join(format!("node_modules/many/file{index}")), "x").unwrap();
+        }
+        let truncated = discover_with_options_and_limits(root, false, 100, 100, 8, 3).unwrap();
+        assert!(truncated.skipped_probe_truncated);
+        assert!(truncated.errors.is_empty());
     }
 
     #[test]

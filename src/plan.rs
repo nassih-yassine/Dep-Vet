@@ -117,16 +117,21 @@ pub fn split_spec(input: &str) -> Result<(String, String), String> {
 
 /// npm allows `||`; the semver crate models Cargo requirements, which do not.
 /// Each alternative is tried separately.
-fn range_matches(range: &str, version: &Version) -> bool {
-    range
+pub(crate) fn range_matches(range: &str, version: &Version) -> bool {
+    let matches = |part: &str| {
+        npm_requirement(part)
+            .and_then(|requirement| VersionReq::parse(&requirement).ok())
+            .is_some_and(|requirement| requirement.matches(version))
+    };
+    let mut alternatives = range
         .split("||")
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .any(|part| {
-            npm_requirement(part)
-                .and_then(|requirement| VersionReq::parse(&requirement).ok())
-                .is_some_and(|requirement| requirement.matches(version))
-        })
+        .peekable();
+    if alternatives.peek().is_none() {
+        return matches("*");
+    }
+    alternatives.any(matches)
 }
 
 /// Translate npm range syntax into Cargo's: space-separated comparators,
@@ -871,6 +876,10 @@ mod tests {
             split_spec("express").unwrap(),
             ("express".to_string(), "latest".to_string())
         );
+        assert_eq!(
+            split_spec("express@").unwrap(),
+            ("express".to_string(), "latest".to_string())
+        );
     }
 
     #[test]
@@ -909,6 +918,51 @@ mod tests {
             "git+https://example.test/repo.git",
             &version
         ));
+    }
+
+    #[test]
+    fn empty_ranges_mean_any_version_but_mixed_ranges_keep_their_meaning() {
+        let v = |text: &str| Version::parse(text).unwrap();
+        for range in ["", "   ", "||", " || "] {
+            assert!(range_matches(range, &v("1.3.0")), "{range:?}");
+        }
+        assert!(range_matches("1.x || ", &v("1.5.0")));
+        assert!(!range_matches("1.x || ", &v("2.0.0")));
+        assert!(!range_matches("not-a-range", &v("1.3.0")));
+    }
+
+    #[test]
+    fn wildcard_ranges_and_exact_or_tagged_versions_keep_their_precedence() {
+        let document = packument(&[
+            ("1.0.0", &[]),
+            ("1.5.0", &[]),
+            ("2.0.0", &[]),
+            ("3.0.0", &[]),
+        ]);
+        for range in ["x", "*", ""] {
+            assert_eq!(
+                choose_version(&document, range).map(String::as_str),
+                Some("3.0.0"),
+                "{range:?}"
+            );
+        }
+        assert_eq!(
+            choose_version(&document, "latest").map(String::as_str),
+            Some("1.0.0")
+        );
+        assert_eq!(
+            choose_version(&document, "2.0.0").map(String::as_str),
+            Some("2.0.0")
+        );
+    }
+
+    #[test]
+    fn empty_range_resolves_a_manifest_dependency_like_a_wildcard() {
+        let document = packument(&[("1.0.0", &[]), ("1.3.0", &[])]);
+        assert_eq!(
+            choose_version(&document, "").map(String::as_str),
+            Some("1.3.0")
+        );
     }
 
     /// npm range grammar is not Cargo's: comparators are space-separated,

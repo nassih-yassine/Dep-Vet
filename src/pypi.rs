@@ -292,7 +292,11 @@ impl PypiClient {
     }
 }
 
-fn parse_project(spec: &PackageSpec, body: &str, url: &str) -> Result<PackageMeta, PypiError> {
+pub(crate) fn parse_project(
+    spec: &PackageSpec,
+    body: &str,
+    url: &str,
+) -> Result<PackageMeta, PypiError> {
     let project: Project =
         serde_json::from_str(body).map_err(|error| PypiError::Decode(error.to_string()))?;
 

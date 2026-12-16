@@ -433,7 +433,12 @@ Discovery skips symlinks and generated dependency/build trees (`node_modules`,
 `target`, `.git`, `.hg`, `.svn`, `vendor`, `.venv`, `venv`, `.tox`, `.gradle`,
 `__pycache__`) and is bounded at 1,000 lockfiles, 100,000 entries, and 64
 directory levels; unreadable directories or a truncated walk are reported as
-incomplete. Workspace audit supports human and JSON output; SARIF and baseline
+incomplete. Skipped directories whose bounded probe finds a supported lockfile
+are listed in `skipped_directories` (and human output) as not audited, sorted
+and capped at 20 with any overflow disclosed in `notes`; their presence never
+changes the exit code. `--include-vendored` walks `vendor` and `target` only —
+`.git`, `node_modules`, and the other generated trees stay skipped. Workspace
+audit supports human and JSON output; SARIF and baseline
 files apply to one lockfile, so pass that lockfile path instead. Output is
 written atomically and refuses to overwrite a discovered lockfile, to travel
 through a symlinked destination directory, or to replace a non-regular or
@@ -1063,6 +1068,18 @@ Tests never touch the public registry: `tests/cli.rs` starts a local HTTP server
 and points the binary at it through `DEPVET_*_BASE` variables, with the cache
 disabled except in cache tests.
 
+The standalone `fuzz/` crate is a separate Cargo workspace (not built by normal
+`cargo test`) and uses a narrow optional `fuzz-api` feature. With a nightly
+toolchain and `cargo-fuzz`, run a target from that directory:
+
+```sh
+cd fuzz
+cargo fuzz run lockfile_parse -- -max_total_time=600 -max_len=65536
+```
+
+See `fuzz/README.md` for all nine targets and the committed seed corpus. The
+weekly `fuzz` workflow is non-required and uploads crash artifacts on failure.
+
 Enable the tracked hooks once per clone:
 
 ```sh
@@ -1098,6 +1115,7 @@ workflow, and scans the MCP configs on every push. The generated
 | `src/workflows.rs`, `src/mcp_config.rs` | workflow and MCP config scans |
 | `src/sbom.rs`, `src/sarif.rs` | inventory and code-scanning output |
 | `src/http.rs`, `src/cache.rs`, `src/netpolicy.rs` | HTTP policy, cache, outbound URL checks |
+| `src/fuzz_api.rs`, `fuzz/` | pure fuzz entry points and the standalone fuzz workspace |
 | `src/report.rs`, `src/progress.rs` | rendering and the stderr progress bar |
 
 </details>

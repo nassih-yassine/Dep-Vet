@@ -119,6 +119,7 @@ pub struct BaselineArgs<'a> {
 /// hanging registry becomes "could not check" instead of an indefinite wait.
 pub const AUDIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_audit(
     auditor: &Auditor,
     allowlist: &dep_vet::allowlist::Allowlist,
@@ -127,6 +128,7 @@ pub fn run_audit(
     baseline_args: BaselineArgs<'_>,
     cli: &Cli,
     jobs: usize,
+    include_vendored: bool,
 ) -> anyhow::Result<u8> {
     if path.is_dir() {
         return run_workspace_audit(
@@ -137,6 +139,7 @@ pub fn run_audit(
             baseline_args,
             cli,
             jobs,
+            include_vendored,
         );
     }
     run_single_file_audit(
@@ -238,6 +241,7 @@ pub fn run_single_file_audit(
 /// Audit every supported lockfile under one directory, keeping each file's
 /// report separate. The exit code is the worst file's code, so an incomplete
 /// file cannot be hidden by a later clean one.
+#[allow(clippy::too_many_arguments)]
 fn run_workspace_audit(
     auditor: &Auditor,
     allowlist: &dep_vet::allowlist::Allowlist,
@@ -246,6 +250,7 @@ fn run_workspace_audit(
     baseline_args: BaselineArgs<'_>,
     cli: &Cli,
     jobs: usize,
+    include_vendored: bool,
 ) -> anyhow::Result<u8> {
     let Output {
         format,
@@ -265,7 +270,7 @@ fn run_workspace_audit(
             "SARIF output needs one lockfile; pass the lockfile path or use --format json for a workspace"
         );
     }
-    let discovery = dep_vet::workspace::discover(root)?;
+    let discovery = dep_vet::workspace::discover_with_options(root, include_vendored)?;
     if destination.is_some() && !discovery.errors.is_empty() {
         anyhow::bail!(
             "refusing to write a workspace report when discovery is incomplete ({} error(s)); fix the errors or remove -o",
@@ -309,6 +314,29 @@ fn run_workspace_audit(
             }
         ));
     }
+    if discovery.skipped_directories_omitted > 0 {
+        notes.push(format!(
+            "{} more skipped director{} contained lockfiles (not all shown)",
+            discovery.skipped_directories_omitted,
+            if discovery.skipped_directories_omitted == 1 {
+                "y"
+            } else {
+                "ies"
+            }
+        ));
+    }
+    if discovery.skipped_probe_truncated {
+        notes.push(
+            "skipped-directory check was incomplete (entry budget or unreadable paths); some skipped directories may contain lockfiles"
+                .to_string(),
+        );
+    }
+    if discovery.skipped_directories_ambiguous {
+        notes.push(
+            "some skipped directories have non-UTF-8 names that cannot be displayed distinctly"
+                .to_string(),
+        );
+    }
     let errors = discovery
         .errors
         .into_iter()
@@ -320,6 +348,7 @@ fn run_workspace_audit(
     let report = WorkspaceReport {
         root: root.display().to_string(),
         files,
+        skipped_directories: discovery.skipped_directories,
         notes,
         errors,
     };
