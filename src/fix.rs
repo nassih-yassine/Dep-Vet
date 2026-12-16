@@ -550,6 +550,7 @@ mod tests {
             license: None,
 
             notes: Vec::new(),
+            offline: false,
         }
     }
 

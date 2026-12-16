@@ -385,6 +385,7 @@ mod tests {
             license: None,
 
             notes: Vec::new(),
+            offline: false,
         };
         drop_accepted_upgrades(std::slice::from_mut(&mut report));
         assert!(report.upgrades.is_empty());

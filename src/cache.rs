@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TTL_SECONDS: i64 = 24 * 60 * 60;
@@ -109,7 +109,7 @@ impl Cache {
     }
 
     pub fn open(path: impl AsRef<Path>, ttl_seconds: i64) -> rusqlite::Result<Self> {
-        let connection = Connection::open(path)?;
+        let mut connection = Connection::open(path)?;
         // WAL lets a second dep-vet process (an agent hook, a watch loop) read
         // while another writes, and the timeout waits instead of failing with
         // "database is locked". Both are best effort: a filesystem that cannot
@@ -119,14 +119,17 @@ impl Cache {
         });
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
 
-        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        // Serialize version checks, migrations, table creation and pruning so
+        // two first opens cannot both observe the old version and one delayed
+        // initializer cannot drop evidence imported by the other.
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != SCHEMA_VERSION {
-            connection.execute("DROP TABLE IF EXISTS http_cache", ())?;
-            connection.execute("DROP TABLE IF EXISTS imported_cache", ())?;
-            connection.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), ())?;
+            transaction.execute("DROP TABLE IF EXISTS http_cache", ())?;
+            transaction.execute("DROP TABLE IF EXISTS imported_cache", ())?;
+            transaction.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), ())?;
         }
-
-        connection.execute(
+        transaction.execute(
             "CREATE TABLE IF NOT EXISTS http_cache (
                 key        TEXT PRIMARY KEY,
                 body       TEXT NOT NULL,
@@ -134,13 +137,13 @@ impl Cache {
             )",
             (),
         )?;
-        connection.execute(
+        transaction.execute(
             "CREATE INDEX IF NOT EXISTS http_cache_fetched_at ON http_cache(fetched_at)",
             (),
         )?;
         // Kept out of http_cache so an older binary connected to the same file
         // never serves imported bundle rows as online evidence.
-        connection.execute(
+        transaction.execute(
             "CREATE TABLE IF NOT EXISTS imported_cache (
                 key        TEXT PRIMARY KEY,
                 body       TEXT NOT NULL,
@@ -148,16 +151,17 @@ impl Cache {
             )",
             (),
         )?;
-        connection.execute(
+        transaction.execute(
             "CREATE INDEX IF NOT EXISTS imported_cache_fetched_at ON imported_cache(fetched_at)",
             (),
         )?;
         let cutoff = now_seconds() - RETENTION_SECONDS;
-        connection.execute("DELETE FROM http_cache WHERE fetched_at < ?1", (cutoff,))?;
-        connection.execute(
+        transaction.execute("DELETE FROM http_cache WHERE fetched_at < ?1", (cutoff,))?;
+        transaction.execute(
             "DELETE FROM imported_cache WHERE fetched_at < ?1",
             (cutoff,),
         )?;
+        transaction.commit()?;
 
         Ok(Self {
             connection,
@@ -344,37 +348,30 @@ impl Cache {
                 continue;
             }
             let fetched_at = entry.fetched_at.min(now);
-            let origin: Option<i64> = self
-                .connection
-                .query_row(
-                    "SELECT fetched_at FROM http_cache WHERE key = ?1",
-                    (&entry.key,),
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let imported: Option<i64> = self
-                .connection
-                .query_row(
-                    "SELECT fetched_at FROM imported_cache WHERE key = ?1",
-                    (&entry.key,),
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if origin
-                .into_iter()
-                .chain(imported)
-                .max()
-                .is_some_and(|existing| existing >= fetched_at)
-            {
-                summary.skipped += 1;
-                continue;
-            }
-            self.connection.execute(
-                "INSERT INTO imported_cache (key, body, fetched_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at",
+            // Compare and write in one statement so two concurrent importers
+            // cannot both pass the timestamp check and let the older bundle
+            // overwrite the newer row. SQLite serializes writers; the second
+            // statement observes the committed timestamp.
+            let changed = self.connection.execute(
+                "INSERT INTO imported_cache (key, body, fetched_at)
+                 SELECT ?1, ?2, ?3
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM http_cache WHERE key = ?1 AND fetched_at >= ?3
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM imported_cache WHERE key = ?1 AND fetched_at >= ?3
+                 )
+                 ON CONFLICT(key) DO UPDATE SET
+                     body = excluded.body,
+                     fetched_at = excluded.fetched_at
+                 WHERE excluded.fetched_at > imported_cache.fetched_at",
                 (&entry.key, &entry.body, fetched_at),
             )?;
-            summary.imported += 1;
+            if changed > 0 {
+                summary.imported += 1;
+            } else {
+                summary.skipped += 1;
+            }
         }
         Ok(summary)
     }
@@ -1005,5 +1002,81 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_older_import_cannot_replace_a_newer_imported_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path().join("cache.db"), 60).unwrap();
+        let now = now_seconds();
+        let first = cache
+            .merge_entries(
+                &[CacheEntry {
+                    key: "k".to_string(),
+                    body: "newer".to_string(),
+                    fetched_at: now,
+                }],
+                now,
+            )
+            .unwrap();
+        assert_eq!(first.imported, 1);
+        let second = cache
+            .merge_entries(
+                &[CacheEntry {
+                    key: "k".to_string(),
+                    body: "older".to_string(),
+                    fetched_at: now - 1,
+                }],
+                now,
+            )
+            .unwrap();
+        assert_eq!(second.imported, 0);
+        assert_eq!(second.skipped, 1);
+        assert_eq!(
+            cache.fresh_any_with("k", now, 60).unwrap().as_deref(),
+            Some("newer")
+        );
+    }
+
+    #[test]
+    fn concurrent_importers_keep_the_newest_row() {
+        use std::sync::{Arc, Barrier};
+
+        for _ in 0..10 {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("cache.db");
+            Cache::open(&path, 60).unwrap();
+            let now = now_seconds();
+            let barrier = Arc::new(Barrier::new(2));
+            let handles: Vec<_> = [("older", now - 10), ("newer", now)]
+                .into_iter()
+                .map(|(body, fetched_at)| {
+                    let path = path.clone();
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        let cache = Cache::open(&path, 60).unwrap();
+                        barrier.wait();
+                        cache
+                            .merge_entries(
+                                &[CacheEntry {
+                                    key: "k".to_string(),
+                                    body: body.to_string(),
+                                    fetched_at,
+                                }],
+                                now,
+                            )
+                            .unwrap()
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+            let cache = Cache::open(&path, 60).unwrap();
+            assert_eq!(
+                cache.fresh_any_with("k", now, 60).unwrap().as_deref(),
+                Some("newer")
+            );
+        }
     }
 }

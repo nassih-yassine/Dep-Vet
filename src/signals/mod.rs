@@ -204,6 +204,7 @@ pub fn report_with_policy(
         dependency_paths: Vec::new(),
         findings,
         notes,
+        offline: false,
     }
 }
 

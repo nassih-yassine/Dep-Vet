@@ -81,6 +81,13 @@ impl Auditor {
         }
     }
 
+    /// Attach the client's offline setting so report completeness follows the
+    /// client a library caller supplied, not only the process environment.
+    fn finish_report(&self, mut report: PackageReport) -> PackageReport {
+        report.offline = self.http.is_offline();
+        report
+    }
+
     /// Attach the OpenSSF Scorecard for the repository, when deps.dev has one.
     /// A miss stays `None`, which the report shows as not checked.
     fn attach_scorecard(&self, meta: &mut PackageMeta) {
@@ -148,7 +155,7 @@ impl Auditor {
                     .ok(),
             ),
         };
-        Ok(signals::report_with_policy(
+        Ok(self.finish_report(signals::report_with_policy(
             meta,
             Ecosystem::Npm,
             downloads,
@@ -157,7 +164,7 @@ impl Auditor {
             Profile::NPM,
             now,
             &self.policy,
-        ))
+        )))
     }
 
     /// Advisory lists for a whole tree, in package order. JSR has no advisory
@@ -221,7 +228,7 @@ impl Auditor {
                 .query(Ecosystem::Composer, &meta.name, &meta.version)
                 .ok(),
         };
-        Ok(signals::report_with_policy(
+        Ok(self.finish_report(signals::report_with_policy(
             meta,
             Ecosystem::Composer,
             None,
@@ -230,7 +237,7 @@ impl Auditor {
             Profile::COMPOSER,
             now,
             &self.policy,
-        ))
+        )))
     }
 
     pub fn audit_pub(
@@ -248,7 +255,7 @@ impl Auditor {
                 .query(Ecosystem::Pub, &meta.name, &meta.version)
                 .ok(),
         };
-        Ok(signals::report_with_policy(
+        Ok(self.finish_report(signals::report_with_policy(
             meta,
             Ecosystem::Pub,
             None,
@@ -257,7 +264,7 @@ impl Auditor {
             Profile::PUB,
             now,
             &self.policy,
-        ))
+        )))
     }
 
     pub fn audit_maven(
@@ -291,7 +298,7 @@ impl Auditor {
         if google_maven {
             report.findings.push(signals::advisory_coverage_partial());
         }
-        Ok(report)
+        Ok(self.finish_report(report))
     }
 
     pub fn audit_nuget(
@@ -309,7 +316,7 @@ impl Auditor {
                 .query(Ecosystem::NuGet, &meta.name, &meta.version)
                 .ok(),
         };
-        Ok(signals::report_with_policy(
+        Ok(self.finish_report(signals::report_with_policy(
             meta,
             Ecosystem::NuGet,
             None,
@@ -318,7 +325,7 @@ impl Auditor {
             Profile::NUGET,
             now,
             &self.policy,
-        ))
+        )))
     }
 
     pub fn audit_gem(
@@ -336,7 +343,7 @@ impl Auditor {
                 .query(Ecosystem::RubyGems, &meta.name, &meta.version)
                 .ok(),
         };
-        Ok(signals::report_with_policy(
+        Ok(self.finish_report(signals::report_with_policy(
             meta,
             Ecosystem::RubyGems,
             None,
@@ -345,7 +352,7 @@ impl Auditor {
             Profile::RUBYGEMS,
             now,
             &self.policy,
-        ))
+        )))
     }
 
     pub fn audit_jsr(
@@ -356,7 +363,7 @@ impl Auditor {
     ) -> Result<PackageReport, JsrError> {
         let mut meta = self.jsr.fetch(spec)?;
         self.attach_scorecard(&mut meta);
-        Ok(signals::report_with_policy(
+        Ok(self.finish_report(signals::report_with_policy(
             meta,
             Ecosystem::Jsr,
             None,
@@ -365,7 +372,7 @@ impl Auditor {
             Profile::JSR,
             now,
             &self.policy,
-        ))
+        )))
     }
 
     pub fn audit_go(
@@ -383,7 +390,7 @@ impl Auditor {
                 .query(Ecosystem::Go, &meta.name, &meta.version)
                 .ok(),
         };
-        Ok(signals::report_with_policy(
+        Ok(self.finish_report(signals::report_with_policy(
             meta,
             Ecosystem::Go,
             None,
@@ -392,7 +399,7 @@ impl Auditor {
             Profile::GO,
             now,
             &self.policy,
-        ))
+        )))
     }
 
     pub fn audit_crates(
@@ -410,7 +417,7 @@ impl Auditor {
                 .query(Ecosystem::CratesIo, &meta.name, &meta.version)
                 .ok(),
         };
-        Ok(signals::report_with_policy(
+        Ok(self.finish_report(signals::report_with_policy(
             meta,
             Ecosystem::CratesIo,
             None,
@@ -419,7 +426,7 @@ impl Auditor {
             Profile::CRATES,
             now,
             &self.policy,
-        ))
+        )))
     }
 
     pub fn audit_pypi(
@@ -437,7 +444,7 @@ impl Auditor {
                 .query(Ecosystem::Pypi, &meta.name, &meta.version)
                 .ok(),
         };
-        Ok(signals::report_with_policy(
+        Ok(self.finish_report(signals::report_with_policy(
             meta,
             Ecosystem::Pypi,
             None,
@@ -446,6 +453,6 @@ impl Auditor {
             Profile::PYPI,
             now,
             &self.policy,
-        ))
+        )))
     }
 }
