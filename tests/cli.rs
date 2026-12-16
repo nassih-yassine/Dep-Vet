@@ -8638,15 +8638,170 @@ fn malformed_package_json_is_a_tool_error() {
 }
 
 #[test]
-fn a_directory_is_not_a_lockfile() {
+fn a_directory_is_a_workspace_for_audit_but_not_for_lock() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir(directory.path().join("package-lock.json")).unwrap();
     binary()
         .current_dir(directory.path())
         .args(["audit", "package-lock.json"])
         .assert()
+        .code(0)
+        .stdout(predicate::str::contains("no supported lockfiles found"));
+    binary()
+        .current_dir(directory.path())
+        .args(["lock", "package-lock.json"])
+        .assert()
         .code(3)
         .stderr(predicate::str::contains("is a directory, not a lockfile"));
+}
+
+#[test]
+fn audit_dot_audits_every_lockfile_with_per_file_attribution() {
+    let registry = registry_with(
+        &[
+            PackageFixture::clean("expresss"),
+            PackageFixture::clean("ws-clean"),
+        ],
+        None,
+    );
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(directory.path().join("apps/a")).unwrap();
+    std::fs::create_dir_all(directory.path().join("apps/b")).unwrap();
+    std::fs::create_dir_all(directory.path().join("node_modules/evil")).unwrap();
+    std::fs::write(
+        directory.path().join("apps/a/package-lock.json"),
+        lockfile_json(&[("expresss", "1.0.0")]),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.path().join("apps/b/package-lock.json"),
+        lockfile_json(&[("ws-clean", "1.0.0")]),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.path().join("node_modules/evil/package-lock.json"),
+        lockfile_json(&[("missing-pkg", "1.0.0")]),
+    )
+    .unwrap();
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", ".", "--json"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["kind"], "workspace");
+    assert_eq!(value["root"], ".");
+    assert_eq!(value["exit_code"], 2);
+    let files = value["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{value}");
+    assert_eq!(files[0]["lockfile"], "apps/a/package-lock.json");
+    assert_eq!(files[0]["exit_code"], 2);
+    assert_eq!(files[0]["verdict"], "high");
+    assert_eq!(files[1]["lockfile"], "apps/b/package-lock.json");
+    assert_eq!(files[1]["exit_code"], 0);
+    assert_eq!(files[1]["verdict"], "info");
+    assert!(
+        !registry
+            .requests()
+            .iter()
+            .any(|path| path.contains("missing-pkg")),
+        "node_modules must be skipped: {:?}",
+        registry.requests()
+    );
+
+    let human = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", ".", "--no-color"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let human = String::from_utf8(human).unwrap();
+    assert!(human.contains(". (workspace)"), "{human}");
+    assert!(human.contains("2 lockfiles audited"), "{human}");
+    assert!(human.contains("apps/a/package-lock.json"), "{human}");
+    assert!(human.contains("apps/b/package-lock.json"), "{human}");
+    assert!(
+        human.contains("--- apps/a/package-lock.json ---"),
+        "{human}"
+    );
+    assert!(human.contains("HIGH (exit 2)"), "{human}");
+
+    registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", ".", "-o", "apps/a/package-lock.json"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("refusing to overwrite"));
+}
+
+#[test]
+fn workspace_exit_takes_the_worst_file_and_is_not_overwritten_by_a_later_clean_one() {
+    let package = PackageFixture::clean("ws-second-clean");
+    let registry = registry_with(&[package], None);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(directory.path().join("a")).unwrap();
+    std::fs::create_dir_all(directory.path().join("b")).unwrap();
+    std::fs::write(
+        directory.path().join("a/package-lock.json"),
+        lockfile_json(&[("ws-missing", "1.0.0")]),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.path().join("b/package-lock.json"),
+        lockfile_json(&[("ws-second-clean", "1.0.0")]),
+    )
+    .unwrap();
+
+    let output = registry
+        .command()
+        .current_dir(directory.path())
+        .args(["audit", ".", "--json"])
+        .assert()
+        .code(3)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["exit_code"], 3);
+    assert_eq!(value["files"][0]["lockfile"], "a/package-lock.json");
+    assert_eq!(value["files"][0]["exit_code"], 3);
+    assert_eq!(value["files"][0]["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(value["files"][1]["lockfile"], "b/package-lock.json");
+    assert_eq!(value["files"][1]["exit_code"], 0);
+}
+
+#[test]
+fn workspace_audit_refuses_baselines_and_sarif_but_accepts_empty_roots() {
+    let directory = tempfile::tempdir().unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", "."])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("no supported lockfiles found"));
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", ".", "--format", "sarif"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("SARIF output needs one lockfile"));
+    binary()
+        .current_dir(directory.path())
+        .args(["audit", ".", "--baseline", "base.json"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains(
+            "baseline files apply to one lockfile",
+        ));
 }
 
 #[test]

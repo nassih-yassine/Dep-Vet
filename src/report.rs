@@ -830,6 +830,172 @@ pub fn render_manifest_human_full(
     })
 }
 
+pub fn render_workspace_json(
+    report: &crate::model::WorkspaceReport,
+) -> Result<String, serde_json::Error> {
+    render_workspace_json_with(report, Severity::Warn)
+}
+
+pub fn render_workspace_json_with(
+    report: &crate::model::WorkspaceReport,
+    fail_on: Severity,
+) -> Result<String, serde_json::Error> {
+    #[derive(Serialize)]
+    struct FileJson<'a> {
+        #[serde(flatten)]
+        report: &'a AuditReport,
+        verdict: Severity,
+        exit_code: u8,
+    }
+
+    #[derive(Serialize)]
+    struct Json<'a> {
+        kind: &'static str,
+        root: &'a str,
+        files: Vec<FileJson<'a>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        notes: &'a Vec<String>,
+        errors: &'a [crate::model::LockFetchError],
+        verdict: Severity,
+        exit_code: u8,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unofficial_registry: bool,
+    }
+
+    let files = report
+        .files
+        .iter()
+        .map(|file| FileJson {
+            report: file,
+            verdict: file.verdict(),
+            exit_code: file.exit_code_with(fail_on),
+        })
+        .collect();
+    serde_json::to_string_pretty(&Json {
+        kind: "workspace",
+        root: &report.root,
+        files,
+        notes: &report.notes,
+        errors: &report.errors,
+        verdict: report.verdict(),
+        exit_code: report.exit_code_with(fail_on),
+        unofficial_registry: crate::netpolicy::insecure_active(),
+    })
+}
+
+pub fn render_workspace_human(
+    report: &crate::model::WorkspaceReport,
+    color: bool,
+    fail_on: Severity,
+) -> String {
+    render_workspace_human_full(report, color, fail_on, false)
+}
+
+pub fn render_workspace_human_full(
+    report: &crate::model::WorkspaceReport,
+    color: bool,
+    fail_on: Severity,
+    verbose: bool,
+) -> String {
+    let mut out = format!("{}{} (workspace)\n\n", unofficial_banner(), report.root);
+    if report.files.is_empty() {
+        out.push_str(&format!(
+            "  no supported lockfiles found under {}\n",
+            report.root
+        ));
+    } else {
+        out.push_str(&format!(
+            "  {} lockfile{} audited · {} package{} · {} finding{}\n\n",
+            report.files.len(),
+            if report.files.len() == 1 { "" } else { "s" },
+            report.packages(),
+            if report.packages() == 1 { "" } else { "s" },
+            report.findings(),
+            if report.findings() == 1 { "" } else { "s" }
+        ));
+        let width = report
+            .files
+            .iter()
+            .map(|file| file.lockfile.chars().count())
+            .max()
+            .unwrap_or(8)
+            .clamp(12, 56);
+        out.push_str(&format!(
+            "  {:<width$}  {:<10}  {:<8}  {}\n",
+            "LOCKFILE", "VERDICT", "PACKAGES", "FINDINGS"
+        ));
+        for file in &report.files {
+            let exit_code = file.exit_code_with(fail_on);
+            let label = outcome_label(file.verdict(), exit_code);
+            let findings: usize = file
+                .packages
+                .iter()
+                .map(|package| package.findings.len())
+                .sum();
+            out.push_str(&format!(
+                "  {:<width$}  {:<10}  {:<8}  {}\n",
+                truncate(&file.lockfile, width),
+                paint(label, outcome_color(file.verdict(), exit_code), color),
+                file.packages.len(),
+                findings
+            ));
+        }
+    }
+    if !report.errors.is_empty() {
+        out.push_str(&format!(
+            "\n  could not scan {} workspace path{}:\n",
+            report.errors.len(),
+            if report.errors.len() == 1 { "" } else { "s" }
+        ));
+        for error in &report.errors {
+            out.push_str(&format!("    {}: {}\n", error.package, error.message));
+        }
+        out.push_str("  this report is incomplete\n");
+    }
+    if !report.notes.is_empty() {
+        out.push_str("\n  notes:\n");
+        for note in &report.notes {
+            out.push_str(&format!("    {note}\n"));
+        }
+    }
+    for file in &report.files {
+        let actionable = file.verdict() > Severity::Info
+            || !file.errors.is_empty()
+            || file.packages.iter().any(|package| {
+                package
+                    .findings
+                    .iter()
+                    .any(|finding| finding.allowed || finding.is_baselined())
+            });
+        if verbose || actionable {
+            out.push_str(&format!("\n--- {} ---\n\n", file.lockfile));
+            out.push_str(&render_audit_human_full(file, color, fail_on, verbose));
+        }
+    }
+    let exit_code = report.exit_code_with(fail_on);
+    out.push_str(&format!(
+        "\n  {}\n",
+        verdict_line(
+            paint(
+                outcome_label(report.verdict(), exit_code),
+                outcome_color(report.verdict(), exit_code),
+                color
+            ),
+            exit_code,
+            &format!(
+                " · {} lockfile{}, {} package{}, {} finding{}",
+                report.files.len(),
+                if report.files.len() == 1 { "" } else { "s" },
+                report.packages(),
+                if report.packages() == 1 { "" } else { "s" },
+                report.findings(),
+                if report.findings() == 1 { "" } else { "s" }
+            )
+        )
+    ));
+    out
+}
+
 pub fn render_audit_json(report: &AuditReport) -> Result<String, serde_json::Error> {
     render_audit_json_with(report, Severity::Warn)
 }

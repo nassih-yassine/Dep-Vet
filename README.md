@@ -284,7 +284,7 @@ in [Supported ecosystems](#supported-ecosystems); the full rule list is
 | Command | Does | Try |
 |---|---|---|
 | `npm` · `pypi` · `crates` · `go` · `jsr` · `gem` · `nuget` · `maven` · `composer` · `pub` | Vet one package before adding it | `dep-vet npm express@5.3.0` |
-| `audit` | Audit every package installed by a lockfile, or declared in `package.json` | `dep-vet audit package-lock.json` · `dep-vet audit package.json` |
+| `audit` | Audit every package installed by a lockfile, declared in `package.json`, or under a workspace directory | `dep-vet audit package-lock.json` · `dep-vet audit package.json` · `dep-vet audit .` |
 | `lock` | Audit every dependency a lockfile change adds | `dep-vet lock package-lock.json --base origin/main` |
 | `watch` | Re-audit a lockfile every time it changes on disk | `dep-vet watch package-lock.json` |
 | `inspect` | Inspect a release archive without installing it | `dep-vet inspect npm lodash@4.17.20` |
@@ -409,25 +409,32 @@ range; profiles and BOM imports are Maven's job. An unreadable line exits `3`.
 
 #### Workspaces and multiple lockfiles
 
-One invocation reads one lockfile. There is no merged workspace mode, because
-each ecosystem resolves versions differently and a merged verdict would hide
-which file a finding came from. Audit each lockfile and combine the exit codes:
+`dep-vet audit .` walks a directory tree and audits every supported lockfile
+separately, with per-file attribution in the human table and the JSON envelope
+(`kind: "workspace"`). It does not merge packages or verdicts across files: the
+overall exit code is the worst file's, and an incomplete file exits `3` even when
+a later lockfile is clean. That replaces a shell loop that overwrites the status
+with the last iteration.
 
 ```sh
-status=0
-for lock in package-lock.json apps/*/package-lock.json; do
-  dep-vet audit "$lock" || status=$?
-done
-exit "$status"
+dep-vet audit .            # every lockfile under the current directory
+dep-vet audit . --json     # per-file reports under files[]
 ```
+
+Discovery skips symlinks and generated dependency/build trees (`node_modules`,
+`target`, `.git`, `.hg`, `.svn`, `vendor`, `.venv`, `venv`, `.tox`, `.gradle`,
+`__pycache__`) and is bounded at 1,000 lockfiles, 100,000 entries, and 64
+directory levels; unreadable directories or a truncated walk are reported as
+incomplete. Workspace audit supports human and JSON output; SARIF and baseline
+files apply to one lockfile, so pass that lockfile path instead.
 
 A pnpm workspace keeps one `pnpm-lock.yaml` at the root, so one run covers every
 package; pass that file, not the per-package manifests. `dep-vet audit
 package.json` vets the ranges a manifest declares before a lockfile exists, but
 it is a preview: it resolves each range to the newest matching release, not the
 versions a lockfile pins. A monorepo with npm and Cargo audits both, and each
-report names its own lockfile. `--jobs` applies per invocation; running four
-audits in parallel multiplies it.
+report names its own lockfile. `--jobs` applies per file; workspace files run one
+after another.
 
 ### Before installing a new tree
 
