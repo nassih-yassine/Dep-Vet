@@ -39,6 +39,7 @@ impl GuardReport {
                 package
                     .not_checked
                     .contains(&"advisories (source unavailable)")
+                    || package.offline_incomplete()
             })
         {
             // Any failed audit, unparsed install, or advisory outage makes the
@@ -260,12 +261,17 @@ fn package_json(package: &PackageReport) -> serde_json::Value {
         .chain(package.advisories.iter().map(|advisory| advisory.severity))
         .max()
         .unwrap_or(Severity::Info);
+    let exit_code = if package.offline_incomplete() {
+        crate::model::TOOL_ERROR_EXIT_CODE
+    } else {
+        verdict.exit_code()
+    };
     serde_json::json!({
         "ecosystem": ecosystem_label_for(&package.ecosystem),
         "name": package.name,
         "version": package.version,
         "verdict": verdict.label().to_ascii_lowercase(),
-        "exit_code": verdict.exit_code(),
+        "exit_code": exit_code,
         "findings": findings,
         "advisories": advisories,
         "not_checked": package.not_checked,

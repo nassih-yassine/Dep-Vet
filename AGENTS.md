@@ -13,10 +13,13 @@ These override convenience. Do not shortcut them.
 
 1. Feature work happens on a new branch and raises a pull request when
    complete. Once `cargo fmt --check`, `cargo clippy --all-targets -- -D
-   warnings`, and `cargo test` all pass (and CI is green), squash every commit
-   into one and merge the PR. Always squash before merging — `main` gets one
-   commit per PR. Stop and ask only when a decision would change scope, or when
-   a green build needs a judgement call.
+   warnings`, and `cargo test` all pass (and CI is green), check the PR comments
+   and reviews for suggested fixes or better implementations before merging.
+   If a reviewer is still running, wait for it; fix every actionable comment,
+   commit, and re-check that all checks pass before squash-merging. Always
+   squash before merging — `main` gets one commit per PR. Stop and ask only
+   when a decision would change scope, or when a green build needs a judgement
+   call.
 2. After a PR is merged, suggest whether to cut a release and recommend the
    bump: patch when only fixes/docs changed, minor for backwards-compatible
    features, major for breaking changes (or a batch of changes that warrants
@@ -239,6 +242,9 @@ pre-push hook plus CI on every push.
   suggest the next patch, minor, or major release and wait for the user's
   confirmation before tagging. Once confirmed, create the release and watch
   every release workflow finish.
+- Before merging any PR, read its comments and reviews. Wait while a code
+  reviewer is still running; address every actionable suggestion, commit the
+  fix, and confirm checks are green again before merging.
 - After a release, bump the reusable workflow's default `ref` to the new tag;
   `main` moving is not a version. The action downloads the prebuilt installer
   for that ref and only builds from source when no release exists.

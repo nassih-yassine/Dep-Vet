@@ -57,7 +57,7 @@ fn export(destination: &Path) -> Result<u8> {
     let Some(path) = database_path() else {
         anyhow::bail!("no cache directory could be determined; caching is off");
     };
-    crate::commands::output::ensure_distinct(&path, destination)?;
+    refuse_storage_destination(&path, destination)?;
     let entries = match open_if_present(&path)? {
         Some(cache) => cache.entries().context("reading cache entries")?,
         None => Vec::new(),
@@ -150,6 +150,49 @@ pub fn clear(path: &Path) -> Result<String> {
             removed.len(),
             if removed.len() == 1 { "" } else { "s" }
         ))
+    }
+}
+
+/// Cache storage includes SQLite's WAL and shared-memory sidecars; writing a
+/// bundle over any of them would break another live connection. A hard link to
+/// the database is safe because `write_bundle` replaces the destination path
+/// through a temporary file instead of truncating its inode.
+fn refuse_storage_destination(database: &Path, destination: &Path) -> Result<()> {
+    let destination = normalized_path(destination);
+    for suffix in ["", "-wal", "-shm"] {
+        let storage = with_suffix(database, suffix);
+        if destination == normalized_path(&storage) {
+            anyhow::bail!(
+                "refusing to write the cache bundle over cache storage {}",
+                storage.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn normalized_path(path: &Path) -> PathBuf {
+    let resolved = path.canonicalize().unwrap_or_else(|_| {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        match parent.canonicalize() {
+            Ok(parent) => parent.join(path.file_name().unwrap_or_default()),
+            Err(_) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+        }
+    });
+    #[cfg(windows)]
+    {
+        resolved
+            .to_string_lossy()
+            .strip_prefix(r"\\?\")
+            .map(PathBuf::from)
+            .unwrap_or(resolved)
+    }
+    #[cfg(not(windows))]
+    {
+        resolved
     }
 }
 

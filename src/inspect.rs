@@ -1182,6 +1182,14 @@ impl DiffReport {
     }
 
     pub fn exit_code(&self) -> u8 {
+        if crate::http::offline_from_env()
+            && self
+                .not_checked
+                .iter()
+                .any(|note| note.starts_with("advisory delta"))
+        {
+            return crate::model::TOOL_ERROR_EXIT_CODE;
+        }
         self.verdict().exit_code()
     }
 }

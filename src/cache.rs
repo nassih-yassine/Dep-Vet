@@ -15,7 +15,7 @@ pub const DEFAULT_TTL_SECONDS: i64 = 24 * 60 * 60;
 /// Entries older than this are deleted on open; the data is refetchable.
 pub const RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Bump when the table shape changes; old caches are dropped, not misread.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Portable cache bundle for moving a warmed cache to an air-gapped or
 /// rate-limited machine. The format is versioned and gzip-bounded on both
@@ -127,7 +127,10 @@ impl Cache {
             "CREATE TABLE IF NOT EXISTS http_cache (
                 key        TEXT PRIMARY KEY,
                 body       TEXT NOT NULL,
-                fetched_at INTEGER NOT NULL
+                fetched_at INTEGER NOT NULL,
+                -- Imported rows are usable only in strict offline mode; an online
+                -- check must refresh them from the origin before trusting them.
+                imported   INTEGER NOT NULL DEFAULT 0
             )",
             (),
         )?;
@@ -159,13 +162,36 @@ impl Cache {
         now: i64,
         ttl_seconds: i64,
     ) -> rusqlite::Result<Option<String>> {
+        self.fresh_with_scope(key, now, ttl_seconds, false)
+    }
+
+    /// Fresh entry including imported rows. Only strict offline mode may use
+    /// imported evidence; online mode must not mistake a bundle for a fresh
+    /// network answer.
+    pub fn fresh_any_with(
+        &self,
+        key: &str,
+        now: i64,
+        ttl_seconds: i64,
+    ) -> rusqlite::Result<Option<String>> {
+        self.fresh_with_scope(key, now, ttl_seconds, true)
+    }
+
+    fn fresh_with_scope(
+        &self,
+        key: &str,
+        now: i64,
+        ttl_seconds: i64,
+        include_imported: bool,
+    ) -> rusqlite::Result<Option<String>> {
+        let sql = if include_imported {
+            "SELECT body, fetched_at FROM http_cache WHERE key = ?1"
+        } else {
+            "SELECT body, fetched_at FROM http_cache WHERE key = ?1 AND imported = 0"
+        };
         let entry: Option<(String, i64)> = self
             .connection
-            .query_row(
-                "SELECT body, fetched_at FROM http_cache WHERE key = ?1",
-                (key,),
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row(sql, (key,), |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
         Ok(entry
             // A timestamp in the future means the clock moved backwards; do
@@ -182,14 +208,36 @@ impl Cache {
     }
 
     /// A stale entry with how long ago it was fetched, so a caller can refuse
-    /// advice that is too old or say exactly how old it is.
+    /// advice that is too old or say exactly how old it is. Imported rows are
+    /// excluded so online fallback never trusts a bundle.
     pub fn stale_with_age(&self, key: &str, now: i64) -> rusqlite::Result<Option<(String, i64)>> {
+        self.stale_with_age_scope(key, now, false)
+    }
+
+    /// Stale entry including imported rows, for strict offline mode only.
+    pub fn stale_with_age_any(
+        &self,
+        key: &str,
+        now: i64,
+    ) -> rusqlite::Result<Option<(String, i64)>> {
+        self.stale_with_age_scope(key, now, true)
+    }
+
+    fn stale_with_age_scope(
+        &self,
+        key: &str,
+        now: i64,
+        include_imported: bool,
+    ) -> rusqlite::Result<Option<(String, i64)>> {
+        let sql = if include_imported {
+            "SELECT body, fetched_at FROM http_cache WHERE key = ?1"
+        } else {
+            "SELECT body, fetched_at FROM http_cache WHERE key = ?1 AND imported = 0"
+        };
         self.connection
-            .query_row(
-                "SELECT body, fetched_at FROM http_cache WHERE key = ?1",
-                (key,),
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-            )
+            .query_row(sql, (key,), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
             .optional()
             .map(|entry| entry.map(|(body, fetched_at)| (body, now.saturating_sub(fetched_at))))
     }
@@ -221,8 +269,8 @@ impl Cache {
 
     pub fn put(&self, key: &str, body: &str, now: i64) -> rusqlite::Result<()> {
         self.connection.execute(
-            "INSERT INTO http_cache (key, body, fetched_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at",
+            "INSERT INTO http_cache (key, body, fetched_at, imported) VALUES (?1, ?2, ?3, 0)
+             ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at, imported = 0",
             (key, body, now),
         )?;
         Ok(())
@@ -260,8 +308,8 @@ impl Cache {
             }
             let fetched_at = entry.fetched_at.min(now);
             let changed = self.connection.execute(
-                "INSERT INTO http_cache (key, body, fetched_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at
+                "INSERT INTO http_cache (key, body, fetched_at, imported) VALUES (?1, ?2, ?3, 1)
+                 ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at, imported = 1
                  WHERE excluded.fetched_at > http_cache.fetched_at",
                 (&entry.key, &entry.body, fetched_at),
             )?;
@@ -304,20 +352,65 @@ pub fn write_bundle(path: &Path, entries: &[CacheEntry]) -> Result<ExportSummary
     if compressed.len() as u64 > MAX_BUNDLE_COMPRESSED_BYTES {
         return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
     }
-    std::fs::write(path, &compressed)?;
+    write_atomic(path, &compressed)?;
     Ok(ExportSummary {
         entries: entries.len(),
         bytes: compressed.len() as u64,
     })
 }
 
+/// Replace the destination through a temporary file in the same directory so a
+/// hard link to the live SQLite database is never truncated in place.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "bundle".to_string());
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temporary = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(windows)]
+        if path.exists() {
+            // Windows refuses rename over an existing name. Removing the
+            // destination directory entry leaves a hard-linked database inode
+            // intact.
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
 /// Read and validate a cache bundle without touching the local cache.
 pub fn read_bundle(path: &Path) -> Result<Vec<CacheEntry>, BundleError> {
-    let metadata = std::fs::metadata(path)?;
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
     if metadata.len() > MAX_BUNDLE_COMPRESSED_BYTES {
         return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
     }
-    let compressed = std::fs::read(path)?;
+    let mut compressed = Vec::new();
+    file.take(MAX_BUNDLE_COMPRESSED_BYTES + 1)
+        .read_to_end(&mut compressed)?;
+    if compressed.len() as u64 > MAX_BUNDLE_COMPRESSED_BYTES {
+        return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
+    }
     let decoder = MultiGzDecoder::new(Cursor::new(compressed));
     let mut limited = decoder.take(MAX_BUNDLE_DECOMPRESSED_BYTES + 1);
     let mut json = Vec::new();
@@ -677,6 +770,57 @@ mod tests {
     }
 
     #[test]
+    fn bundle_reader_rejects_an_oversized_file_before_reading() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("huge.bundle.gz");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_BUNDLE_COMPRESSED_BYTES + 1).unwrap();
+        drop(file);
+        assert!(matches!(
+            read_bundle(&path),
+            Err(BundleError::TooLargeCompressed(_))
+        ));
+    }
+
+    #[test]
+    fn imported_rows_are_isolated_from_online_lookups() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path().join("cache.db"), 60).unwrap();
+        let now = now_seconds();
+        let summary = cache
+            .merge_entries(
+                &[CacheEntry {
+                    key: "k".to_string(),
+                    body: "imported".to_string(),
+                    fetched_at: now,
+                }],
+                now,
+            )
+            .unwrap();
+        assert_eq!(summary.imported, 1);
+        assert_eq!(cache.fresh_with("k", now, 60).unwrap(), None);
+        assert_eq!(cache.stale_with_age("k", now).unwrap(), None);
+        assert_eq!(
+            cache.fresh_any_with("k", now, 60).unwrap().as_deref(),
+            Some("imported")
+        );
+        assert_eq!(
+            cache
+                .stale_with_age_any("k", now)
+                .unwrap()
+                .map(|(body, _)| body)
+                .as_deref(),
+            Some("imported")
+        );
+        // An online fetch refreshes the row and makes it normal cache state.
+        cache.put("k", "network", now + 1).unwrap();
+        assert_eq!(
+            cache.fresh_with("k", now + 1, 60).unwrap().as_deref(),
+            Some("network")
+        );
+    }
+
+    #[test]
     fn merge_entries_keeps_newer_and_skips_expired_and_future() {
         let directory = tempfile::tempdir().unwrap();
         let cache = Cache::open(directory.path().join("cache.db"), 60).unwrap();
@@ -708,11 +852,25 @@ mod tests {
         assert_eq!(summary.skipped, 1);
         assert_eq!(summary.expired, 1);
         assert_eq!(cache.stale("existing").unwrap().as_deref(), Some("newer"));
-        assert_eq!(cache.stale("fresh").unwrap().as_deref(), Some("body"));
+        assert_eq!(cache.stale("fresh").unwrap(), None);
+        assert_eq!(
+            cache
+                .stale_with_age_any("fresh", now)
+                .unwrap()
+                .map(|(body, _)| body)
+                .as_deref(),
+            Some("body")
+        );
         assert_eq!(cache.stale("expired").unwrap(), None);
         // The future timestamp was clamped, so it is not treated as fresh
         // beyond the imported instant.
-        assert!(cache.fresh("fresh", now).unwrap().is_some());
-        assert!(cache.fresh("fresh", now - 1).unwrap().is_none());
+        assert!(cache.fresh_any_with("fresh", now, 60).unwrap().is_some());
+        assert!(cache.fresh("fresh", now).unwrap().is_none());
+        assert!(
+            cache
+                .fresh_any_with("fresh", now - 1, 60)
+                .unwrap()
+                .is_none()
+        );
     }
 }

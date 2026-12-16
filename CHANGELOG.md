@@ -12,10 +12,14 @@
 - **Strict `--offline` and portable cache bundles.** `--offline` (or
   `DEPVET_OFFLINE=1`) never contacts the network: cached fresh and stale
   responses are used, cache misses and archives fail as not checked (exit `3`),
-  stale advisories past the 24-hour cap are refused, and `--no-cache` conflicts
-  with it. `dep-vet cache export <bundle.gz>` writes a versioned gzip bundle and
-  `dep-vet cache import <bundle.gz>` merges one by newest `fetched_at`, with
-  size, entry-count, format, version, and timestamp bounds.
+  stale advisories past the 24-hour cap are refused, missing offline advisory
+  or dependency-confusion checks exit `3`, hooks preserve offline mode in their
+  guard child, `fix --apply` is refused offline, and `--no-cache` conflicts
+  with it. `dep-vet cache export <bundle.gz>` writes a versioned gzip bundle
+  atomically and refuses cache storage/sidecars; `dep-vet cache import
+  <bundle.gz>` merges one by newest `fetched_at`, with size, entry-count,
+  format, version, and timestamp bounds, and imported rows are usable only in
+  offline mode until an online fetch refreshes them.
 
 ## 1.7.0 — 2026-12-16
 

@@ -685,6 +685,9 @@ pub const TOOL_ERROR_EXIT_CODE: u8 = 3;
 /// code, except that an INFO-only failure is still a non-zero `1`. Allowed
 /// findings are accepted and never fail a run.
 fn package_exit_code(package: &PackageReport, fail_on: Severity) -> u8 {
+    if package.offline_incomplete() {
+        return TOOL_ERROR_EXIT_CODE;
+    }
     let verdict = package
         .findings
         .iter()
@@ -1054,6 +1057,21 @@ impl Upgrade {
 }
 
 impl PackageReport {
+    /// Offline mode cannot fetch a missing advisory answer or run the
+    /// deliberately uncached dependency-confusion probe. Those gaps are
+    /// "not checked" (exit 3), not warning-level findings.
+    pub fn offline_incomplete(&self) -> bool {
+        crate::http::offline_from_env()
+            && (self
+                .not_checked
+                .contains(&"advisories (source unavailable)")
+                || self.findings.iter().any(|finding| {
+                    finding.id == "dependency-confusion-unchecked"
+                        && !finding.allowed
+                        && !finding.is_baselined()
+                }))
+    }
+
     pub fn verdict(&self) -> Severity {
         self.findings
             .iter()

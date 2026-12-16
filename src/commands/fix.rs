@@ -120,6 +120,11 @@ pub fn run_fix(
     jobs: usize,
 ) -> anyhow::Result<u8> {
     let Options { apply, major, json } = options;
+    if apply && (cli.offline || dep_vet::http::offline_from_env()) {
+        anyhow::bail!(
+            "`fix --apply` is not available in offline mode: it runs the package manager, which can use the network; run without --apply to print the plan"
+        );
+    }
     auditor.start_deadline(crate::commands::audit::AUDIT_BUDGET);
     let format = lockfile::detect_existing(path)?;
     let (reports, errors) = gather(auditor, allowlist, path, jobs)?;

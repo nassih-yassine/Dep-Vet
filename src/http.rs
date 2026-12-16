@@ -717,6 +717,51 @@ impl HttpClient {
         mut fetch: impl FnMut() -> Result<String, HttpError>,
     ) -> Result<(String, Source), HttpError> {
         let advisory = self.is_advisory(key);
+        if self.offline {
+            let Some(cache) = &self.cache else {
+                return Err(self.offline_error(key, "no cache is available; caching is disabled"));
+            };
+            let Ok(cache) = cache.lock() else {
+                return Err(self.offline_error(key, "the cache lock is poisoned"));
+            };
+            let ttl = ttl_override.unwrap_or(if advisory {
+                ADVISORY_TTL_SECONDS
+            } else {
+                cache.ttl_seconds()
+            });
+            if let Ok(Some(body)) = cache.fresh_any_with(key, now, NEGATIVE_TTL_SECONDS)
+                && let Some(status) = marker_status(&body)
+            {
+                return Err(HttpError::Status {
+                    status,
+                    url: key.to_string(),
+                    retry_after: None,
+                });
+            }
+            if let Ok(Some(body)) = cache.fresh_any_with(key, now, ttl) {
+                return Ok((body, Source::Fresh));
+            }
+            return match cache.stale_with_age_any(key, now) {
+                Ok(Some((body, age_seconds))) => {
+                    if marker_status(&body).is_some() {
+                        Err(self.offline_error(key, "no cached response"))
+                    } else if advisory && age_seconds > ADVISORY_MAX_STALE_SECONDS {
+                        Err(self.offline_error(
+                            key,
+                            "cached advisory data is older than the offline limit",
+                        ))
+                    } else {
+                        Ok((body, Source::Stale { age_seconds }))
+                    }
+                }
+                Ok(None) => Err(self.offline_error(
+                    key,
+                    "no cached response; rerun online or import a cache bundle",
+                )),
+                Err(_) => Err(self.offline_error(key, "could not read the cache")),
+            };
+        }
+
         if let Some(cache) = &self.cache
             && let Ok(cache) = cache.lock()
         {
@@ -737,34 +782,6 @@ impl HttpClient {
             if let Ok(Some(body)) = cache.fresh_with(key, now, ttl) {
                 return Ok((body, Source::Fresh));
             }
-        }
-
-        if self.offline {
-            let Some(cache) = &self.cache else {
-                return Err(self.offline_error(key, "no cache is available; caching is disabled"));
-            };
-            let Ok(cache) = cache.lock() else {
-                return Err(self.offline_error(key, "the cache lock is poisoned"));
-            };
-            return match cache.stale_with_age(key, now) {
-                Ok(Some((body, age_seconds))) => {
-                    if marker_status(&body).is_some() {
-                        Err(self.offline_error(key, "no cached response"))
-                    } else if advisory && age_seconds > ADVISORY_MAX_STALE_SECONDS {
-                        Err(self.offline_error(
-                            key,
-                            "cached advisory data is older than the offline limit",
-                        ))
-                    } else {
-                        Ok((body, Source::Stale { age_seconds }))
-                    }
-                }
-                Ok(None) => Err(self.offline_error(
-                    key,
-                    "no cached response; rerun online or import a cache bundle",
-                )),
-                Err(_) => Err(self.offline_error(key, "could not read the cache")),
-            };
         }
 
         let mut attempt = 0;

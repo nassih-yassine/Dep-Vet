@@ -892,11 +892,13 @@ bypasses it for one run.
 
 `--offline` (or `DEPVET_OFFLINE=1`) makes strict offline mode: no request ever
 leaves the machine. Cached fresh and stale entries are served; a missing
-response, an uncached archive, or advisory data older than the 24-hour stale cap
-is reported as not checked and exits `3`, never as clean. `--offline` conflicts
-with `--no-cache`, and it works for `audit`, `lock`, `npm`/other ecosystem
-checks, `plan`, `inspect`, `diff`, `guard`, `mcp`, and `update` when the needed
-entries are in the cache.
+response, a missing or over-age advisory answer, an uncached archive, or an
+incomplete dependency-confusion probe is reported as not checked and exits `3`,
+never as clean. `--offline` conflicts with `--no-cache`, and it works for
+`audit`, `lock`, `npm`/other ecosystem checks, `plan`, `inspect`, `diff`,
+`guard`, `mcp`, and `update` when the needed entries are in the cache. `fix`
+can still print an offline plan, but `fix --apply` is refused in offline mode
+because it runs the package manager, which can use the network.
 
 ```sh
 dep-vet cache info                   # path, size, entry count, age range, TTL
@@ -909,7 +911,13 @@ dep-vet cache import cache.bundle.gz # merge a bundle (newer entries win)
 Bundles are versioned and bounded on both export and import (compressed and
 decompressed size, entry count, and timestamp validation). Importing merges
 entries by `fetched_at` so a newer local entry is never replaced by an older
-one; entries past the 30-day retention window are skipped and counted.
+one; entries past the 30-day retention window are skipped and counted. A bundle
+carries raw response bodies without signed provenance: import only bundles from
+a trusted source and protect exports like the cache itself. Imported entries are
+isolated from online checks (only `--offline` serves them) and are replaced the
+next time a normal online fetch refreshes that key. Export writes through a
+temporary file and refuses the database and its SQLite sidecars, so it cannot
+truncate a live cache including through a hard-linked destination.
 
 `DEPVET_CACHE_DIR` moves the database, `DEPVET_CACHE_TTL_SECONDS` changes the
 metadata TTL, and `DEPVET_NO_CACHE=1` is the same as `--no-cache`. The cache is

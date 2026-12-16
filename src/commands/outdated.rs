@@ -109,6 +109,15 @@ impl OutdatedReport {
         if !self.errors.is_empty() {
             return TOOL_ERROR_EXIT_CODE;
         }
+        if dep_vet::http::offline_from_env()
+            && self.rows.iter().any(|row| {
+                row.not_checked
+                    .iter()
+                    .any(|note| note == "advisories: source unavailable")
+            })
+        {
+            return TOOL_ERROR_EXIT_CODE;
+        }
         if !check {
             return 0;
         }

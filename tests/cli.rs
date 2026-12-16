@@ -887,6 +887,53 @@ fn hook_denies_a_typosquat_with_an_actionable_reason() {
     );
 }
 
+// The hook child only accepts DEPVET_HOOK_TEST_BASE in debug builds.
+#[cfg(debug_assertions)]
+#[test]
+fn hook_keeps_offline_mode_in_its_guard_child() {
+    let package = PackageFixture::clean("hook-offline");
+    let registry = registry_with(&[package], None);
+    let output = registry
+        .command()
+        .args(["--offline", "hook", "claude"])
+        .write_stdin(hook_input("npm i hook-offline"))
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    assert!(
+        registry.requests().is_empty(),
+        "offline hook must not reach the registry: {:?}",
+        registry.requests()
+    );
+    let output = String::from_utf8(output).unwrap();
+    assert!(
+        output.contains("could not check"),
+        "the hook must disclose that it could not check offline: {output}"
+    );
+}
+
+#[test]
+fn fix_apply_is_refused_in_offline_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{}}"#,
+    )
+    .unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["fix", "package-lock.json", "--apply", "--offline"])
+        .assert()
+        .code(3)
+        .stderr(
+            predicate::str::contains("offline mode")
+                .and(predicate::str::contains("--apply"))
+                .and(predicate::str::contains("package manager")),
+        );
+}
+
 #[test]
 fn hook_allows_a_clean_package_silently() {
     let package = PackageFixture::clean("hook-clean");
@@ -5162,6 +5209,97 @@ fn offline_serves_a_warmed_or_stale_cache_without_the_network() {
 }
 
 #[test]
+fn offline_missing_advisory_cache_is_incomplete_exit_three() {
+    let package = PackageFixture::clean("offline-no-osv");
+    let registry = registry_and_osv(&[package], None, 500, "{}", None);
+    let cache_dir = tempfile::tempdir().unwrap();
+
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["npm", "offline-no-osv"])
+        .assert()
+        .code(1);
+    registry.requests.lock().unwrap().clear();
+
+    for extra in [Vec::new(), vec!["--fail-on", "high"]] {
+        let mut command = registry.command();
+        command
+            .env_remove("DEPVET_NO_CACHE")
+            .env("DEPVET_CACHE_DIR", cache_dir.path())
+            .args(["npm", "offline-no-osv", "--offline"])
+            .args(&extra);
+        command
+            .assert()
+            .code(3)
+            .stdout(predicate::str::contains("INCOMPLETE"))
+            .stdout(predicate::str::contains("advisories (source unavailable)"));
+    }
+    assert!(
+        registry.requests().is_empty(),
+        "offline advisory fallback must not touch the network"
+    );
+}
+
+#[test]
+fn offline_missing_dependency_confusion_probe_is_incomplete_exit_three() {
+    let private = registry_with(&[PackageFixture::clean("@acme/offline")], None);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/v1/querybatch".to_string(),
+        (200, NO_ADVISORIES.to_string()),
+    );
+    let public = MockRegistry::start(routes);
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = home.path().join(".config").join("dep-vet");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("registries.toml"),
+        format!(
+            "[[registries]]\necosystem = \"npm\"\nmatch = \"@acme\"\nurl = \"{}\"\n",
+            private.base
+        ),
+    )
+    .unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let configure = |command: &mut Command| {
+        command
+            .env_remove("DEPVET_NO_CACHE")
+            .env("DEPVET_CACHE_DIR", cache_dir.path())
+            .env("HOME", home.path())
+            .env("DEPVET_REGISTRY_BASE", &public.base)
+            .env("DEPVET_PUBLIC_REGISTRY_BASE", &public.base)
+            .env(
+                "DEPVET_DOWNLOADS_BASE",
+                format!("{}/downloads", public.base),
+            );
+    };
+
+    let mut warm = private.command();
+    configure(&mut warm);
+    warm.current_dir(work.path())
+        .args(["npm", "@acme/offline"])
+        .assert()
+        .code(0);
+    private.requests.lock().unwrap().clear();
+    public.requests.lock().unwrap().clear();
+
+    let mut offline = private.command();
+    configure(&mut offline);
+    offline
+        .current_dir(work.path())
+        .args(["npm", "@acme/offline", "--offline"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("INCOMPLETE"))
+        .stdout(predicate::str::contains("public registry was not checked"));
+    assert!(private.requests().is_empty(), "{:?}", private.requests());
+    assert!(public.requests().is_empty(), "{:?}", public.requests());
+}
+
+#[test]
 fn cache_export_and_import_move_a_warmed_cache_between_machines() {
     let package = PackageFixture::clean("bundle-pkg");
     let registry = registry_with(&[package], None);
@@ -5222,6 +5360,20 @@ fn cache_export_and_import_move_a_warmed_cache_between_machines() {
         registry.requests().is_empty(),
         "the imported cache must answer the offline run"
     );
+
+    // Imported rows are isolated from online checks: an online run must fetch
+    // from the registry instead of treating the bundle as a fresh network answer.
+    registry
+        .command()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", target_cache.path())
+        .args(["npm", "bundle-pkg"])
+        .assert()
+        .code(0);
+    assert!(
+        !registry.requests().is_empty(),
+        "an online run must not trust imported rows"
+    );
 }
 
 #[test]
@@ -5232,6 +5384,7 @@ fn cache_bundle_errors_are_exit_three_and_do_not_damage_the_cache() {
     std::fs::write(&bad, b"not gzip").unwrap();
 
     dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
         .env("DEPVET_CACHE_DIR", cache_dir.path())
         .args(["cache", "import"])
         .arg(&bad)
@@ -5241,6 +5394,7 @@ fn cache_bundle_errors_are_exit_three_and_do_not_damage_the_cache() {
 
     let bundle = bundles.path().join("empty.bundle.gz");
     dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
         .env("DEPVET_CACHE_DIR", cache_dir.path())
         .args(["cache", "export"])
         .arg(&bundle)
@@ -5268,12 +5422,65 @@ fn cache_bundle_errors_are_exit_three_and_do_not_damage_the_cache() {
 
     let db = cache_dir.path().join("http-cache.db");
     dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
         .env("DEPVET_CACHE_DIR", cache_dir.path())
         .args(["cache", "export"])
         .arg(&db)
         .assert()
         .code(3)
-        .stderr(predicate::str::contains("refusing to overwrite"));
+        .stderr(predicate::str::contains("refusing to write"));
+}
+
+#[test]
+fn cache_export_protects_sqlite_storage_from_sidecar_or_hard_link_writes() {
+    let cache_dir = tempfile::tempdir().unwrap();
+    let bundles = tempfile::tempdir().unwrap();
+    let seed = bundles.path().join("seed.bundle.gz");
+    dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["cache", "export"])
+        .arg(&seed)
+        .assert()
+        .code(0);
+    dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["cache", "import"])
+        .arg(&seed)
+        .assert()
+        .code(0);
+
+    let db = cache_dir.path().join("http-cache.db");
+    for sidecar in ["http-cache.db-wal", "http-cache.db-shm"] {
+        dep_vet()
+            .env_remove("DEPVET_NO_CACHE")
+            .env("DEPVET_CACHE_DIR", cache_dir.path())
+            .args(["cache", "export"])
+            .arg(cache_dir.path().join(sidecar))
+            .assert()
+            .code(3)
+            .stderr(predicate::str::contains("refusing to write"));
+    }
+
+    let alias = bundles.path().join("database-alias.bin");
+    std::fs::hard_link(&db, &alias).unwrap();
+    dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["cache", "export"])
+        .arg(&alias)
+        .assert()
+        .code(0);
+    let bytes = std::fs::read(&alias).unwrap();
+    assert_eq!(&bytes[..2], &[0x1f, 0x8b], "alias replaced by the bundle");
+    dep_vet()
+        .env_remove("DEPVET_NO_CACHE")
+        .env("DEPVET_CACHE_DIR", cache_dir.path())
+        .args(["cache", "verify"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("integrity ok"));
 }
 
 #[test]
