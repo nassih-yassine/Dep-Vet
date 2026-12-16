@@ -11,6 +11,12 @@
   an existing report's permissions, and refuses destinations that alias an
   input or pass through a symlinked directory. SARIF and baselines remain
   single-lockfile options and are refused for a workspace directory.
+- **Distribution surfaces.** The README now routes terminal, installer, agent,
+  CI, and lockfile readers from the first screen; `COMPARISON.md` explains the
+  difference from `cargo-vet`, `cargo-deny`, `cargo-audit`, `npm audit`, Socket,
+  and `vetdeps`; a guard demo and a 1280×640 social preview ship as assets; and
+  `scripts/metrics.sh` records a weekly distribution snapshot with an offline
+  contract test wired into CI. No scanner behavior changed.
 - **Manifest vetting for npm.** `dep-vet audit package.json` reads declared
   dependency ranges and resolves their transitive tree through the bounded npm
   planner, audits every resolved version, and reports non-registry specs,
