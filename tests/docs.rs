@@ -388,6 +388,334 @@ fn cache_bundle_trust_and_rollback_are_documented() {
 }
 
 #[test]
+fn distribution_surfaces_pin_the_release_and_validate() {
+    let default = workflow_default_ref();
+    let version = default.trim_start_matches('v');
+    let pin = format!("@nassihyas/dep-vet@{version}");
+    let llms = read("llms.txt");
+    assert!(llms.contains(&pin), "llms.txt must pin {pin}");
+    assert!(
+        llms.contains("`0`") && llms.contains("`1`") && llms.contains("`2") && llms.contains("`3`")
+    );
+    assert!(
+        llms.lines().count() <= 150,
+        "llms.txt must stay under 150 lines"
+    );
+    assert!(
+        !llms.contains("docs/"),
+        "llms.txt must not link local-only docs/"
+    );
+    for tool in [
+        "vet_package",
+        "vet_command",
+        "vet_fix",
+        "vet_lockfile_change",
+        "vet_lockfile",
+        "vet_manifest",
+        "scan_workflows",
+        "scan_mcp_config",
+    ] {
+        assert!(llms.contains(tool), "llms.txt must name {tool}");
+    }
+
+    let skill = read("skills/dep-vet/SKILL.md");
+    let rest = skill
+        .strip_prefix("---\n")
+        .expect("SKILL.md must start with YAML frontmatter");
+    let frontmatter = rest
+        .split_once("\n---\n")
+        .map(|(head, _)| head)
+        .expect("SKILL.md frontmatter must close");
+    assert!(frontmatter.contains("name: dep-vet"));
+    assert!(frontmatter.contains("license: MIT"));
+    assert!(frontmatter.contains(&format!("version: \"{version}\"")));
+    assert!(frontmatter.contains("allowed-tools: \"Bash(dep-vet:*) Bash(npx:*)\""));
+    let description = frontmatter
+        .lines()
+        .find_map(|line| line.strip_prefix("description: "))
+        .expect("SKILL.md description");
+    assert!(description.len() > 40 && description.len() < 1024);
+    for word in ["install", "dependency", "typosquat"] {
+        assert!(
+            description.contains(word),
+            "SKILL.md description needs {word}"
+        );
+    }
+    assert!(
+        skill.lines().count() <= 200,
+        "SKILL.md must stay under 200 lines"
+    );
+    for code in ["`0`", "`1`", "`2`", "`3`"] {
+        assert!(skill.contains(code), "SKILL.md must explain exit {code}");
+    }
+
+    let plugin: serde_json::Value =
+        serde_json::from_str(&read(".claude-plugin/plugin.json")).expect("valid plugin.json");
+    assert_eq!(plugin["name"], "dep-vet");
+    assert_eq!(plugin["version"], version);
+    assert!(
+        plugin["description"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert!(plugin["author"]["name"].is_string());
+    assert_eq!(plugin["license"], "MIT");
+    let args = plugin["mcpServers"]["dep-vet"]["args"].as_array().unwrap();
+    assert_eq!(args[0], "-y");
+    assert_eq!(args[1], pin);
+    assert_eq!(args[2], "mcp");
+
+    let marketplace: serde_json::Value =
+        serde_json::from_str(&read(".claude-plugin/marketplace.json"))
+            .expect("valid marketplace.json");
+    let entries = marketplace["plugins"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], "dep-vet");
+    assert_eq!(entries[0]["source"], "./");
+    assert_eq!(entries[0]["version"], version);
+
+    let example: serde_json::Value =
+        serde_json::from_str(&read("examples/mcp.json")).expect("valid examples/mcp.json");
+    let args = example["mcpServers"]["dep-vet"]["args"].as_array().unwrap();
+    assert_eq!(args[1], pin);
+    assert_eq!(args[2], "mcp");
+
+    let action = read("action.yml");
+    for needle in [
+        "name:",
+        "description:",
+        "runs:",
+        "using: composite",
+        "branding:",
+        "icon: shield",
+        "color: blue",
+        "lock|audit|outdated",
+        "mcp-config|instructions",
+        "if [ \"$status\" -ge 2 ]",
+        &format!("default: {default}"),
+        "gh release download",
+        "gh attestation verify",
+        "nassih-yassine/Dep-Vet/.github/workflows/release.yml",
+        "sha256",
+        "fetch-depth: 0",
+        "PR_BASE_SHA",
+        "PUSH_BEFORE",
+        "base is required for lock",
+        "is not available in this checkout",
+        "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$",
+    ] {
+        assert!(action.contains(needle), "action.yml missing {needle:?}");
+    }
+    assert!(
+        !action.contains("dep-vet-installer"),
+        "action.yml must not execute an unverified downloaded installer"
+    );
+    let top_description = action
+        .lines()
+        .find_map(|line| line.strip_prefix("description: "))
+        .expect("action.yml description");
+    assert!(
+        top_description.len() < 125,
+        "Marketplace description too long: {top_description}"
+    );
+
+    let agents = read("examples/agents/AGENTS.md");
+    for needle in [
+        "vet_package",
+        "vet_command",
+        "vet_fix",
+        "vet_lockfile_change",
+        "vet_lockfile",
+        "vet_manifest",
+        "scan_workflows",
+        "scan_mcp_config",
+        "hook install",
+        "`0`",
+        "`1`",
+        "`2`",
+        "`3`",
+    ] {
+        assert!(
+            agents.contains(needle),
+            "examples/agents/AGENTS.md missing {needle:?}"
+        );
+    }
+
+    let readme = read("README.md");
+    for needle in [
+        "Install for agents",
+        "plugin marketplace add nassih-yassine/Dep-Vet",
+        "gh skill install nassih-yassine/Dep-Vet",
+        "codex mcp add dep-vet -- npx -y",
+        "opencode mcp add dep-vet -- npx -y",
+        "examples/mcp.json",
+        "examples/agents/AGENTS.md",
+        "llms.txt",
+        "readOnlyHint",
+        ".opencode/plugins/dep-vet.ts",
+        "action.yml",
+        "gh attestation verify",
+        "fetch-depth: 0",
+        "base: origin/${{ github.base_ref }}",
+        "docker.io/nassihyas/dep-vet",
+        "dist` profile",
+    ] {
+        assert!(readme.contains(needle), "README missing {needle:?}");
+    }
+
+    let comparison = read("COMPARISON.md");
+    for needle in [
+        "cargo-vet",
+        "cargo-deny",
+        "cargo-audit",
+        "npm audit",
+        "Socket.dev",
+        "vetdeps",
+    ] {
+        assert!(
+            comparison.contains(needle),
+            "COMPARISON.md missing {needle}"
+        );
+    }
+    assert!(comparison.contains("not affiliated") || comparison.contains("not Mozilla"));
+}
+
+#[test]
+fn docker_and_catalog_copies_match_the_source_build() {
+    let dockerfile = read("Dockerfile");
+    for needle in [
+        "FROM rust:1.91-bookworm",
+        "cargo fetch --locked",
+        "COPY src ./src",
+        "COPY data ./data",
+        "COPY assets/banner.txt ./assets/banner.txt",
+        "cargo build --locked --profile dist",
+        "--mount=type=cache",
+        "FROM gcr.io/distroless/cc-debian12:nonroot@sha256:",
+        "ENTRYPOINT [\"dep-vet\"]",
+    ] {
+        assert!(dockerfile.contains(needle), "Dockerfile missing {needle:?}");
+    }
+    let runtime = dockerfile
+        .lines()
+        .find_map(|line| line.strip_prefix("FROM gcr.io/distroless/cc-debian12:nonroot@sha256:"))
+        .expect("runtime image must be pinned by digest");
+    assert_eq!(runtime.len(), 64, "runtime digest must be 64 hex chars");
+    assert!(runtime.chars().all(|ch| ch.is_ascii_hexdigit()));
+    assert!(
+        !dockerfile.contains("COPY bin/"),
+        "Dockerfile must not expect prebuilt binaries"
+    );
+    let ignore = read(".dockerignore");
+    for needle in ["target/", "target*/", "docs", ".git", "!assets/banner.txt"] {
+        assert!(ignore.contains(needle), ".dockerignore missing {needle:?}");
+    }
+    let gitignore = read(".gitignore");
+    for needle in ["/target*/", ".claude/"] {
+        assert!(gitignore.contains(needle), ".gitignore missing {needle:?}");
+    }
+    let docker = read(".github/workflows/docker.yml");
+    assert!(
+        !docker.contains("dep-vet-*-unknown-linux-musl"),
+        "docker.yml still expects release binaries"
+    );
+    for needle in [
+        "--platform linux/amd64,linux/arm64",
+        "--sbom=true",
+        "--provenance=mode=max",
+        "--cache-from type=gha",
+        "--cache-to type=gha,mode=max",
+        "docker/setup-qemu-action@",
+        "docker/setup-buildx-action@",
+        "docker.io/nassihyas/dep-vet",
+        "ghcr.io",
+    ] {
+        assert!(docker.contains(needle), "docker.yml missing {needle:?}");
+    }
+    for line in docker.lines() {
+        let trimmed = line.trim();
+        if !trimmed.contains("uses:") {
+            continue;
+        }
+        let reference = trimmed
+            .split("uses:")
+            .nth(1)
+            .unwrap_or("")
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        let sha = reference.rsplit_once('@').map(|(_, sha)| sha).unwrap_or("");
+        assert!(
+            sha.len() == 40 && sha.chars().all(|ch| ch.is_ascii_hexdigit()),
+            "docker.yml action is not pinned by sha: {trimmed}"
+        );
+    }
+
+    let copied: serde_json::Value =
+        serde_json::from_str(&read("packaging/docker-mcp/tools.json")).expect("valid tools.json");
+    let live = dep_vet::mcp::tools();
+    let live_tools = live["tools"].as_array().unwrap();
+    let copied_tools = copied["tools"].as_array().unwrap();
+    assert_eq!(copied_tools.len(), live_tools.len());
+    for live_tool in live_tools {
+        let name = live_tool["name"].as_str().unwrap();
+        let copied_tool = copied_tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("tools.json missing {name}"));
+        assert_eq!(
+            copied_tool["description"], live_tool["description"],
+            "{name} description drifted from src/mcp.rs"
+        );
+        assert_eq!(
+            copied_tool["arguments"]["required"], live_tool["inputSchema"]["required"],
+            "{name} required fields drifted"
+        );
+        assert_eq!(
+            copied_tool["arguments"]["additionalProperties"],
+            live_tool["inputSchema"]["additionalProperties"],
+            "{name} additionalProperties drifted"
+        );
+        let live_props = live_tool["inputSchema"]["properties"].as_object().unwrap();
+        let copied_props = copied_tool["arguments"]["properties"].as_object().unwrap();
+        assert_eq!(
+            copied_props.len(),
+            live_props.len(),
+            "{name} properties drifted"
+        );
+        for (property, schema) in live_props {
+            let copied_schema = copied_props
+                .get(property)
+                .unwrap_or_else(|| panic!("tools.json missing {name}.{property}"));
+            assert_eq!(
+                copied_schema["type"], schema["type"],
+                "{name}.{property} type drifted"
+            );
+            assert_eq!(
+                copied_schema["enum"], schema["enum"],
+                "{name}.{property} enum drifted"
+            );
+        }
+    }
+    let server = read("packaging/docker-mcp/server.yaml");
+    assert!(server.contains("name: dep-vet"));
+    assert!(server.contains("type: server"));
+    assert!(server.contains("category: security"));
+    let commit = server
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("commit: "))
+        .unwrap_or("");
+    assert_eq!(commit.len(), 40);
+    assert!(commit.chars().all(|ch| ch.is_ascii_hexdigit()));
+    let catalog_readme = read("packaging/docker-mcp/readme.md");
+    assert!(catalog_readme.contains("MIT"));
+    assert!(catalog_readme.contains("mcp"));
+    assert!(catalog_readme.contains("MCP file paths are restricted"));
+    assert!(catalog_readme.contains("outbound network"));
+    assert!(!catalog_readme.contains("Container runs are limited"));
+}
+
+#[test]
 fn ci_dogfood_uses_the_base_revision_policy_on_pull_requests() {
     let ci = read(".github/workflows/ci.yml");
     assert!(

@@ -1,0 +1,176 @@
+{
+  "tools": [
+    {
+      "name": "vet_package",
+      "description": "Vet one package at an exact version before installing it. Reports advisories with fixed versions, install hooks, typosquats, freshness, maintainers, provenance and license, each with an evidence URL. Read-only: nothing is downloaded, extracted or executed. Returns a verdict plus exit code; an incomplete check reports 3, never clean.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ecosystem",
+          "name"
+        ],
+        "properties": {
+          "ecosystem": {
+            "type": "string",
+            "enum": [
+              "npm",
+              "pypi",
+              "crates",
+              "go",
+              "jsr",
+              "rubygems",
+              "nuget",
+              "maven",
+              "composer",
+              "pub"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "vet_command",
+      "description": "Vet the direct packages an install command names, using the same parser as the agent hook. The command is parsed, never executed, and transitive dependencies are not checked.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "vet_fix",
+      "description": "Turn a vet_package verdict into the command that closes it. Takes the same ecosystem, name and version as vet_package and returns the target version, the lockfile-only command to run (with build scripts off), or the advice that no exact-pin command exists. Read-only: nothing is run. Call vet_package first; this repeats the audit so the answer matches the current registry state.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ecosystem",
+          "name"
+        ],
+        "properties": {
+          "ecosystem": {
+            "type": "string",
+            "enum": [
+              "npm",
+              "pypi",
+              "crates",
+              "go",
+              "jsr",
+              "rubygems",
+              "nuget",
+              "maven",
+              "composer",
+              "pub"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "vet_lockfile_change",
+      "description": "Audit only the packages a lockfile change adds, comparing the working file against a git ref. Returns one verdict per added package plus an aggregate exit code; an incomplete audit reports 3, never a pass.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lockfile"
+        ],
+        "properties": {
+          "lockfile": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "vet_lockfile",
+      "description": "Audit every package a lockfile installs, with the same verdicts and exit code as `dep-vet audit --json`. The path must be inside the working directory. Read-only: nothing is installed or executed. An incomplete check reports 3 and sets isError.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lockfile"
+        ],
+        "properties": {
+          "lockfile": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "vet_manifest",
+      "description": "Vet every dependency declared by an npm package.json before a lockfile exists. Resolves declared ranges and their transitive tree from registry metadata, audits each resolved version, and reports unresolved or non-registry specs as not checked. Read-only: nothing is installed or executed. An incomplete check reports 3 and sets isError.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "manifest"
+        ],
+        "properties": {
+          "manifest": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "scan_workflows",
+      "description": "Scan GitHub Actions workflow files for supply-chain risks: unpinned actions, script injection, curl-pipe-shell, secrets in logs. The path must be inside the working directory.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "scan_mcp_config",
+      "description": "Scan MCP server configs for unpinned packages, plaintext secrets, insecure URLs, and remote launches. Pass a path inside the working directory, or user=true for the known per-user locations.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "user": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  ]
+}

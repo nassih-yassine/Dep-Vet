@@ -116,6 +116,11 @@ scoop install nassih-yassine/dep-vet
 docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:latest audit package-lock.json
 ```
 
+The image is built from source at the release tag with the `dist` profile and
+signed with cosign/buildx provenance; release archives keep their separate SLSA
+attestations. When `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` are configured, the
+workflow also mirrors the image to `docker.io/nassihyas/dep-vet`.
+
 **Prebuilt archives and packages:** Linux/macOS shell installer, Windows
 PowerShell installer, `.deb`, `.rpm`, `.apk`, and pacman packages on the
 [releases page](https://github.com/nassih-yassine/Dep-Vet/releases). AUR:
@@ -750,6 +755,26 @@ single-package report exposes its package as a one-element `packages[]`, the
 same envelope an audit uses; the package fields are also flattened at the top
 level for older consumers.
 
+The reusable workflow above remains the attested path: it verifies the
+downloaded binary's SLSA attestation before running it. The repository root
+also ships a composite [`action.yml`](action.yml) for GitHub Marketplace
+discovery. It downloads the release archive, verifies its SHA-256 checksum and
+SLSA attestation with `gh attestation verify`, then runs `lock`, `audit`,
+`outdated`, `workflows`, `mcp-config`, or `instructions` (path-based commands
+only). Use `actions/checkout` with `fetch-depth: 0`; for `lock`, pass `base` or
+let the action derive it from a pull request base or push before SHA:
+
+```yaml
+- uses: actions/checkout@v6
+  with:
+    fetch-depth: 0
+- uses: nassih-yassine/Dep-Vet@v1.8.0
+  with:
+    command: lock
+    target: package-lock.json
+    base: origin/${{ github.base_ref }}
+```
+
 ## Scanning the automation around your project
 
 Three scanners cover files that package registries never see:
@@ -793,6 +818,25 @@ narrow: a miss is not proof of safety.
 
 ## Agents and MCP
 
+### Install for agents
+
+| Agent | Install |
+|---|---|
+| Claude Code plugin (includes the skill and MCP server) | `/plugin marketplace add nassih-yassine/Dep-Vet` then `/plugin install dep-vet@dep-vet` |
+| Agent Skill | `gh skill install nassih-yassine/Dep-Vet` (or copy `skills/dep-vet/SKILL.md`) |
+| Claude Code MCP | `claude mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.8.0 mcp` |
+| Codex MCP | `codex mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.8.0 mcp` |
+| OpenCode MCP | `opencode mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.8.0 mcp` |
+| Cursor / generic MCP | copy [`examples/mcp.json`](examples/mcp.json) |
+| Project instructions | paste [`examples/agents/AGENTS.md`](examples/agents/AGENTS.md) into `AGENTS.md` or `CLAUDE.md` |
+| Agent-readable summary | [`llms.txt`](llms.txt) |
+
+The plugin pins the npm package at the release version, so the first MCP start
+downloads that package through `npx` (about 30 MB); install the binary for
+daily use and keep the client pinned to the same release. The skill is loaded
+when the agent decides it is relevant; it does not run by itself. Use the hook
+below when every install command must be intercepted.
+
 `dep-vet guard --check -- npm i foo` parses an install command, audits the named
 packages, and returns the normal verdict codes; without `--check` it only parses
 the command, vets nothing, and exits `3`; `guard --stdin` reads the command
@@ -831,13 +875,19 @@ become a `systemMessage` and strict mode denies. OpenCode gets a marked plugin
 that calls `dep-vet guard --check --json --stdin` and refuses HIGH (any failure
 in strict mode). A plugin file dep-vet did not write is never replaced or
 removed, and a malformed existing config is an error rather than an overwrite.
+The project hook is written to `.opencode/plugins/dep-vet.ts`; it inspects
+OpenCode's Bash/shell tool calls and fails closed in strict mode when the guard
+cannot answer.
 
 The MCP server exposes `vet_package`, `vet_command`, `vet_fix`,
 `vet_lockfile_change`, `vet_lockfile`, `vet_manifest`, `scan_workflows`, and
 `scan_mcp_config`. `vet_fix` turns a verdict into the exact-pin command that
 closes it (build scripts off), so an agent that gets blocked also gets the fix.
 `vet_manifest` applies the same manifest audit to a `package.json` inside the
-working directory.
+working directory. Every tool carries a title and `readOnlyHint: true`,
+`destructiveHint: false`, `idempotentHint: true`; `scan_workflows` and
+`scan_mcp_config` set `openWorldHint: false` because they read local files,
+while the package and lockfile tools query external registries.
 It is listed in the official MCP Registry as
 `io.github.nassih-yassine/dep-vet`, and in the
 [Glama MCP directory](https://glama.ai/mcp/servers/nassih-yassine/Dep-Vet).

@@ -230,6 +230,13 @@ pub fn tools() -> Value {
     json!({"tools": [
         {
             "name": "vet_package",
+            "title": "Vet a package",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "description": "Vet one package at an exact version before installing it. Reports advisories with fixed versions, install hooks, typosquats, freshness, maintainers, provenance and license, each with an evidence URL. Read-only: nothing is downloaded, extracted or executed. Returns a verdict plus exit code; an incomplete check reports 3, never clean.",
             "inputSchema": {
                 "type": "object",
@@ -254,6 +261,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "vet_command",
+            "title": "Vet an install command",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "description": "Vet the direct packages an install command names, using the same parser as the agent hook. The command is parsed, never executed, and transitive dependencies are not checked.",
             "inputSchema": {
                 "type": "object",
@@ -269,6 +283,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "vet_fix",
+            "title": "Plan a fix",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "description": "Turn a vet_package verdict into the command that closes it. Takes the same ecosystem, name and version as vet_package and returns the target version, the lockfile-only command to run (with build scripts off), or the advice that no exact-pin command exists. Read-only: nothing is run. Call vet_package first; this repeats the audit so the answer matches the current registry state.",
             "inputSchema": {
                 "type": "object",
@@ -293,6 +314,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "vet_lockfile_change",
+            "title": "Vet a lockfile change",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "description": "Audit only the packages a lockfile change adds, comparing the working file against a git ref. Returns one verdict per added package plus an aggregate exit code; an incomplete audit reports 3, never a pass.",
             "inputSchema": {
                 "type": "object",
@@ -312,6 +340,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "vet_lockfile",
+            "title": "Audit a lockfile",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "description": "Audit every package a lockfile installs, with the same verdicts and exit code as `dep-vet audit --json`. The path must be inside the working directory. Read-only: nothing is installed or executed. An incomplete check reports 3 and sets isError.",
             "inputSchema": {
                 "type": "object",
@@ -331,6 +366,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "vet_manifest",
+            "title": "Vet a package.json",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "description": "Vet every dependency declared by an npm package.json before a lockfile exists. Resolves declared ranges and their transitive tree from registry metadata, audits each resolved version, and reports unresolved or non-registry specs as not checked. Read-only: nothing is installed or executed. An incomplete check reports 3 and sets isError.",
             "inputSchema": {
                 "type": "object",
@@ -346,6 +388,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "scan_workflows",
+            "title": "Scan GitHub workflows",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "description": "Scan GitHub Actions workflow files for supply-chain risks: unpinned actions, script injection, curl-pipe-shell, secrets in logs. The path must be inside the working directory.",
             "inputSchema": {
                 "type": "object",
@@ -361,6 +410,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "scan_mcp_config",
+            "title": "Scan MCP configs",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "description": "Scan MCP server configs for unpinned packages, plaintext secrets, insecure URLs, and remote launches. Pass a path inside the working directory, or user=true for the known per-user locations.",
             "inputSchema": {
                 "type": "object",
@@ -657,6 +713,37 @@ mod tests {
                 .any(|value| value == "pub"),
             "the Pub ecosystem must be selectable"
         );
+    }
+
+    #[test]
+    fn tools_have_titles_and_annotations() {
+        let tools = tools();
+        let list = tools["tools"].as_array().unwrap();
+        for tool in list {
+            let name = tool["name"].as_str().unwrap();
+            assert!(
+                tool["title"]
+                    .as_str()
+                    .is_some_and(|title| !title.is_empty()),
+                "{name} is missing a title"
+            );
+            for hint in [
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ] {
+                assert!(
+                    tool["annotations"][hint].is_boolean(),
+                    "{name} is missing boolean annotation {hint}"
+                );
+            }
+            assert_eq!(tool["annotations"]["readOnlyHint"], true, "{name}");
+            assert_eq!(tool["annotations"]["destructiveHint"], false, "{name}");
+            assert_eq!(tool["annotations"]["idempotentHint"], true, "{name}");
+            let local = matches!(name, "scan_workflows" | "scan_mcp_config");
+            assert_eq!(tool["annotations"]["openWorldHint"], !local, "{name}");
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
 /target
+/target*/
 **/*.rs.bk
 .depvet-cache/
 
@@ -16,3 +17,6 @@ dist-npm/
 # Agent skills are local-only; install with `npx skills add`.
 .agents/
 skills-lock.json
+
+# local planning artifacts
+.claude/

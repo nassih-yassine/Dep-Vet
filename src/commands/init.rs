@@ -78,11 +78,16 @@ Exit codes: `0` clean, `1` review first, `2` high risk, `3` could not check.
 (`dep-vet fix` or the MCP `vet_fix` tool). `3` is never clean: say the check
 could not run.
 
+If your client supports hooks, run `dep-vet hook install <client> --write`
+(claude, codex, cursor, or opencode) so install commands are checked before
+they execute.
+
 MCP server, if your client supports one:
 
     {{"mcpServers": {{"dep-vet": {{"command": "dep-vet", "args": ["mcp"]}}}}}}
 
-Tools: `vet_package`, `vet_command`, `vet_fix`, `vet_lockfile_change`.
+Tools: `vet_package`, `vet_command`, `vet_fix`, `vet_lockfile_change`,
+`vet_lockfile`, `vet_manifest`, `scan_workflows`, `scan_mcp_config`.
 "#
     .to_string()
 }
@@ -155,6 +160,11 @@ mod tests {
             "vet_command",
             "vet_fix",
             "vet_lockfile_change",
+            "vet_lockfile",
+            "vet_manifest",
+            "scan_workflows",
+            "scan_mcp_config",
+            "hook install",
             "`0`",
             "`1`",
             "`2`",

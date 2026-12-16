@@ -1,0 +1,17 @@
+{
+  "name": "dep-vet",
+  "displayName": "Dep-Vet",
+  "version": "1.8.0",
+  "description": "Vet dependencies before install: typosquats, install scripts, advisories, and agent-config injection, with evidence URLs.",
+  "author": { "name": "Yassine Nassih", "url": "https://github.com/nassih-yassine" },
+  "homepage": "https://github.com/nassih-yassine/Dep-Vet",
+  "repository": "https://github.com/nassih-yassine/Dep-Vet",
+  "license": "MIT",
+  "keywords": ["security", "dependencies", "supply-chain", "mcp", "npm", "cargo"],
+  "mcpServers": {
+    "dep-vet": {
+      "command": "npx",
+      "args": ["-y", "@nassihyas/dep-vet@1.8.0", "mcp"]
+    }
+  }
+}

@@ -1,0 +1,99 @@
+# Dep-Vet
+
+> Check a dependency before it enters your lockfile.
+
+Dep-Vet is a local Rust CLI that checks a package or lockfile change before it
+is trusted: typosquats, install scripts, advisories (OSV, EPSS, CISA KEV),
+publisher changes, provenance, licenses, OpenSSF Scorecard, archive contents,
+GitHub workflows, MCP configs, and agent instruction files. Every finding links
+to its evidence. It has no account, API key, telemetry, or score out of 100.
+It never installs or executes the package under review.
+
+## Install
+
+- One-line installers (macOS/Linux shell, Windows PowerShell) and prebuilt
+  archives: https://github.com/nassih-yassine/Dep-Vet/releases/tag/v1.8.0
+- npm (no Rust toolchain): `npx @nassihyas/dep-vet@1.8.0 <ecosystem> <name>@<version>`
+  or `npm install --global @nassihyas/dep-vet`
+- Cargo: `cargo install dep-vet --locked` (requires Rust 1.91+ and a working C
+  toolchain; OpenSSL is not required)
+- Docker: `docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:v1.8.0 audit package-lock.json`
+- GitHub Actions: copy `examples/github-action.yml` or use the Marketplace
+  action once published.
+
+## Commands
+
+Ecosystem checks: `npm`, `pypi`, `crates`, `go`, `jsr`, `gem`, `nuget`,
+`maven`, `composer`, `pub`.
+
+- `dep-vet <ecosystem> <name>@<version>` — vet one package at an exact version.
+- `dep-vet audit <lockfile-or-directory>` — audit every package a lockfile
+  installs, or each supported lockfile in a workspace directory.
+- `dep-vet lock <lockfile> --base <ref>` — audit only packages added by a
+  lockfile change.
+- `dep-vet guard --check -- <install command>` — parse and vet an install
+  command before it runs (best-effort parser; not a shell).
+- `dep-vet inspect npm <package>@<version>` — download, verify, and scan a
+  release archive without installing it.
+- `dep-vet diff <ecosystem> <from> <to>` — compare two releases for new files,
+  scripts, findings, and advisories.
+- `dep-vet outdated <lockfile> [--check]` — list packages behind the latest
+  release and advisory fixes.
+- `dep-vet sbom <lockfile> --format cyclonedx|spdx` — write an SBOM.
+- `dep-vet workflows [<path>]` — scan GitHub Actions workflows for supply-chain
+  risks.
+- `dep-vet mcp-config [<path>]` — scan MCP server configs without starting them.
+- `dep-vet instructions [<path>]` — scan agent instruction files for hidden or
+  injected text.
+- `dep-vet fix <lockfile>` — print ecosystem update commands; add `--apply` to
+  run them (refused in offline mode).
+- `dep-vet init --write` — create `.depvet.toml` and a pinned CI caller.
+- `dep-vet mcp` — stdio JSON-RPC MCP server.
+
+Use `--offline` or `DEPVET_OFFLINE=1` to serve only cached data; missing data
+and over-age advisories exit `3`.
+
+## Exit codes
+
+- `0` — clean.
+- `1` — warnings or review-first findings.
+- `2` — high risk; stop before installing/merging.
+- `3` — could not check; never treat as clean. `3` is never folded into 0/1/2.
+
+## Agent integration
+
+- Claude Code plugin: `/plugin marketplace add nassih-yassine/Dep-Vet` then
+  `/plugin install dep-vet@dep-vet`
+- Agent Skill: `gh skill install nassih-yassine/Dep-Vet` (or use `skills/dep-vet/SKILL.md`)
+- MCP server:
+  - Claude Code: `claude mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.8.0 mcp`
+  - Codex: `codex mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.8.0 mcp`
+  - OpenCode: `opencode mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.8.0 mcp`
+  - Cursor and generic clients: copy `examples/mcp.json`
+- Project instructions: paste `examples/agents/AGENTS.md` into `AGENTS.md` or
+  `CLAUDE.md`.
+- Hooks: `dep-vet hook install claude|codex|cursor|opencode --write` checks
+  matching install commands before they run.
+
+MCP tools: `vet_package`, `vet_command`, `vet_fix`, `vet_lockfile_change`,
+`vet_lockfile`, `vet_manifest`, `scan_workflows`, `scan_mcp_config`.
+
+## Canonical links
+
+- Repository: https://github.com/nassih-yassine/Dep-Vet
+- README: https://github.com/nassih-yassine/Dep-Vet/blob/main/README.md
+- Comparison: https://github.com/nassih-yassine/Dep-Vet/blob/main/COMPARISON.md
+- Security: https://github.com/nassih-yassine/Dep-Vet/blob/main/SECURITY.md
+- Releases: https://github.com/nassih-yassine/Dep-Vet/releases
+- MCP Registry: `io.github.nassih-yassine/dep-vet`
+- Changelog: https://github.com/nassih-yassine/Dep-Vet/blob/main/CHANGELOG.md
+
+## When not to use
+
+- When you need a hosted dashboard, managed firewall, or continuous cloud
+  monitoring.
+- When you need proof that a package is safe: Dep-Vet checks evidence and
+  raises findings; a clean run is not a proof of safety.
+- When you need transitive dependencies vetted without a lockfile: `guard`
+  checks only the packages named in the command.
+- When you need to execute the package under review: Dep-Vet does not.

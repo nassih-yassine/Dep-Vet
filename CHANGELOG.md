@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Distribution packaging for agents and GitHub.** Added a root composite
+  GitHub Action (`action.yml`) for path-based checks that verifies the release
+  archive checksum and SLSA attestation before extracting the binary, derives a
+  lock base from pull request/push events when omitted, and fails when no base
+  is available. Added a Claude Code plugin and marketplace manifest, an Agent
+  Skill, copy-paste MCP configs, `llms.txt`, Docker MCP catalog source copies,
+  and a self-contained Dockerfile built with the `dist` profile. The Docker
+  workflow now sets up QEMU/BuildKit with a GitHub cache, builds from source,
+  and optionally mirrors to Docker Hub; the image is cosign/buildx-attested,
+  not the release archive binary. MCP tools now expose titles and
+  read-only/local annotations, and `dep-vet init` lists all eight tools and the
+  hook install command. Existing pins remain at 1.8.0.
+
 ## 1.8.0 — 2026-12-16
 
 - **Workspace audit.** `dep-vet audit .` discovers every supported lockfile
