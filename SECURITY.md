@@ -275,7 +275,7 @@ tarball; it does not prove the maintainer account was not compromised.
 Docker, by digest rather than tag:
 
 ```sh
-cosign verify "ghcr.io/nassih-yassine/dep-vet@sha256:bde1251232ea0a22e9534b2d1acc31b7f78dc179b2a99aa09b37a41afaee0604" \
+cosign verify "ghcr.io/nassih-yassine/dep-vet@sha256:531f1c0e91a372d009f8d6b57212d55617a550ec9b5b7a5e2397fce91c2362e7" \
   --certificate-identity-regexp '^https://github\.com/nassih-yassine/Dep-Vet/\.github/workflows/docker\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
