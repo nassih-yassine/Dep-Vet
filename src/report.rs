@@ -835,6 +835,246 @@ pub fn render_manifest_human_full(
     })
 }
 
+pub fn render_workspace_json(
+    report: &crate::model::WorkspaceReport,
+) -> Result<String, serde_json::Error> {
+    render_workspace_json_with(report, Severity::Warn)
+}
+
+pub fn render_workspace_json_with(
+    report: &crate::model::WorkspaceReport,
+    fail_on: Severity,
+) -> Result<String, serde_json::Error> {
+    #[derive(Serialize)]
+    struct FileJson<'a> {
+        #[serde(flatten)]
+        report: &'a AuditReport,
+        verdict: Severity,
+        exit_code: u8,
+    }
+
+    #[derive(Serialize)]
+    struct Json<'a> {
+        kind: &'static str,
+        root: &'a str,
+        files: Vec<FileJson<'a>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        notes: &'a Vec<String>,
+        errors: &'a [crate::model::LockFetchError],
+        verdict: Severity,
+        exit_code: u8,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unofficial_registry: bool,
+    }
+
+    let files = report
+        .files
+        .iter()
+        .map(|file| FileJson {
+            report: file,
+            verdict: file.verdict(),
+            exit_code: file.exit_code_with(fail_on),
+        })
+        .collect();
+    serde_json::to_string_pretty(&Json {
+        kind: "workspace",
+        root: &report.root,
+        files,
+        notes: &report.notes,
+        errors: &report.errors,
+        verdict: report.verdict(),
+        exit_code: report.exit_code_with(fail_on),
+        unofficial_registry: crate::netpolicy::insecure_active(),
+    })
+}
+
+pub fn render_workspace_human(
+    report: &crate::model::WorkspaceReport,
+    color: bool,
+    fail_on: Severity,
+) -> String {
+    render_workspace_human_full(report, color, fail_on, false)
+}
+
+pub fn render_workspace_human_full(
+    report: &crate::model::WorkspaceReport,
+    color: bool,
+    fail_on: Severity,
+    verbose: bool,
+) -> String {
+    let root = visible_text(&report.root);
+    let mut out = format!("{}{} (workspace)\n\n", unofficial_banner(), root);
+    if report.files.is_empty() {
+        out.push_str(&format!("  no supported lockfiles found under {root}\n"));
+    } else {
+        out.push_str(&format!(
+            "  {} lockfile{} audited · {} package{} · {} finding{}\n\n",
+            report.files.len(),
+            if report.files.len() == 1 { "" } else { "s" },
+            report.packages(),
+            if report.packages() == 1 { "" } else { "s" },
+            report.findings(),
+            if report.findings() == 1 { "" } else { "s" }
+        ));
+        let width = report
+            .files
+            .iter()
+            .map(|file| visible_text(&file.lockfile).chars().count())
+            .max()
+            .unwrap_or(8)
+            .clamp(12, 56);
+        out.push_str(&format!(
+            "  {:<width$}  {:<10}  {:<8}  {}\n",
+            "LOCKFILE", "VERDICT", "PACKAGES", "FINDINGS"
+        ));
+        for file in &report.files {
+            let exit_code = file.exit_code_with(fail_on);
+            let label = outcome_label(file.verdict(), exit_code);
+            let findings: usize = file
+                .packages
+                .iter()
+                .map(|package| package.findings.len())
+                .sum();
+            let path = visible_text(&file.lockfile);
+            out.push_str(&format!(
+                "  {:<width$}  {:<10}  {:<8}  {}\n",
+                truncate_middle(&path, width),
+                paint(label, outcome_color(file.verdict(), exit_code), color),
+                file.packages.len(),
+                findings
+            ));
+        }
+    }
+    if !report.errors.is_empty() {
+        out.push_str(&format!(
+            "\n  could not scan {} workspace path{}:\n",
+            report.errors.len(),
+            if report.errors.len() == 1 { "" } else { "s" }
+        ));
+        for error in &report.errors {
+            out.push_str(&format!(
+                "    {}: {}\n",
+                visible_text(&error.package),
+                visible_text(&error.message)
+            ));
+        }
+        out.push_str("  this report is incomplete\n");
+    }
+    if !report.notes.is_empty() {
+        out.push_str("\n  notes:\n");
+        for note in &report.notes {
+            out.push_str(&format!("    {}\n", visible_text(note)));
+        }
+    }
+    for file in &report.files {
+        let path = visible_text(&file.lockfile);
+        let actionable = file.verdict() > Severity::Info
+            || !file.errors.is_empty()
+            || file.packages.iter().any(|package| {
+                package
+                    .findings
+                    .iter()
+                    .any(|finding| finding.allowed || finding.is_baselined())
+            });
+        if verbose || actionable {
+            out.push_str(&format!("\n--- {path} ---\n\n"));
+            let mut display = file.clone();
+            display.lockfile = path.clone();
+            for error in &mut display.errors {
+                error.package = visible_text(&error.package);
+                error.message = visible_text(&error.message);
+            }
+            for note in &mut display.notes {
+                *note = visible_text(note);
+            }
+            out.push_str(&render_audit_human_full(&display, color, fail_on, verbose));
+        } else {
+            // A clean file can still carry parser notes or per-package
+            // "not checked" coverage; those explanations disappear if only
+            // actionable package details are rendered.
+            let has_coverage = !file.notes.is_empty()
+                || file
+                    .packages
+                    .iter()
+                    .any(|package| !package.not_checked.is_empty());
+            if has_coverage {
+                out.push_str(&format!("\n--- {path} ---\n"));
+                for note in &file.notes {
+                    out.push_str(&format!("  note: {}\n", visible_text(note)));
+                }
+                for package in &file.packages {
+                    if !package.not_checked.is_empty() {
+                        out.push_str(&format!(
+                            "  {}@{} not checked: {}\n",
+                            visible_text(&package.name),
+                            visible_text(&package.version),
+                            package.not_checked.join(", ")
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let exit_code = report.exit_code_with(fail_on);
+    out.push_str(&format!(
+        "\n  {}\n",
+        verdict_line(
+            paint(
+                outcome_label(report.verdict(), exit_code),
+                outcome_color(report.verdict(), exit_code),
+                color
+            ),
+            exit_code,
+            &format!(
+                " · {} lockfile{}, {} package{}, {} finding{}",
+                report.files.len(),
+                if report.files.len() == 1 { "" } else { "s" },
+                report.packages(),
+                if report.packages() == 1 { "" } else { "s" },
+                report.findings(),
+                if report.findings() == 1 { "" } else { "s" }
+            )
+        )
+    ));
+    out
+}
+
+/// Render path and diagnostic data without terminal control sequences.
+fn visible_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if other.is_control() || !other.is_ascii() => {
+                out.push_str(&format!("\\u{{{:x}}}", other as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Keep both ends of a long path so a suffix that distinguishes two lockfiles
+/// is not hidden by the table column width.
+fn truncate_middle(value: &str, limit: usize) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= limit {
+        return value.to_string();
+    }
+    if limit <= 1 {
+        return "…".to_string();
+    }
+    let left = (limit - 1) / 2;
+    let right = limit - 1 - left;
+    let mut out: String = chars[..left].iter().collect();
+    out.push('…');
+    out.extend(chars[chars.len() - right..].iter());
+    out
+}
+
 pub fn render_audit_json(report: &AuditReport) -> Result<String, serde_json::Error> {
     render_audit_json_with(report, Severity::Warn)
 }
@@ -1899,6 +2139,21 @@ mod tests {
         assert_eq!(value["exit_code"], 1);
         assert_eq!(value["findings"][0]["severity"], "warn");
         assert!(value["findings"][0]["evidence"][0]["url"].is_string());
+    }
+
+    #[test]
+    fn visible_text_keeps_literal_backslashes_distinct_from_escapes() {
+        assert_ne!(visible_text("bad\nname"), visible_text("bad\\nname"));
+        assert_eq!(visible_text("bad\nname"), "bad\\nname");
+        assert_eq!(visible_text("bad\\nname"), "bad\\\\nname");
+        assert_ne!(visible_text("café"), visible_text("cafe"));
+        assert_eq!(visible_text("café"), "caf\\u{e9}");
+        let path = format!("dir/{}/lockfile-with-a-unique-suffix.json", "x".repeat(80));
+        let shown = truncate_middle(&path, 32);
+        assert!(
+            shown.starts_with("dir/") && shown.contains("suffix.json"),
+            "{shown}"
+        );
     }
 
     #[test]

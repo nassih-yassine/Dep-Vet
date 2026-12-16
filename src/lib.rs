@@ -57,3 +57,4 @@ pub mod update;
 pub mod version;
 pub mod watch;
 pub mod workflows;
+pub mod workspace;

@@ -238,9 +238,9 @@ pub enum Command {
         command: Vec<String>,
     },
 
-    /// Audit every package installed by a lockfile, or a package.json's declared dependencies
+    /// Audit every package installed by a lockfile, a package.json's declared dependencies, or every lockfile under a directory
     Audit {
-        /// Lockfile to read: package-lock.json, Cargo.lock, uv.lock, pnpm-lock.yaml, … — or package.json
+        /// Lockfile, package.json, or a workspace directory (for example .) to audit every lockfile inside it
         lockfile: std::path::PathBuf,
 
         /// Print machine-readable JSON instead of a human report

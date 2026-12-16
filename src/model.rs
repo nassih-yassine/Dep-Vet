@@ -772,6 +772,60 @@ pub struct LockFetchError {
     pub message: String,
 }
 
+/// A workspace audit: one audit report per discovered lockfile, attributed by
+/// the relative lockfile path. Nothing is merged across files, and the exit
+/// code is the worst one (an incomplete file still outranks a high finding).
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceReport {
+    pub root: String,
+    pub files: Vec<AuditReport>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    pub errors: Vec<LockFetchError>,
+}
+
+impl WorkspaceReport {
+    pub fn verdict(&self) -> Severity {
+        self.files
+            .iter()
+            .map(AuditReport::verdict)
+            .max()
+            .unwrap_or(Severity::Info)
+    }
+
+    pub fn packages(&self) -> usize {
+        self.files.iter().map(|file| file.packages.len()).sum()
+    }
+
+    pub fn findings(&self) -> usize {
+        self.files
+            .iter()
+            .flat_map(|file| file.packages.iter())
+            .map(|package| package.findings.len())
+            .sum()
+    }
+
+    pub fn exit_code_with(&self, fail_on: Severity) -> u8 {
+        if !self.errors.is_empty()
+            || self
+                .files
+                .iter()
+                .any(|file| file.exit_code_with(fail_on) == TOOL_ERROR_EXIT_CODE)
+        {
+            return TOOL_ERROR_EXIT_CODE;
+        }
+        self.files
+            .iter()
+            .map(|file| file.exit_code_with(fail_on))
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn exit_code(&self) -> u8 {
+        self.exit_code_with(Severity::Warn)
+    }
+}
+
 impl LockReport {
     pub fn verdict(&self) -> Severity {
         self.new_packages

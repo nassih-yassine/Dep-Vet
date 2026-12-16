@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Workspace audit.** `dep-vet audit .` discovers every supported lockfile
+  under a directory, audits each file separately with per-file attribution in
+  human and JSON output (`kind: "workspace"`), skips symlinks and generated
+  dependency/build trees, bounds the walk, and takes the worst file exit code
+  (an incomplete file still exits `3`, never hidden by a later clean one).
+  Report output is staged atomically, keeps new files private while preserving
+  an existing report's permissions, and refuses destinations that alias an
+  input, pass through a symlinked directory, or are non-regular or read-only.
+  Discovered lockfiles are parsed from the verified handle opened beneath the
+  root, so a replacement symlink cannot redirect a workspace read. SARIF and
+  baselines remain single-lockfile options and are refused for a workspace
+  directory.
 - **Distribution surfaces.** The README now routes terminal, installer, agent,
   CI, and lockfile readers from the first screen; `COMPARISON.md` explains the
   difference from `cargo-vet`, `cargo-deny`, `cargo-audit`, `npm audit`, Socket,

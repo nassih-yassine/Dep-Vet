@@ -133,6 +133,7 @@ Do not use `--no-verify` to get past a failure; fix the failure.
 | `src/typosquat.rs` | Levenshtein, homoglyph folding, per-ecosystem candidate lists |
 | `src/watch.rs` | `watch` command: notify watcher, target filtering, debounce |
 | `src/workflows.rs` | line-wise GitHub Actions scan: triggers, `uses`, `run`, permissions |
+| `src/workspace.rs` | bounded, deterministic lockfile discovery for `audit <directory>` |
 | `src/mcp_config.rs` | MCP server config scan: launchers, pins, secrets, URLs, text |
 | `src/mcp.rs` | stdio MCP server and JSON-RPC transport |
 | `src/npmrc.rs` | `.npmrc` scope route discovery |

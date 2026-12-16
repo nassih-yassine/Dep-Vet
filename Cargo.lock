@@ -549,6 +549,8 @@ dependencies = [
  "quick-xml",
  "regex",
  "rusqlite",
+ "rustix",
+ "same-file",
  "semver",
  "serde",
  "serde_json",

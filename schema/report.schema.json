@@ -2,15 +2,37 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/nassih-yassine/Dep-Vet/schema/report.schema.json",
   "title": "dep-vet audit report",
-  "description": "Output of `dep-vet audit <lockfile|package.json> --format json`. Fields may be added for new ecosystems or signals; existing fields are not removed or renamed within a major version. Consumers should ignore unknown keys. `verdict` is the worst severity found and `exit_code` is what the process returned.",
+  "description": "Output of `dep-vet audit <lockfile|package.json|directory> --format json`. Fields may be added for new ecosystems or signals; existing fields are not removed or renamed within a major version. Consumers should ignore unknown keys. `verdict` is the worst severity found and `exit_code` is what the process returned.",
   "type": "object",
   "required": [
-    "packages",
     "errors",
     "verdict",
     "exit_code"
   ],
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "workspace"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "root",
+          "files"
+        ]
+      },
+      "else": {
+        "required": [
+          "packages"
+        ]
+      }
+    },
     {
       "if": {
         "properties": {
@@ -28,21 +50,35 @@
         ]
       },
       "else": {
-        "required": [
-          "lockfile"
-        ]
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "workspace"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "then": {},
+        "else": {
+          "required": [
+            "lockfile"
+          ]
+        }
       }
     }
   ],
   "properties": {
     "kind": {
       "type": "string",
-      "description": "Which envelope this is: package, audit, lock, or manifest.",
+      "description": "Which envelope this is: package, audit, lock, manifest, or workspace.",
       "enum": [
         "package",
         "audit",
         "lock",
-        "manifest"
+        "manifest",
+        "workspace"
       ]
     },
     "lockfile": {
@@ -52,6 +88,17 @@
     "manifest": {
       "type": "string",
       "description": "Path to the npm package.json for a manifest audit; replaces lockfile when kind is manifest."
+    },
+    "root": {
+      "type": "string",
+      "description": "Workspace directory as it was given on the command line."
+    },
+    "files": {
+      "type": "array",
+      "description": "Per-lockfile audit reports for a workspace, each with a relative lockfile path, packages, errors, notes, verdict, and exit_code.",
+      "items": {
+        "type": "object"
+      }
     },
     "packages": {
       "type": "array",

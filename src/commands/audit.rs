@@ -11,11 +11,11 @@ use dep_vet::cli::Cli;
 use dep_vet::cli::OutputFormat;
 use dep_vet::lockfile;
 use dep_vet::model::{
-    AuditReport, Ecosystem, LockFetchError, LockReport, PackageReport, PackageSpec,
+    AuditReport, Ecosystem, LockFetchError, LockReport, PackageReport, PackageSpec, WorkspaceReport,
 };
 use dep_vet::report::{
     render_audit_human_full, render_audit_json_with, render_manifest_human_full,
-    render_manifest_json_with,
+    render_manifest_json_with, render_workspace_human_full, render_workspace_json_with,
 };
 
 pub fn audit_intent(
@@ -128,6 +128,40 @@ pub fn run_audit(
     cli: &Cli,
     jobs: usize,
 ) -> anyhow::Result<u8> {
+    if path.is_dir() {
+        return run_workspace_audit(
+            auditor,
+            allowlist,
+            path,
+            output_options,
+            baseline_args,
+            cli,
+            jobs,
+        );
+    }
+    run_single_file_audit(
+        auditor,
+        allowlist,
+        path,
+        output_options,
+        baseline_args,
+        cli,
+        jobs,
+    )
+}
+
+/// Audit one lockfile or manifest without ever dispatching to workspace
+/// discovery. `watch` uses this explicitly so a path replaced by a directory
+/// cannot expand its scope.
+pub fn run_single_file_audit(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    path: &std::path::Path,
+    output_options: Output<'_>,
+    baseline_args: BaselineArgs<'_>,
+    cli: &Cli,
+    jobs: usize,
+) -> anyhow::Result<u8> {
     let format = output_options.format;
     let destination = output_options.destination;
     let baseline_path = baseline_args.read;
@@ -139,6 +173,9 @@ pub fn run_audit(
         audit_report(auditor, allowlist, path, jobs)?
     };
     let now = now_seconds();
+    if let Some(destination) = destination {
+        crate::commands::output::validate_report_destination(path, destination)?;
+    }
     if let Some(record) = write_baseline {
         let snapshot = dep_vet::baseline::Baseline::from_reports(&report.packages, now);
         let target = dep_vet::baseline::resolve(path, record);
@@ -191,8 +228,120 @@ pub fn run_audit(
         OutputFormat::Sarif => dep_vet::sarif::render_with(&report, fail_on)?,
     };
     if let Some(destination) = destination {
-        crate::commands::output::ensure_distinct(path, destination)?;
-        std::fs::write(destination, format!("{output}\n"))
+        crate::commands::output::write_report(destination, &output)
+            .with_context(|| format!("writing {}", destination.display()))?;
+        return Ok(report.exit_code_with(fail_on));
+    }
+    emit(&output, report.exit_code_with(fail_on))
+}
+
+/// Audit every supported lockfile under one directory, keeping each file's
+/// report separate. The exit code is the worst file's code, so an incomplete
+/// file cannot be hidden by a later clean one.
+fn run_workspace_audit(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    root: &std::path::Path,
+    output_options: Output<'_>,
+    baseline_args: BaselineArgs<'_>,
+    cli: &Cli,
+    jobs: usize,
+) -> anyhow::Result<u8> {
+    let Output {
+        format,
+        destination,
+    } = output_options;
+    let BaselineArgs {
+        read: baseline_path,
+        write: write_baseline,
+    } = baseline_args;
+    if baseline_path.is_some() || write_baseline.is_some() {
+        anyhow::bail!(
+            "baseline files apply to one lockfile; pass the lockfile path instead of a workspace directory"
+        );
+    }
+    if matches!(format, OutputFormat::Sarif) {
+        anyhow::bail!(
+            "SARIF output needs one lockfile; pass the lockfile path or use --format json for a workspace"
+        );
+    }
+    let discovery = dep_vet::workspace::discover(root)?;
+    if destination.is_some() && !discovery.errors.is_empty() {
+        anyhow::bail!(
+            "refusing to write a workspace report when discovery is incomplete ({} error(s)); fix the errors or remove -o",
+            discovery.errors.len()
+        );
+    }
+    auditor.start_deadline(AUDIT_BUDGET);
+    let mut files = Vec::with_capacity(discovery.files.len());
+    for discovered in &discovery.files {
+        let report = match dep_vet::workspace::open_discovered_file(root, discovered) {
+            Ok(opened) => audit_parsed_lockfile(
+                auditor,
+                allowlist,
+                &discovered.relative,
+                opened.format,
+                opened.contents,
+                opened.body,
+                jobs,
+            ),
+            Err(error) => AuditReport {
+                lockfile: discovered.relative.clone(),
+                packages: Vec::new(),
+                errors: vec![LockFetchError {
+                    package: "lockfile".to_string(),
+                    message: error,
+                }],
+                notes: Vec::new(),
+            },
+        };
+        files.push(report);
+    }
+    let mut notes = Vec::new();
+    if discovery.skipped_symlinks > 0 {
+        notes.push(format!(
+            "{} symlinked entr{} skipped",
+            discovery.skipped_symlinks,
+            if discovery.skipped_symlinks == 1 {
+                "y was"
+            } else {
+                "ies were"
+            }
+        ));
+    }
+    let errors = discovery
+        .errors
+        .into_iter()
+        .map(|message| LockFetchError {
+            package: "workspace".to_string(),
+            message,
+        })
+        .collect();
+    let report = WorkspaceReport {
+        root: root.display().to_string(),
+        files,
+        notes,
+        errors,
+    };
+    let fail_on = cli.fail_threshold();
+    let output = match format {
+        OutputFormat::Human => {
+            let color = use_color(cli) && destination.is_none();
+            human(
+                cli,
+                render_workspace_human_full(&report, color, fail_on, cli.verbose),
+            )
+        }
+        OutputFormat::Json => render_workspace_json_with(&report, fail_on)?,
+        OutputFormat::Sarif => unreachable!("SARIF was refused for a workspace"),
+    };
+    if let Some(destination) = destination {
+        for discovered in &discovery.files {
+            crate::commands::output::ensure_distinct(&discovered.path, destination)?;
+        }
+        crate::commands::output::ensure_no_symlinked_ancestors_below(root, destination)
+            .with_context(|| format!("checking {}", destination.display()))?;
+        crate::commands::output::write_report(destination, &output)
             .with_context(|| format!("writing {}", destination.display()))?;
         return Ok(report.exit_code_with(fail_on));
     }
@@ -225,8 +374,39 @@ pub fn audit_report(
     jobs: usize,
 ) -> anyhow::Result<AuditReport> {
     auditor.start_deadline(AUDIT_BUDGET);
+    audit_report_within_budget(auditor, allowlist, path, jobs)
+}
+
+/// Same as [`audit_report`] without restarting the audit deadline; workspace
+/// runs start one deadline for the whole workspace.
+fn audit_report_within_budget(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    path: &std::path::Path,
+    jobs: usize,
+) -> anyhow::Result<AuditReport> {
     let lock_format = lockfile::detect_existing(path)?;
     let (contents, body) = lockfile::read_with_body(path)?;
+    Ok(audit_parsed_lockfile(
+        auditor,
+        allowlist,
+        &path.display().to_string(),
+        lock_format,
+        contents,
+        body,
+        jobs,
+    ))
+}
+
+fn audit_parsed_lockfile(
+    auditor: &Auditor,
+    allowlist: &dep_vet::allowlist::Allowlist,
+    lockfile_label: &str,
+    lock_format: lockfile::Format,
+    contents: lockfile::LockContents,
+    body: String,
+    jobs: usize,
+) -> AuditReport {
     // No tree context: every package would otherwise look suspicious
     // to every other one. The seed list is the comparison set.
     let now = now_seconds();
@@ -248,12 +428,12 @@ pub fn audit_report(
     for package in &mut reports {
         allowlist.apply_at(package, now);
     }
-    Ok(AuditReport {
-        lockfile: path.display().to_string(),
+    AuditReport {
+        lockfile: lockfile_label.to_string(),
         packages: reports,
         errors,
         notes: contents.notes,
-    })
+    }
 }
 
 /// Whether `path` is an npm `package.json` manifest rather than a lockfile.

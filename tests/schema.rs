@@ -40,7 +40,7 @@ fn audit_schema_matches_the_sample() {
 
     // These are conditional: `notes` is omitted when empty and
     // `unofficial_registry` only appears when a dev override is active.
-    let optional = ["notes", "unofficial_registry", "manifest"];
+    let optional = ["notes", "unofficial_registry", "manifest", "root", "files"];
     let mut expected = sample_keys.clone();
     for name in optional {
         if documented.contains(name) {
@@ -109,6 +109,23 @@ fn the_report_schema_allows_the_outage_note() {
         sample["packages"][0]["notes"].is_array(),
         "the sample must show the note"
     );
+}
+
+#[test]
+fn workspace_envelope_is_documented() {
+    let schema: Value = serde_json::from_str(include_str!("../schema/report.schema.json"))
+        .expect("schema is valid JSON");
+    let kinds = schema
+        .pointer("/properties/kind/enum")
+        .and_then(Value::as_array)
+        .expect("kind enum");
+    assert!(
+        kinds.iter().any(|kind| kind == "workspace"),
+        "workspace kind missing from schema enum"
+    );
+    let properties = schema_properties(&schema, "");
+    assert!(properties.contains("root"), "workspace root missing");
+    assert!(properties.contains("files"), "workspace files missing");
 }
 
 #[test]
