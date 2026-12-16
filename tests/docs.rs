@@ -547,6 +547,87 @@ fn readme_headline_names_the_moment() {
     );
 }
 
+/// The first screen has to route every audience without making them scroll:
+/// a first-time trier, an installer, an agent user, a CI owner, and someone
+/// auditing an existing tree. The comparison link handles the name collision.
+#[test]
+fn readme_first_screen_routes_every_audience() {
+    let readme = read("README.md");
+    let first_screen: String = readme.lines().take(120).collect::<Vec<_>>().join("\n");
+    for needle in [
+        "Try it without installing",
+        "Install it",
+        "Use it from an agent",
+        "Add it to CI",
+        "Audit a whole lockfile",
+        "COMPARISON.md",
+    ] {
+        assert!(
+            first_screen.contains(needle),
+            "README first screen is missing {needle:?}:\n{first_screen}"
+        );
+    }
+}
+
+/// The name is close to cargo-vet and vetdeps. The standalone page must name
+/// the neighbours, link a primary source for each, and say plainly that there
+/// is no affiliation. A future edit that drops a row or a link fails here.
+#[test]
+fn comparison_page_names_the_close_neighbours_with_sources() {
+    let body = read("COMPARISON.md");
+    for (tool, source) in [
+        ("cargo-vet", "https://github.com/mozilla/cargo-vet"),
+        ("cargo-deny", "https://github.com/EmbarkStudios/cargo-deny"),
+        ("cargo-audit", "https://github.com/rustsec/rustsec"),
+        ("npm audit", "https://docs.npmjs.com/cli/commands/npm-audit"),
+        ("Socket", "https://socket.dev"),
+        ("vetdeps", "https://www.npmjs.com/package/vetdeps"),
+    ] {
+        assert!(body.contains(tool), "COMPARISON.md never names {tool}");
+        assert!(
+            body.contains(source),
+            "COMPARISON.md does not link {source} for {tool}"
+        );
+    }
+    assert!(
+        body.to_lowercase().contains("not affiliated"),
+        "COMPARISON.md must state that Dep-Vet is unaffiliated"
+    );
+    assert!(
+        !body.contains("](docs/"),
+        "COMPARISON.md must not link the gitignored docs/ tree"
+    );
+}
+
+/// Every local image in the README is part of the first impression. A renamed
+/// or deleted asset leaves a broken frame on GitHub, so assert the file exists.
+#[test]
+fn readme_image_paths_exist() {
+    let readme = read("README.md");
+    let mut checked = 0;
+    for line in readme.lines() {
+        let mut rest = line;
+        while let Some(start) = rest.find("src=\"") {
+            let after = &rest[start + 5..];
+            let Some(end) = after.find('"') else { break };
+            let path = &after[..end];
+            rest = &after[end + 1..];
+            if path.starts_with("http") || path.starts_with("data:") {
+                continue;
+            }
+            assert!(
+                repo_root().join(path).is_file(),
+                "README image {path} does not exist"
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 4,
+        "README should embed the demo assets, found {checked}"
+    );
+}
+
 #[test]
 fn readme_puts_install_and_exit_codes_up_front() {
     let readme = read("README.md");
