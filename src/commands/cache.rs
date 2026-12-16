@@ -24,7 +24,7 @@ fn disabled() -> bool {
 pub fn run(action: CacheAction) -> Result<u8> {
     match action {
         CacheAction::Export { path } => return export(&path),
-        CacheAction::Import { path } => return import(&path),
+        CacheAction::Import { path, sha256 } => return import(&path, sha256.as_deref()),
         _ => {}
     }
     if disabled() {
@@ -65,7 +65,7 @@ fn export(destination: &Path) -> Result<u8> {
     let summary = cache::write_bundle(destination, &entries)
         .with_context(|| format!("writing {}", destination.display()))?;
     let text = format!(
-        "exported {} {} ({}) to {}",
+        "exported {} {} ({}) to {} (sha256: {})",
         summary.entries,
         if summary.entries == 1 {
             "entry"
@@ -73,20 +73,21 @@ fn export(destination: &Path) -> Result<u8> {
             "entries"
         },
         human_bytes(summary.bytes),
-        destination.display()
+        destination.display(),
+        summary.sha256
     );
     crate::commands::output::emit(&text, 0)
 }
 
-fn import(source: &Path) -> Result<u8> {
+fn import(source: &Path, expected_sha256: Option<&str>) -> Result<u8> {
     if disabled() {
         anyhow::bail!("cache is disabled by DEPVET_NO_CACHE; nothing to import");
     }
     let Some(path) = database_path() else {
         anyhow::bail!("no cache directory could be determined; caching is off");
     };
-    let entries =
-        cache::read_bundle(source).with_context(|| format!("reading {}", source.display()))?;
+    let entries = cache::read_bundle_verified(source, expected_sha256)
+        .with_context(|| format!("reading {}", source.display()))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
@@ -96,8 +97,13 @@ fn import(source: &Path) -> Result<u8> {
     let summary = cache
         .merge_entries(&entries, cache::now_seconds())
         .context("merging cache entries")?;
+    let checksum = if expected_sha256.is_some() {
+        "checksum verified"
+    } else {
+        "checksum not verified; pass --sha256 to check transfer integrity"
+    };
     let text = format!(
-        "imported {} entries ({} newer or equal skipped, {} expired) into {}",
+        "imported {} entries ({} newer or equal skipped, {} expired) into {}\nnote: imported entries are producer-trusted offline evidence only; online checks never use them. {checksum}.",
         summary.imported,
         summary.skipped,
         summary.expired,

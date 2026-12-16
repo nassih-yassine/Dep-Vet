@@ -683,6 +683,15 @@ impl Cli {
     }
 }
 
+fn parse_sha256(value: &str) -> Result<String, String> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!(
+            "expected 64 hex characters for a SHA-256 digest, got {value:?}"
+        ));
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CacheAction {
     /// Show the cache path, size, entry count, and age range
@@ -696,10 +705,13 @@ pub enum CacheAction {
         /// Bundle file to write
         path: std::path::PathBuf,
     },
-    /// Merge a cache bundle into this machine's cache
+    /// Merge a producer-trusted cache bundle for offline use
     Import {
         /// Bundle file to read
         path: std::path::PathBuf,
+        /// Optional SHA-256 of the compressed bundle to verify before importing
+        #[arg(long, value_name = "HEX", value_parser = parse_sha256)]
+        sha256: Option<String>,
     },
 }
 

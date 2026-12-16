@@ -5,9 +5,17 @@
 # deliberate edit here, which is the point.
 
 [graph]
-# Check the graph the release actually builds for Linux. Windows and macOS
-# targets add crates that this check would otherwise never see.
-targets = ["x86_64-unknown-linux-musl"]
+# Check every target the release publishes, so platform-specific crates are
+# covered by advisory, license, ban, and source checks too.
+targets = [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
+]
 
 [advisories]
 version = 2
