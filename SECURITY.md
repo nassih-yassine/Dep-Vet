@@ -72,11 +72,15 @@ and `mcp` speaks JSON-RPC over stdio to the local process.
 ## Cache bundles and offline mode
 
 `dep-vet cache export` writes a versioned gzip bundle containing raw cached
-registry and OSV response bodies. A bundle is not signed or authenticated:
-imported entries are **not independently verified registry evidence**, and
-`cache import` is an explicit decision to trust the bundle's producer. Import
-only bundles you control or trust, and protect exports like the cache itself
-(the export is written with `0600` permissions on Unix where supported).
+registry and OSV response bodies and prints the compressed bundle's SHA-256.
+A bundle is not signed or authenticated: imported entries are **not independently verified registry evidence**, and `cache import` is an explicit decision to trust the bundle's producer (it prints a producer-trusted offline-only warning on success).
+Import only bundles you control or trust, protect exports like the cache
+itself (the export is written with `0600` permissions on Unix where supported),
+and optionally pass `--sha256 <hex>` to verify transfer integrity before
+decompressing; that checksum is optional, does not authenticate the producer,
+and is not embedded in the bundle format. Verify a sidecar with `sha256sum`
+or the digest printed by `cache export`; bundles without a checksum remain
+importable.
 
 Imported rows are stored in a separate `imported_cache` table. Only strict
 `--offline` mode reads them; online checks never see them. The advisory age cap
@@ -271,13 +275,31 @@ tarball; it does not prove the maintainer account was not compromised.
 Docker, by digest rather than tag:
 
 ```sh
-cosign verify "ghcr.io/nassih-yassine/dep-vet@sha256:<digest>" \
+cosign verify "ghcr.io/nassih-yassine/dep-vet@sha256:bde1251232ea0a22e9534b2d1acc31b7f78dc179b2a99aa09b37a41afaee0604" \
   --certificate-identity-regexp '^https://github\.com/nassih-yassine/Dep-Vet/\.github/workflows/docker\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 Build provenance and SBOM attestations are attached to the same digest
 (`docker buildx imagetools inspect` lists them).
+
+### Reproducible builds
+
+Bit-for-bit reproducible builds are **not currently claimed**. Releases are
+built with cargo-dist on GitHub-hosted runner images using the runner's
+available Rust and C toolchains (the repository has no pinned
+`rust-toolchain.toml` or fixed build container), and native dependencies such
+as `ring` and bundled SQLite are compiled during the build; no
+`--remap-path-prefix` or fixed `SOURCE_DATE_EPOCH` remapping is configured.
+Small environment, toolchain, path, or archive-ordering differences can
+therefore change artifact bytes.
+
+Instead, every release archive carries a `.sha256` sidecar and aggregate
+`sha256.sum`, plus a SLSA provenance attestation binding the artifact to the
+release workflow, commit, and tag; Docker images are digest-pinned and
+cosign-signed with build provenance and SBOM attestations. If reproducible
+builds become a requirement, pin the toolchain and build image, remap paths,
+and add a rebuild-and-compare CI check.
 
 Linux packages are built by `packaging.yml` from the same two attestation-verified
 musl archives, and they contain no maintainer scripts, so installing one runs no
