@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 — 2026-12-16
 
 - **Empty npm ranges mean any version.** A `package.json` dependency range that
   is empty, whitespace-only, or has any empty `||` alternative (including
@@ -26,9 +26,6 @@
   hard links, duplicates, truncation, and size lies, fix-argv metacharacters,
   workspace path replacement and output destinations, and hook settings. Hook
   settings now refuse to replace a read-only settings file and keep it intact.
-
-## 1.9.0 — 2026-12-16
-
 - **npm alias specs in manifest vetting.** `audit package.json` (and MCP
   `vet_manifest`) resolves `npm:<real-package>@<range>` aliases, including
   scoped real packages and scoped alias keys, to the real registry package and
