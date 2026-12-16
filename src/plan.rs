@@ -123,15 +123,11 @@ pub(crate) fn range_matches(range: &str, version: &Version) -> bool {
             .and_then(|requirement| VersionReq::parse(&requirement).ok())
             .is_some_and(|requirement| requirement.matches(version))
     };
-    let mut alternatives = range
-        .split("||")
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .peekable();
-    if alternatives.peek().is_none() {
+    let parts: Vec<&str> = range.split("||").map(str::trim).collect();
+    if parts.iter().any(|part| part.is_empty()) {
         return matches("*");
     }
-    alternatives.any(matches)
+    parts.into_iter().any(matches)
 }
 
 /// Translate npm range syntax into Cargo's: space-separated comparators,
@@ -921,13 +917,19 @@ mod tests {
     }
 
     #[test]
-    fn empty_ranges_mean_any_version_but_mixed_ranges_keep_their_meaning() {
+    fn empty_ranges_and_empty_alternatives_mean_any_version_but_malformed_ranges_do_not() {
         let v = |text: &str| Version::parse(text).unwrap();
         for range in ["", "   ", "||", " || "] {
             assert!(range_matches(range, &v("1.3.0")), "{range:?}");
         }
-        assert!(range_matches("1.x || ", &v("1.5.0")));
-        assert!(!range_matches("1.x || ", &v("2.0.0")));
+        // npm semver treats an empty `||` alternative as `*`, even when another
+        // alternative is non-empty.
+        for range in ["1.x || ", "1.x || || 2.x"] {
+            assert!(range_matches(range, &v("1.5.0")), "{range:?}");
+            assert!(range_matches(range, &v("2.0.0")), "{range:?}");
+            assert!(range_matches(range, &v("3.0.0")), "{range:?}");
+        }
+        assert!(!range_matches("1.x || 2.x", &v("3.0.0")));
         assert!(!range_matches("not-a-range", &v("1.3.0")));
     }
 

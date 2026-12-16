@@ -3,9 +3,10 @@
 ## Unreleased
 
 - **Empty npm ranges mean any version.** A `package.json` dependency range that
-  is empty, whitespace-only, or only `||` now resolves like `"*"` instead of
-  being reported unresolved. Mixed ranges such as `"1.x || "` keep their
-  original meaning, and exact keys, dist-tags, `x`, and `*` retain precedence.
+  is empty, whitespace-only, or has any empty `||` alternative (including
+  `"||"` and `"1.x || "`) now resolves like `"*"`, matching npm semver.
+  Malformed ranges still do not become wildcards, and exact keys, dist-tags,
+  `x`, and `*` retain precedence.
 - **Workspace skips are disclosed.** Human and JSON workspace reports list
   skipped directories that contain supported lockfiles (sorted, capped at 20
   with overflow in `notes`; the probe is bounded and does not follow symlinks),

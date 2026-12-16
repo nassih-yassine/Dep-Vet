@@ -152,6 +152,18 @@ pub fn open_discovered_file(
 
 #[cfg(unix)]
 fn open_beneath(root: &Path, relative: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::OFlags;
+
+    let fd = open_relative_beneath(root, relative, OFlags::RDONLY)?;
+    Ok(std::fs::File::from(fd))
+}
+
+#[cfg(unix)]
+fn open_relative_beneath(
+    root: &Path,
+    relative: &Path,
+    final_flags: rustix::fs::OFlags,
+) -> std::io::Result<std::os::fd::OwnedFd> {
     use rustix::fs::{Mode, OFlags, open, openat};
 
     let root = std::fs::canonicalize(root)?;
@@ -181,10 +193,10 @@ fn open_beneath(root: &Path, relative: &Path) -> std::io::Result<std::fs::File> 
     let fd = openat(
         &directory,
         *file_name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        final_flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    Ok(std::fs::File::from(fd))
+    Ok(fd)
 }
 
 #[cfg(not(unix))]
@@ -444,33 +456,9 @@ fn probe_skipped_directory(
 
 #[cfg(unix)]
 fn open_directory_beneath(root: &Path, relative: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
-    use rustix::fs::{Mode, OFlags, open, openat};
+    use rustix::fs::OFlags;
 
-    let root = std::fs::canonicalize(root)?;
-    let mut components = Vec::new();
-    for component in relative.components() {
-        match component {
-            Component::Normal(name) => components.push(name),
-            _ => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "workspace path is not a plain relative path",
-                ));
-            }
-        }
-    }
-    let Some((last, parents)) = components.split_last() else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "workspace path is empty",
-        ));
-    };
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut directory = open(&root, flags, Mode::empty())?;
-    for parent in parents {
-        directory = openat(&directory, *parent, flags, Mode::empty())?;
-    }
-    Ok(openat(&directory, *last, flags, Mode::empty())?)
+    open_relative_beneath(root, relative, OFlags::RDONLY | OFlags::DIRECTORY)
 }
 
 #[cfg(unix)]

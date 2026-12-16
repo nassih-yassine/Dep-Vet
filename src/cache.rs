@@ -61,6 +61,9 @@ pub struct ImportSummary {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BundleError {
+    /// The OS cause is kept as `source()` so anyhow's `{:#}` chain renders it
+    /// once. Standalone `Display` names only the bundle read step; callers
+    /// formatting this error directly should use a chained formatter.
     #[error("could not read cache bundle")]
     Io(#[from] std::io::Error),
     #[error("cache bundle is compressed to more than {0} bytes")]
