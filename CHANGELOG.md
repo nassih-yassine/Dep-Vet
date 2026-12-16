@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 — 2026-12-16
 
 - **MCP prompts and resources.** `dep-vet mcp` now advertises two prompts
   (`vet-package-before-install`, `vet-install-command`) that guide an agent
