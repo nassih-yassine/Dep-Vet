@@ -938,7 +938,7 @@ pub fn render_workspace_human_full(
             let path = visible_text(&file.lockfile);
             out.push_str(&format!(
                 "  {:<width$}  {:<10}  {:<8}  {}\n",
-                truncate(&path, width),
+                truncate_middle(&path, width),
                 paint(label, outcome_color(file.verdict(), exit_code), color),
                 file.packages.len(),
                 findings
@@ -1044,6 +1044,7 @@ fn visible_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
+            '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
@@ -1051,6 +1052,24 @@ fn visible_text(text: &str) -> String {
             other => out.push(other),
         }
     }
+    out
+}
+
+/// Keep both ends of a long path so a suffix that distinguishes two lockfiles
+/// is not hidden by the table column width.
+fn truncate_middle(value: &str, limit: usize) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= limit {
+        return value.to_string();
+    }
+    if limit <= 1 {
+        return "…".to_string();
+    }
+    let left = (limit - 1) / 2;
+    let right = limit - 1 - left;
+    let mut out: String = chars[..left].iter().collect();
+    out.push('…');
+    out.extend(chars[chars.len() - right..].iter());
     out
 }
 
@@ -2118,6 +2137,19 @@ mod tests {
         assert_eq!(value["exit_code"], 1);
         assert_eq!(value["findings"][0]["severity"], "warn");
         assert!(value["findings"][0]["evidence"][0]["url"].is_string());
+    }
+
+    #[test]
+    fn visible_text_keeps_literal_backslashes_distinct_from_escapes() {
+        assert_ne!(visible_text("bad\nname"), visible_text("bad\\nname"));
+        assert_eq!(visible_text("bad\nname"), "bad\\nname");
+        assert_eq!(visible_text("bad\\nname"), "bad\\\\nname");
+        let path = format!("dir/{}/lockfile-with-a-unique-suffix.json", "x".repeat(80));
+        let shown = truncate_middle(&path, 32);
+        assert!(
+            shown.starts_with("dir/") && shown.contains("suffix.json"),
+            "{shown}"
+        );
     }
 
     #[test]

@@ -25,6 +25,19 @@ pub enum WatchError {
     StartFailed(String),
 }
 
+/// `watch` only watches one regular lockfile. If the path is replaced by a
+/// directory later, auditing it would silently acquire workspace discovery
+/// scope the operator never requested.
+pub fn ensure_file_target(path: &Path) -> Result<(), String> {
+    let metadata =
+        std::fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if metadata.is_dir() {
+        return Err(format!("{} is a directory, not a lockfile", path.display()));
+    }
+    crate::lockfile::detect_existing(path).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 /// Registers the watcher, runs `on_start`, then runs `on_change` once per
 /// settled change to `target`. Blocking forever; the watcher is live before
 /// `on_start` runs, so an edit during the first report is not missed. An error
@@ -136,6 +149,15 @@ mod tests {
         std::fs::write(directory.path().join("package.json"), "{}").unwrap();
         let sibling = directory.path().join("package.json");
         assert!(!is_target(&event(&[&sibling]), &absolute(&target)));
+    }
+
+    #[test]
+    fn a_directory_is_not_a_watch_target() {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(ensure_file_target(directory.path()).is_err());
+        let lockfile = directory.path().join("package-lock.json");
+        std::fs::write(&lockfile, "{}").unwrap();
+        assert!(ensure_file_target(&lockfile).is_ok());
     }
 
     #[test]

@@ -7,8 +7,10 @@
   human and JSON output (`kind: "workspace"`), skips symlinks and generated
   dependency/build trees, bounds the walk, and takes the worst file exit code
   (an incomplete file still exits `3`, never hidden by a later clean one).
-  SARIF and baselines remain single-lockfile options and are refused for a
-  workspace directory.
+  Report output is staged atomically, keeps new files private while preserving
+  an existing report's permissions, and refuses destinations that alias an
+  input or pass through a symlinked directory. SARIF and baselines remain
+  single-lockfile options and are refused for a workspace directory.
 - **Manifest vetting for npm.** `dep-vet audit package.json` reads declared
   dependency ranges and resolves their transitive tree through the bounded npm
   planner, audits every resolved version, and reports non-registry specs,

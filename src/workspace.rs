@@ -64,6 +64,27 @@ pub fn discover(root: &Path) -> Result<Discovery, WorkspaceError> {
     )
 }
 
+/// Re-check a discovered path immediately before reading it. Discovery is a
+/// point-in-time decision; a file replaced by a symlink or directory must not
+/// turn a workspace audit into a read outside the selected root.
+pub fn verify_discovered_file(root: &Path, discovered: &DiscoveredLockfile) -> Result<(), String> {
+    let root = std::fs::canonicalize(root).map_err(|error| format!("workspace root: {error}"))?;
+    let metadata = std::fs::symlink_metadata(&discovered.path)
+        .map_err(|error| format!("{}: {error}", discovered.relative))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!("{}: no longer a regular file", discovered.relative));
+    }
+    let canonical = std::fs::canonicalize(&discovered.path)
+        .map_err(|error| format!("{}: {error}", discovered.relative))?;
+    if !canonical.starts_with(&root) {
+        return Err(format!(
+            "{}: resolved outside the selected workspace",
+            discovered.relative
+        ));
+    }
+    Ok(())
+}
+
 pub fn discover_with_limits(
     root: &Path,
     max_files: usize,
@@ -238,6 +259,22 @@ mod tests {
             ]
         );
         assert!(discovery.errors.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_discovered_file_replaced_by_a_symlink_is_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let lockfile = root.join("package-lock.json");
+        std::fs::write(&lockfile, "{}").unwrap();
+        let discovery = discover(root).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("package-lock.json");
+        std::fs::write(&target, "{}").unwrap();
+        std::fs::remove_file(&lockfile).unwrap();
+        std::os::unix::fs::symlink(&target, &lockfile).unwrap();
+        assert!(verify_discovered_file(root, &discovery.files[0]).is_err());
     }
 
     #[cfg(unix)]

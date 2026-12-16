@@ -426,7 +426,10 @@ Discovery skips symlinks and generated dependency/build trees (`node_modules`,
 `__pycache__`) and is bounded at 1,000 lockfiles, 100,000 entries, and 64
 directory levels; unreadable directories or a truncated walk are reported as
 incomplete. Workspace audit supports human and JSON output; SARIF and baseline
-files apply to one lockfile, so pass that lockfile path instead.
+files apply to one lockfile, so pass that lockfile path instead. Output is
+written atomically and refuses to overwrite a discovered lockfile or to travel
+through a symlinked destination directory; new report files are created
+private and replacing an existing report keeps its permissions.
 
 A pnpm workspace keeps one `pnpm-lock.yaml` at the root, so one run covers every
 package; pass that file, not the per-package manifests. `dep-vet audit

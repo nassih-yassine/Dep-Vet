@@ -69,36 +69,103 @@ fn same_file_identity(left: &std::path::Path, right: &std::path::Path) -> bool {
     same_file::is_same_file(left, right).unwrap_or(false)
 }
 
-/// Write a UTF-8 report atomically through a sibling temporary file. Replacing
-/// the directory entry does not truncate a hard-linked input or follow a
-/// destination symlink into another file.
-pub fn write_report(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+/// Reject symlinked directories in the destination's parent path beneath
+/// `base`. A checkout must not be able to redirect a report write through a
+/// planted directory symlink.
+fn reject_symlinked_parent_below(
+    base: &std::path::Path,
+    path: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::path::Component;
+
+    let base = std::path::absolute(base)?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "report".to_string());
+    let absolute_parent = std::path::absolute(parent)?;
+    let Ok(relative) = absolute_parent.strip_prefix(&base) else {
+        return Ok(());
+    };
+    let mut probe = base;
+    for component in relative.components() {
+        match component {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                probe.pop();
+            }
+            other => {
+                probe.push(other.as_os_str());
+            }
+        }
+        if let Ok(metadata) = std::fs::symlink_metadata(&probe)
+            && metadata.file_type().is_symlink()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "refusing to write through symlinked directory {}",
+                    probe.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reject symlinked ancestors beneath `root`, for destinations that may be
+/// absolute or outside the process's current directory.
+pub fn ensure_no_symlinked_ancestors_below(
+    root: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    reject_symlinked_parent_below(root, destination)
+}
+
+/// Write a UTF-8 report atomically through a sibling temporary file. Replacing
+/// the directory entry does not truncate a hard-linked input or follow a
+/// destination symlink into another file.
+pub fn write_report(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    if let Ok(cwd) = std::env::current_dir() {
+        reject_symlinked_parent_below(&cwd, path)?;
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let temporary = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+    // Keep the temporary basename short: a valid destination filename near
+    // the filesystem's component limit must still leave room for the suffix.
+    let temporary = parent.join(format!(
+        ".dep-vet-report-{}-{nonce}.tmp",
+        std::process::id()
+    ));
+    let existing_permissions = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|metadata| metadata.file_type().is_file())
+        .map(|metadata| metadata.permissions());
     let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
         file.write_all(contents.as_bytes())?;
         file.write_all(b"\n")?;
         file.sync_all()?;
         drop(file);
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(path)?;
+        if let Some(permissions) = existing_permissions {
+            std::fs::set_permissions(&temporary, permissions)?;
         }
+        // std::fs::rename replaces an existing regular file on Windows too.
+        // Do not delete the destination first: a failed rename must leave the
+        // previous report readable.
         std::fs::rename(&temporary, path)
     })();
     if result.is_err() {
@@ -195,5 +262,34 @@ mod tests {
             "{error}"
         );
         assert!(ensure_distinct(Path::new("in.json"), Path::new("out.json")).is_ok());
+    }
+
+    #[test]
+    fn a_long_destination_basename_is_still_writable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a".repeat(240));
+        write_report(&path, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_reports_are_private_and_existing_permissions_are_preserved() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.json");
+        write_report(&path, "{}").unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_report(&path, "{\"x\":1}").unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
     }
 }

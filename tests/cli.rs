@@ -9262,6 +9262,31 @@ fn workspace_output_refuses_hard_links_and_replaces_destination_symlinks() {
 }
 
 #[test]
+#[cfg(unix)]
+fn workspace_output_refuses_a_symlinked_destination_ancestor() {
+    let directory = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("package-lock.json"),
+        lockfile_json(&[]),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(outside.path(), directory.path().join("reports")).unwrap();
+
+    binary()
+        .env("DEPVET_NO_CACHE", "1")
+        .current_dir(directory.path())
+        .args(["audit", ".", "--json", "-o", "reports/out.json"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("symlinked directory"));
+    assert!(
+        !outside.path().join("out.json").exists(),
+        "a symlinked ancestor must not receive the report"
+    );
+}
+
+#[test]
 fn workspace_human_keeps_parser_notes_for_clean_files_and_escapes_control_paths() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("requirements.txt"), "-r base.txt\n").unwrap();

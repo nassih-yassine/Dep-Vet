@@ -250,7 +250,10 @@ fn run_workspace_audit(
     auditor.start_deadline(AUDIT_BUDGET);
     let mut files = Vec::with_capacity(discovery.files.len());
     for discovered in &discovery.files {
-        let report = match audit_report_within_budget(auditor, allowlist, &discovered.path, jobs) {
+        let report = match dep_vet::workspace::verify_discovered_file(root, discovered)
+            .map_err(anyhow::Error::msg)
+            .and_then(|()| audit_report_within_budget(auditor, allowlist, &discovered.path, jobs))
+        {
             Ok(mut report) => {
                 report.lockfile = discovered.relative.clone();
                 report
@@ -309,6 +312,8 @@ fn run_workspace_audit(
         for discovered in &discovery.files {
             crate::commands::output::ensure_distinct(&discovered.path, destination)?;
         }
+        crate::commands::output::ensure_no_symlinked_ancestors_below(root, destination)
+            .with_context(|| format!("checking {}", destination.display()))?;
         crate::commands::output::write_report(destination, &output)
             .with_context(|| format!("writing {}", destination.display()))?;
         return Ok(report.exit_code_with(fail_on));

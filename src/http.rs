@@ -798,7 +798,13 @@ impl HttpClient {
                 // A long Retry-After cannot be honoured inside the budget;
                 // retrying would only waste time before the same failure.
                 Err(error) if retry_after_exceeds_budget(error.retry_after()) => break Err(error),
-                Err(error) if error.is_transient() && attempt + 1 < max_attempts => {
+                Err(error)
+                    if error.is_transient()
+                        && attempt + 1 < max_attempts
+                        && self
+                            .remaining()
+                            .is_none_or(|remaining| !remaining.is_zero()) =>
+                {
                     std::thread::sleep(retry_delay_jittered(attempt, error.retry_after()));
                     attempt += 1;
                 }
@@ -1207,6 +1213,27 @@ mod tests {
         assert!(client.has_marker_at("update-hint-failed", 6 * 3600, now + 6 * 3600 - 1));
         assert!(!client.has_marker_at("update-hint-failed", 6 * 3600, now + 6 * 3600));
         assert!(!client.has_marker_at("other", 6 * 3600, now));
+    }
+
+    #[test]
+    fn an_expired_deadline_does_not_retry_or_sleep() {
+        use std::time::Instant;
+
+        let client = HttpClient::for_test(None);
+        client.start_deadline(Duration::ZERO);
+        let mut calls = 0;
+        let start = Instant::now();
+        let result = client.cached_with_ttl_attempts("k", Some(60), 3, 1000, || {
+            calls += 1;
+            Err(network_error())
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 1, "an expired deadline must not retry");
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "an expired deadline must not sleep: {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
