@@ -451,6 +451,20 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// Read at most `limit` bytes from a compressed bundle stream. The metadata
+/// check in `read_bundle` is only an early rejection; this bounds the actual
+/// read even if the file grows between stat and read.
+fn read_compressed<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, BundleError> {
+    let mut compressed = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut compressed)?;
+    if compressed.len() as u64 > limit {
+        return Err(BundleError::TooLargeCompressed(limit));
+    }
+    Ok(compressed)
+}
+
 /// Read and validate a cache bundle without touching the local cache.
 pub fn read_bundle(path: &Path) -> Result<Vec<CacheEntry>, BundleError> {
     let file = std::fs::File::open(path)?;
@@ -458,12 +472,7 @@ pub fn read_bundle(path: &Path) -> Result<Vec<CacheEntry>, BundleError> {
     if metadata.len() > MAX_BUNDLE_COMPRESSED_BYTES {
         return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
     }
-    let mut compressed = Vec::new();
-    file.take(MAX_BUNDLE_COMPRESSED_BYTES + 1)
-        .read_to_end(&mut compressed)?;
-    if compressed.len() as u64 > MAX_BUNDLE_COMPRESSED_BYTES {
-        return Err(BundleError::TooLargeCompressed(MAX_BUNDLE_COMPRESSED_BYTES));
-    }
+    let compressed = read_compressed(file, MAX_BUNDLE_COMPRESSED_BYTES)?;
     let decoder = MultiGzDecoder::new(Cursor::new(compressed));
     let mut limited = decoder.take(MAX_BUNDLE_DECOMPRESSED_BYTES + 1);
     let mut json = Vec::new();
@@ -910,6 +919,20 @@ mod tests {
             read_bundle(&path),
             Err(BundleError::TooLargeCompressed(_))
         ));
+    }
+
+    #[test]
+    fn compressed_read_is_bounded_after_the_metadata_check() {
+        let mut reader = Cursor::new(vec![b'x'; 64]);
+        let error = read_compressed(&mut reader, 16).unwrap_err();
+        assert!(matches!(error, BundleError::TooLargeCompressed(16)));
+        assert!(
+            reader.position() <= 17,
+            "the bounded read consumed {} bytes",
+            reader.position()
+        );
+        let exact = read_compressed(Cursor::new(vec![b'x'; 16]), 16).unwrap();
+        assert_eq!(exact.len(), 16);
     }
 
     #[test]
