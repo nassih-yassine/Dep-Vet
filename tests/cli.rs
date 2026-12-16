@@ -923,6 +923,7 @@ fn fix_apply_is_refused_in_offline_mode() {
     )
     .unwrap();
     binary()
+        .env("DEPVET_CACHE_DIR", directory.path().join("cache"))
         .current_dir(directory.path())
         .args(["fix", "package-lock.json", "--apply", "--offline"])
         .assert()

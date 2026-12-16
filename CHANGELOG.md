@@ -18,8 +18,9 @@
   with it. `dep-vet cache export <bundle.gz>` writes a versioned gzip bundle
   atomically and refuses cache storage/sidecars; `dep-vet cache import
   <bundle.gz>` merges one by newest `fetched_at`, with size, entry-count,
-  format, version, and timestamp bounds, and imported rows are usable only in
-  offline mode until an online fetch refreshes them.
+  format, version, and timestamp bounds; imported rows live in a separate table
+  that only offline mode reads, keeping the origin cache schema and older
+  binaries compatible.
 
 ## 1.7.0 — 2026-12-16
 

@@ -51,6 +51,19 @@ def actionable_reviews(reviews, sha):
     ]
 
 
+def is_coderabbit_run(run):
+    """Identify CodeRabbit by its GitHub App, never by the name alone.
+
+    The workflow defines its own job named `coderabbit`, whose check-run has
+    the `github-actions` app. Matching only the name would wait for our own job.
+    """
+    app = run.get("app") or {}
+    slug = app.get("slug")
+    if slug:
+        return slug.lower() == "coderabbitai"
+    return run.get("name") == "CodeRabbit"
+
+
 def requests_base():
     return os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 
@@ -87,9 +100,7 @@ def wait_and_check(api_fn, repo, pr, sha, deadline, interval, sleep, clock):
     check_url = f"{requests_base()}/repos/{repo}/commits/{sha}/check-runs?per_page=100"
     while True:
         runs = api_fn(check_url).get("check_runs", [])
-        coderabbit = [
-            run for run in runs if run.get("name", "").lower().startswith("coderabbit")
-        ]
+        coderabbit = [run for run in runs if is_coderabbit_run(run)]
         if coderabbit and all(run.get("status") == "completed" for run in coderabbit):
             break
         if clock() >= deadline:

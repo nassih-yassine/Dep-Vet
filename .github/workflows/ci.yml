@@ -87,9 +87,39 @@ jobs:
       checks: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Load the trusted CodeRabbit gate from the base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # A pull request can edit scripts/check_coderabbit.py; execute the
+          # copy from the base branch instead of the proposed tree. The
+          # bootstrap branch is only for the PR that introduces the gate.
+          gate_dir="$RUNNER_TEMP/coderabbit-gate"
+          mkdir -p "$gate_dir"
+          use_base=false
+          if [ "$EVENT" = "pull_request" ]; then
+            git fetch --no-tags --quiet origin "$BASE_REF"
+            if git cat-file -e "origin/$BASE_REF:scripts/check_coderabbit.py" 2>/dev/null; then
+              use_base=true
+            fi
+          fi
+          if [ "$use_base" = "true" ]; then
+            git show --no-ext-diff --end-of-options \
+              "origin/$BASE_REF:scripts/check_coderabbit.py" \
+              > "$gate_dir/check_coderabbit.py"
+            git show --no-ext-diff --end-of-options \
+              "origin/$BASE_REF:scripts/test_check_coderabbit.py" \
+              > "$gate_dir/test_check_coderabbit.py"
+          else
+            cp scripts/check_coderabbit.py scripts/test_check_coderabbit.py "$gate_dir/"
+          fi
 
       - name: Test the CodeRabbit gate
-        run: python3 scripts/test_check_coderabbit.py
+        run: python3 "$RUNNER_TEMP/coderabbit-gate/test_check_coderabbit.py"
 
       - name: Wait for CodeRabbit and fail on actionable findings
         env:
@@ -98,7 +128,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
-        run: python3 scripts/check_coderabbit.py
+        run: python3 "$RUNNER_TEMP/coderabbit-gate/check_coderabbit.py"
 
   test:
     # PRs opened by GITHUB_TOKEN need a human approval to run their

@@ -251,6 +251,10 @@ fn ci_stops_remaining_jobs_after_a_failure() {
         ci.contains("check_coderabbit.py"),
         "CI must gate merges on CodeRabbit's actionable review findings"
     );
+    assert!(
+        ci.contains("origin/$BASE_REF:scripts/check_coderabbit.py"),
+        "CI must run the gate script from the base branch, not the PR checkout"
+    );
 }
 
 #[test]

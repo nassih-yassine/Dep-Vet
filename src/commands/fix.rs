@@ -128,7 +128,7 @@ pub fn run_fix(
     auditor.start_deadline(crate::commands::audit::AUDIT_BUDGET);
     let format = lockfile::detect_existing(path)?;
     let (reports, errors) = gather(auditor, allowlist, path, jobs)?;
-    let incomplete = !errors.is_empty();
+    let incomplete = !errors.is_empty() || reports.iter().any(PackageReport::offline_incomplete);
     for error in &errors {
         eprintln!("dep-vet: {}: {}", error.package, error.message);
     }

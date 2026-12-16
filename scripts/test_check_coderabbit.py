@@ -16,6 +16,28 @@ def review(body, user="coderabbitai[bot]", commit_id="abc123"):
 
 
 class CodeRabbitGateTests(unittest.TestCase):
+    def test_selector_uses_app_identity_not_only_name(self):
+        runs = [
+            {
+                "name": "CodeRabbit",
+                "status": "completed",
+                "app": {"slug": "coderabbitai"},
+            },
+            {
+                "name": "coderabbit",
+                "status": "in_progress",
+                "app": {"slug": "github-actions"},
+            },
+        ]
+        selected = [run for run in runs if check.is_coderabbit_run(run)]
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]["name"], "CodeRabbit")
+        self.assertEqual(selected[0]["app"]["slug"], "coderabbitai")
+
+    def test_selector_falls_back_to_exact_name_without_app(self):
+        self.assertTrue(check.is_coderabbit_run({"name": "CodeRabbit"}))
+        self.assertFalse(check.is_coderabbit_run({"name": "coderabbit"}))
+
     def test_review_detection_flags_actionable_markers(self):
         self.assertTrue(
             check.review_has_findings("<!-- severity:major -->\nBad thing")
@@ -66,7 +88,16 @@ class CodeRabbitGateTests(unittest.TestCase):
                 if "check-runs" in url:
                     return {
                         "check_runs": [
-                            {"name": "CodeRabbit", "status": "completed"}
+                            {
+                                "name": "CodeRabbit",
+                                "status": "completed",
+                                "app": {"slug": "coderabbitai"},
+                            },
+                            {
+                                "name": "coderabbit",
+                                "status": "in_progress",
+                                "app": {"slug": "github-actions"},
+                            },
                         ]
                     }
                 if "/reviews" in url:
@@ -99,7 +130,11 @@ class CodeRabbitGateTests(unittest.TestCase):
                 if "check-runs" in url:
                     return {
                         "check_runs": [
-                            {"name": "CodeRabbit", "status": "completed"}
+                            {
+                                "name": "CodeRabbit",
+                                "status": "completed",
+                                "app": {"slug": "coderabbitai"},
+                            }
                         ]
                     }
                 if "/reviews" in url:
@@ -129,7 +164,15 @@ class CodeRabbitGateTests(unittest.TestCase):
 
             def api(url):
                 if "check-runs" in url:
-                    return {"check_runs": [{"name": "CodeRabbit", "status": "in_progress"}]}
+                    return {
+                        "check_runs": [
+                            {
+                                "name": "CodeRabbit",
+                                "status": "in_progress",
+                                "app": {"slug": "coderabbitai"},
+                            }
+                        ]
+                    }
                 return []
 
             check.paginate = lambda api_fn, url: api(url)

@@ -739,6 +739,9 @@ impl HttpClient {
                 });
             }
             if let Ok(Some(body)) = cache.fresh_any_with(key, now, ttl) {
+                if marker_status(&body).is_some() {
+                    return Err(self.offline_error(key, "no cached response"));
+                }
                 return Ok((body, Source::Fresh));
             }
             return match cache.stale_with_age_any(key, now) {
@@ -779,9 +782,13 @@ impl HttpClient {
                     retry_after: None,
                 });
             }
-            if let Ok(Some(body)) = cache.fresh_with(key, now, ttl) {
+            if let Ok(Some(body)) = cache.fresh_with(key, now, ttl)
+                && marker_status(&body).is_none()
+            {
                 return Ok((body, Source::Fresh));
             }
+            // An expired 404 marker is not a response body; refresh from the
+            // network and replace it.
         }
 
         let mut attempt = 0;
@@ -1351,6 +1358,39 @@ mod tests {
             http.get_raw(crate::model::Ecosystem::Npm, "https://example.test/x.tgz"),
             Err(HttpError::Offline { .. })
         ));
+    }
+
+    #[test]
+    fn an_expired_404_marker_is_not_served_as_a_body() {
+        let (_directory, cache) = cache(3600);
+        cache
+            .put(
+                "k",
+                NOT_FOUND_MARKER,
+                now_seconds() - NEGATIVE_TTL_SECONDS - 10,
+            )
+            .unwrap();
+        let http = HttpClient::with_cache(Some(cache));
+        let (body, source) = http.cached("k", || Ok("fresh-body".to_string())).unwrap();
+        assert_eq!(body, "fresh-body");
+        assert_eq!(source, Source::Network);
+    }
+
+    #[test]
+    fn offline_treats_an_expired_404_marker_as_missing() {
+        let (_directory, cache) = cache(3600);
+        cache
+            .put(
+                "k",
+                NOT_FOUND_MARKER,
+                now_seconds() - NEGATIVE_TTL_SECONDS - 10,
+            )
+            .unwrap();
+        let http = HttpClient::with_cache(Some(cache)).with_offline(true);
+        let error = http
+            .cached("k", || panic!("offline must not fetch"))
+            .unwrap_err();
+        assert!(matches!(error, HttpError::Offline { .. }), "{error:?}");
     }
 
     #[test]

@@ -14,8 +14,10 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_TTL_SECONDS: i64 = 24 * 60 * 60;
 /// Entries older than this are deleted on open; the data is refetchable.
 pub const RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
-/// Bump when the table shape changes; old caches are dropped, not misread.
-const SCHEMA_VERSION: i64 = 2;
+/// Bump when the `http_cache` table shape changes; old caches are dropped, not
+/// misread. Imported bundles live in a separate table so old binaries sharing
+/// the database never read imported rows as origin responses.
+const SCHEMA_VERSION: i64 = 1;
 
 /// Portable cache bundle for moving a warmed cache to an air-gapped or
 /// rate-limited machine. The format is versioned and gzip-bounded on both
@@ -119,34 +121,8 @@ impl Cache {
 
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != SCHEMA_VERSION {
-            if version == 1 {
-                // Version 2 adds `imported`; existing rows came from the network
-                // (imported = 0), so migrate instead of throwing away a warm CI
-                // cache and refetching every package.
-                let has_table = connection.query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'http_cache'",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )? > 0;
-                if has_table {
-                    let mut statement = connection.prepare("PRAGMA table_info(http_cache)")?;
-                    let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
-                    let mut has_imported = false;
-                    for column in columns {
-                        if column? == "imported" {
-                            has_imported = true;
-                        }
-                    }
-                    if !has_imported {
-                        connection.execute(
-                            "ALTER TABLE http_cache ADD COLUMN imported INTEGER NOT NULL DEFAULT 0",
-                            (),
-                        )?;
-                    }
-                }
-            } else {
-                connection.execute("DROP TABLE IF EXISTS http_cache", ())?;
-            }
+            connection.execute("DROP TABLE IF EXISTS http_cache", ())?;
+            connection.execute("DROP TABLE IF EXISTS imported_cache", ())?;
             connection.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), ())?;
         }
 
@@ -154,10 +130,7 @@ impl Cache {
             "CREATE TABLE IF NOT EXISTS http_cache (
                 key        TEXT PRIMARY KEY,
                 body       TEXT NOT NULL,
-                fetched_at INTEGER NOT NULL,
-                -- Imported rows are usable only in strict offline mode; an online
-                -- check must refresh them from the origin before trusting them.
-                imported   INTEGER NOT NULL DEFAULT 0
+                fetched_at INTEGER NOT NULL
             )",
             (),
         )?;
@@ -165,9 +138,25 @@ impl Cache {
             "CREATE INDEX IF NOT EXISTS http_cache_fetched_at ON http_cache(fetched_at)",
             (),
         )?;
+        // Kept out of http_cache so an older binary connected to the same file
+        // never serves imported bundle rows as online evidence.
         connection.execute(
-            "DELETE FROM http_cache WHERE fetched_at < ?1",
-            (now_seconds() - RETENTION_SECONDS,),
+            "CREATE TABLE IF NOT EXISTS imported_cache (
+                key        TEXT PRIMARY KEY,
+                body       TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL
+            )",
+            (),
+        )?;
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS imported_cache_fetched_at ON imported_cache(fetched_at)",
+            (),
+        )?;
+        let cutoff = now_seconds() - RETENTION_SECONDS;
+        connection.execute("DELETE FROM http_cache WHERE fetched_at < ?1", (cutoff,))?;
+        connection.execute(
+            "DELETE FROM imported_cache WHERE fetched_at < ?1",
+            (cutoff,),
         )?;
 
         Ok(Self {
@@ -189,40 +178,43 @@ impl Cache {
         now: i64,
         ttl_seconds: i64,
     ) -> rusqlite::Result<Option<String>> {
-        self.fresh_with_scope(key, now, ttl_seconds, false)
+        let entry: Option<(String, i64)> = self
+            .connection
+            .query_row(
+                "SELECT body, fetched_at FROM http_cache WHERE key = ?1",
+                (key,),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(entry
+            // A timestamp in the future means the clock moved backwards; do
+            // not treat that entry as fresh forever.
+            .filter(|(_, fetched_at)| *fetched_at <= now && now - *fetched_at < ttl_seconds)
+            .map(|(body, _)| body))
     }
 
-    /// Fresh entry including imported rows. Only strict offline mode may use
-    /// imported evidence; online mode must not mistake a bundle for a fresh
-    /// network answer.
+    /// Fresh entry including imported rows (newest copy wins). Only strict
+    /// offline mode may use imported evidence; online mode must not mistake a
+    /// bundle for a fresh network answer.
     pub fn fresh_any_with(
         &self,
         key: &str,
         now: i64,
         ttl_seconds: i64,
     ) -> rusqlite::Result<Option<String>> {
-        self.fresh_with_scope(key, now, ttl_seconds, true)
-    }
-
-    fn fresh_with_scope(
-        &self,
-        key: &str,
-        now: i64,
-        ttl_seconds: i64,
-        include_imported: bool,
-    ) -> rusqlite::Result<Option<String>> {
-        let sql = if include_imported {
-            "SELECT body, fetched_at FROM http_cache WHERE key = ?1"
-        } else {
-            "SELECT body, fetched_at FROM http_cache WHERE key = ?1 AND imported = 0"
-        };
         let entry: Option<(String, i64)> = self
             .connection
-            .query_row(sql, (key,), |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_row(
+                "SELECT body, fetched_at FROM (
+                    SELECT body, fetched_at FROM http_cache WHERE key = ?1
+                    UNION ALL
+                    SELECT body, fetched_at FROM imported_cache WHERE key = ?1
+                 ) ORDER BY fetched_at DESC LIMIT 1",
+                (key,),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()?;
         Ok(entry
-            // A timestamp in the future means the clock moved backwards; do
-            // not treat that entry as fresh forever.
             .filter(|(_, fetched_at)| *fetched_at <= now && now - *fetched_at < ttl_seconds)
             .map(|(body, _)| body))
     }
@@ -236,35 +228,35 @@ impl Cache {
 
     /// A stale entry with how long ago it was fetched, so a caller can refuse
     /// advice that is too old or say exactly how old it is. Imported rows are
-    /// excluded so online fallback never trusts a bundle.
+    /// in a separate table, so online fallback never trusts a bundle.
     pub fn stale_with_age(&self, key: &str, now: i64) -> rusqlite::Result<Option<(String, i64)>> {
-        self.stale_with_age_scope(key, now, false)
+        self.connection
+            .query_row(
+                "SELECT body, fetched_at FROM http_cache WHERE key = ?1",
+                (key,),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map(|entry| entry.map(|(body, fetched_at)| (body, now.saturating_sub(fetched_at))))
     }
 
-    /// Stale entry including imported rows, for strict offline mode only.
+    /// Stale entry including imported rows (newest copy wins), for strict
+    /// offline mode only.
     pub fn stale_with_age_any(
         &self,
         key: &str,
         now: i64,
     ) -> rusqlite::Result<Option<(String, i64)>> {
-        self.stale_with_age_scope(key, now, true)
-    }
-
-    fn stale_with_age_scope(
-        &self,
-        key: &str,
-        now: i64,
-        include_imported: bool,
-    ) -> rusqlite::Result<Option<(String, i64)>> {
-        let sql = if include_imported {
-            "SELECT body, fetched_at FROM http_cache WHERE key = ?1"
-        } else {
-            "SELECT body, fetched_at FROM http_cache WHERE key = ?1 AND imported = 0"
-        };
         self.connection
-            .query_row(sql, (key,), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
+            .query_row(
+                "SELECT body, fetched_at FROM (
+                    SELECT body, fetched_at FROM http_cache WHERE key = ?1
+                    UNION ALL
+                    SELECT body, fetched_at FROM imported_cache WHERE key = ?1
+                 ) ORDER BY fetched_at DESC LIMIT 1",
+                (key,),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
             .optional()
             .map(|entry| entry.map(|(body, fetched_at)| (body, now.saturating_sub(fetched_at))))
     }
@@ -276,7 +268,11 @@ impl Cache {
     /// Row count and the oldest/newest fetch timestamps, for `cache info`.
     pub fn stats(&self) -> rusqlite::Result<Stats> {
         self.connection.query_row(
-            "SELECT COUNT(*), MIN(fetched_at), MAX(fetched_at) FROM http_cache",
+            "SELECT COUNT(*), MIN(fetched_at), MAX(fetched_at) FROM (
+                SELECT fetched_at FROM http_cache
+                UNION ALL
+                SELECT fetched_at FROM imported_cache
+            )",
             [],
             |row| {
                 Ok(Stats {
@@ -296,31 +292,45 @@ impl Cache {
 
     pub fn put(&self, key: &str, body: &str, now: i64) -> rusqlite::Result<()> {
         self.connection.execute(
-            "INSERT INTO http_cache (key, body, fetched_at, imported) VALUES (?1, ?2, ?3, 0)
-             ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at, imported = 0",
+            "INSERT INTO http_cache (key, body, fetched_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at",
             (key, body, now),
         )?;
         Ok(())
     }
 
-    /// Every stored entry in key order, for `cache export`.
+    /// Every stored entry in key order, newest copy per key, for `cache export`.
     pub fn entries(&self) -> rusqlite::Result<Vec<CacheEntry>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT key, body, fetched_at FROM http_cache ORDER BY key")?;
-        let rows = statement.query_map([], |row| {
-            Ok(CacheEntry {
-                key: row.get(0)?,
-                body: row.get(1)?,
-                fetched_at: row.get(2)?,
-            })
-        })?;
-        rows.collect()
+        let mut by_key: std::collections::BTreeMap<String, CacheEntry> =
+            std::collections::BTreeMap::new();
+        for table in ["http_cache", "imported_cache"] {
+            let mut statement = self.connection.prepare(&format!(
+                "SELECT key, body, fetched_at FROM {table} ORDER BY key"
+            ))?;
+            let rows = statement.query_map([], |row| {
+                Ok(CacheEntry {
+                    key: row.get(0)?,
+                    body: row.get(1)?,
+                    fetched_at: row.get(2)?,
+                })
+            })?;
+            for entry in rows {
+                let entry = entry?;
+                let replace = by_key
+                    .get(&entry.key)
+                    .is_none_or(|existing| entry.fetched_at >= existing.fetched_at);
+                if replace {
+                    by_key.insert(entry.key.clone(), entry);
+                }
+            }
+        }
+        Ok(by_key.into_values().collect())
     }
 
-    /// Merge imported entries, keeping whichever copy was fetched more
-    /// recently. Expired entries are skipped instead of becoming fresh on the
-    /// next open, and future timestamps are clamped to `now`.
+    /// Merge imported entries into `imported_cache`, keeping whichever copy was
+    /// fetched more recently across both origin and imported rows. Expired
+    /// entries are skipped instead of becoming fresh on the next open, and
+    /// future timestamps are clamped to `now`.
     pub fn merge_entries(
         &self,
         entries: &[CacheEntry],
@@ -334,17 +344,37 @@ impl Cache {
                 continue;
             }
             let fetched_at = entry.fetched_at.min(now);
-            let changed = self.connection.execute(
-                "INSERT INTO http_cache (key, body, fetched_at, imported) VALUES (?1, ?2, ?3, 1)
-                 ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at, imported = 1
-                 WHERE excluded.fetched_at > http_cache.fetched_at",
+            let origin: Option<i64> = self
+                .connection
+                .query_row(
+                    "SELECT fetched_at FROM http_cache WHERE key = ?1",
+                    (&entry.key,),
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let imported: Option<i64> = self
+                .connection
+                .query_row(
+                    "SELECT fetched_at FROM imported_cache WHERE key = ?1",
+                    (&entry.key,),
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if origin
+                .into_iter()
+                .chain(imported)
+                .max()
+                .is_some_and(|existing| existing >= fetched_at)
+            {
+                summary.skipped += 1;
+                continue;
+            }
+            self.connection.execute(
+                "INSERT INTO imported_cache (key, body, fetched_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at",
                 (&entry.key, &entry.body, fetched_at),
             )?;
-            if changed > 0 {
-                summary.imported += 1;
-            } else {
-                summary.skipped += 1;
-            }
+            summary.imported += 1;
         }
         Ok(summary)
     }
@@ -403,20 +433,19 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .unwrap_or(0);
     let temporary = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
     let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        #[cfg(windows)]
-        if path.exists() {
-            // Windows refuses rename over an existing name. Removing the
-            // destination directory entry leaves a hard-linked database inode
-            // intact.
-            std::fs::remove_file(path)?;
-        }
+        // std::fs::rename replaces an existing regular file on Windows too;
+        // replacing the directory entry preserves a hard-linked database inode.
         std::fs::rename(&temporary, path)
     })();
     if result.is_err() {
@@ -716,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_one_cache_is_migrated_without_losing_entries() {
+    fn imported_rows_live_outside_http_cache_for_older_readers() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cache.db");
         let now = now_seconds();
@@ -735,16 +764,60 @@ mod tests {
             connection
                 .execute(
                     "INSERT INTO http_cache (key, body, fetched_at) VALUES (?1, ?2, ?3)",
-                    ("k", "body", now),
+                    ("k", "origin-body", now),
                 )
                 .unwrap();
         }
         let cache = Cache::open(&path, 60).unwrap();
-        assert_eq!(cache.fresh("k", now).unwrap().as_deref(), Some("body"));
         assert_eq!(
             cache.fresh_with("k", now, 60).unwrap().as_deref(),
-            Some("body"),
-            "migrated rows are ordinary network cache rows"
+            Some("origin-body"),
+            "the v1 http_cache shape and rows are preserved"
+        );
+        assert_eq!(
+            cache
+                .merge_entries(
+                    &[
+                        CacheEntry {
+                            key: "imported".to_string(),
+                            body: "bundle-body".to_string(),
+                            fetched_at: now,
+                        },
+                        CacheEntry {
+                            key: "k".to_string(),
+                            body: "imported-older".to_string(),
+                            fetched_at: now - 100,
+                        },
+                    ],
+                    now,
+                )
+                .unwrap()
+                .imported,
+            1
+        );
+        // Simulate an older reader: it selects only the v1 http_cache table.
+        let connection = Connection::open(&path).unwrap();
+        let columns: Vec<String> = connection
+            .prepare("PRAGMA table_info(http_cache)")
+            .unwrap()
+            .query_map([], |row| row.get(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(columns, vec!["key", "body", "fetched_at"]);
+        let old_reader: Option<String> = connection
+            .query_row(
+                "SELECT body FROM http_cache WHERE key = 'imported'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(old_reader, None, "an old reader must not see imported rows");
+        assert_eq!(
+            cache.entries().unwrap().len(),
+            2,
+            "export still includes the newest copy from both tables"
         );
     }
 

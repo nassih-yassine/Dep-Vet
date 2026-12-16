@@ -913,11 +913,13 @@ decompressed size, entry count, and timestamp validation). Importing merges
 entries by `fetched_at` so a newer local entry is never replaced by an older
 one; entries past the 30-day retention window are skipped and counted. A bundle
 carries raw response bodies without signed provenance: import only bundles from
-a trusted source and protect exports like the cache itself. Imported entries are
-isolated from online checks (only `--offline` serves them) and are replaced the
-next time a normal online fetch refreshes that key. Export writes through a
-temporary file and refuses the database and its SQLite sidecars, so it cannot
-truncate a live cache including through a hard-linked destination.
+a trusted source and protect exports like the cache itself. Imported entries
+live in a separate cache table: only `--offline` serves them, online checks
+never see them, and the origin `http_cache` table keeps its v1 schema so an
+older binary sharing the cache stays compatible. Export writes through a
+`0600` temporary file where the platform supports it and refuses the database
+and its SQLite sidecars, so it cannot truncate a live cache including through a
+hard-linked destination.
 
 `DEPVET_CACHE_DIR` moves the database, `DEPVET_CACHE_TTL_SECONDS` changes the
 metadata TTL, and `DEPVET_NO_CACHE=1` is the same as `--no-cache`. The cache is
