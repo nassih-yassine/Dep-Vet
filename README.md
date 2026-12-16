@@ -10,8 +10,7 @@ Dep-Vet is a local CLI that checks the package about to be trusted — typosquat
 
 <p>
 <a href="https://github.com/nassih-yassine/Dep-Vet/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/nassih-yassine/Dep-Vet/actions/workflows/ci.yml/badge.svg"></a>
-<a href="https://github.com/nassih-yassine/Dep-Vet/releases"><img alt="latest release" src="https://img.shields.io/github/v/release/nassih-yassine/Dep-Vet"></a>
-<a href="LICENSE"><img alt="license MIT" src="https://img.shields.io/github/license/nassih-yassine/Dep-Vet"></a>
+<a href="LICENSE"><img alt="license MIT" src=".github/badges/license.svg"></a>
 <a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=dep-vet"><img alt="MCP Registry" src=".github/badges/mcp-registry.svg"></a>
 </p>
 
@@ -50,19 +49,19 @@ Dep-Vet is not Mozilla's `cargo-vet` or the npm `vetdeps` package.
 
 User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.8.0.
 
-macOS/Linux:
+macOS/Linux (pinned to `v1.8.0`):
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/nassih-yassine/Dep-Vet/releases/latest/download/dep-vet-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.8.0/dep-vet-installer.sh | sh
 ```
 
-Windows (PowerShell):
+Windows (PowerShell, pinned to `v1.8.0`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/nassih-yassine/Dep-Vet/releases/latest/download/dep-vet-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.8.0/dep-vet-installer.ps1 | iex"
 ```
 
-Verify it:
+Verify the install:
 
 ```sh
 dep-vet --version
@@ -71,6 +70,11 @@ dep-vet --version
 ```text
 dep-vet 1.8.0
 ```
+
+For a downloaded release archive, verify its `.sha256` checksum and SLSA
+attestation before extracting (`gh attestation verify ... --source-ref
+refs/tags/v1.8.0`); the exact commands are in
+[SECURITY.md](SECURITY.md#verifying-what-you-download).
 
 No install at all — needs Node only:
 
@@ -86,13 +90,13 @@ The HTTP response body cap is 64 MB; a larger packument is a tool error (exit 3)
 **npm**
 
 ```sh
-npm install --global @nassihyas/dep-vet
+npm install --global @nassihyas/dep-vet@1.8.0
 ```
 
 **Cargo**
 
 ```sh
-cargo install dep-vet --locked
+cargo install dep-vet --version 1.8.0 --locked
 ```
 
 **Homebrew**
@@ -113,8 +117,19 @@ scoop install nassih-yassine/dep-vet
 **Docker**
 
 ```sh
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet@sha256:bde1251232ea0a22e9534b2d1acc31b7f78dc179b2a99aa09b37a41afaee0604 audit package-lock.json
+```
+
+<details>
+<summary>Moving latest tags (not immutable)</summary>
+
+These tags move with new releases; pin the digest above when reproducibility matters.
+
+```sh
 docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:latest audit package-lock.json
 ```
+
+</details>
 
 **Prebuilt archives and packages:** Linux/macOS shell installer, Windows
 PowerShell installer, `.deb`, `.rpm`, `.apk`, and pacman packages on the
@@ -937,8 +952,8 @@ because it runs the package manager, which can use the network.
 dep-vet cache info                   # path, size, entry count, age range, TTL
 dep-vet cache verify                 # SQLite integrity check; exit 3 when corrupt
 dep-vet cache clear                  # delete it; the next audit refetches
-dep-vet cache export cache.bundle.gz # gzip bundle of the warmed cache
-dep-vet cache import cache.bundle.gz # merge a bundle (newer entries win)
+dep-vet cache export cache.bundle.gz # gzip bundle; prints its SHA-256
+dep-vet cache import cache.bundle.gz --sha256 <hex> # optional transfer check
 ```
 
 Bundles are versioned and bounded on both export and import (compressed and
@@ -947,16 +962,20 @@ entries by `fetched_at` so a newer local entry is never replaced by an older
 one; entries past the 30-day retention window are skipped and counted. A bundle
 carries raw response bodies without a signature or provenance: imported entries
 are **not independently verified registry evidence**. Import only bundles from
-a trusted source and protect exports like the cache itself. Imported entries
-live in a separate `imported_cache` table: only `--offline` serves them, online
-checks never see them, and the origin `http_cache` table keeps its v1 schema so
-an older binary sharing the cache stays compatible. Export writes through a
-`0600` temporary file where the platform supports it and refuses the database
-and its SQLite sidecars, so it cannot truncate a live cache including through a
-hard-linked destination. Before upgrading, rolling back to an older release, or
-switching binaries while `mcp`/`watch` processes are running, keep a bundle with
-`cache export`: older binaries ignore imported rows, keep using `http_cache`,
-and may not support offline mode themselves.
+a trusted source and protect exports like the cache itself. `cache import`
+always warns that imported entries are producer-trusted offline evidence only;
+passing `--sha256` verifies the compressed bundle's SHA-256 digest before
+decompressing and is optional (it detects transfer corruption, not an
+untrusted producer). Old bundles remain importable without the flag. Imported
+entries live in a separate `imported_cache` table: only `--offline` serves
+them, online checks never see them, and the origin `http_cache` table keeps its
+v1 schema so an older binary sharing the cache stays compatible. Export writes
+through a `0600` temporary file where the platform supports it and refuses the
+database and its SQLite sidecars, so it cannot truncate a live cache including
+through a hard-linked destination. Before upgrading, rolling back to an older
+release, or switching binaries while `mcp`/`watch` processes are running, keep
+a bundle with `cache export`: older binaries ignore imported rows, keep using
+`http_cache`, and may not support offline mode themselves.
 
 `DEPVET_CACHE_DIR` moves the database, `DEPVET_CACHE_TTL_SECONDS` changes the
 metadata TTL, and `DEPVET_NO_CACHE=1` is the same as `--no-cache`. The cache is

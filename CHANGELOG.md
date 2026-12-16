@@ -10,6 +10,15 @@
   key is never sent to the registry. Malformed aliases are explicit unresolved
   errors (exit `3`), never dropped or treated as wildcards. Empty npm ranges
   resolve like `"*"` while exact versions and dist-tags keep their precedence.
+- **Hardening pass.** README installation examples pin `v1.8.0` installer URLs
+  and a digest-pinned Docker image (moving tags are labelled separately), and
+  the remote `img.shields.io` README badges are replaced with committed local
+  SVGs. `dep-vet cache export` prints the compressed bundle SHA-256 and
+  `cache import` warns that rows are producer-trusted offline evidence only,
+  with an optional `--sha256 <hex>` transfer-integrity check before decoding.
+  Expanded `cargo-deny` target coverage, property tests for cache bundles,
+  workspace discovery and URL policy, and documented why reproducible builds
+  are not currently claimed.
 
 ## 1.8.0 — 2026-12-16
 

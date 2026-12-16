@@ -310,8 +310,7 @@ fn build_requirements_match_the_manifest_and_lockfile() {
     );
 }
 
-#[test]
-fn npm_publish_is_oidc_only_and_keeps_its_checks() {
+fn assert_npm_publish_is_oidc_only_and_keeps_its_checks() {
     let workflow = read(".github/workflows/npm-publish.yml");
     for needle in [
         "id-token: write",
@@ -357,6 +356,11 @@ fn npm_publish_is_oidc_only_and_keeps_its_checks() {
 }
 
 #[test]
+fn npm_publish_is_oidc_only_and_keeps_its_checks() {
+    assert_npm_publish_is_oidc_only_and_keeps_its_checks();
+}
+
+#[test]
 fn cache_bundle_trust_and_rollback_are_documented() {
     let readme = read("README.md");
     for needle in [
@@ -385,6 +389,124 @@ fn cache_bundle_trust_and_rollback_are_documented() {
             "SECURITY.md must document cache-bundle trust ({needle:?})"
         );
     }
+}
+
+#[test]
+fn install_docs_pin_immutable_references_and_verification() {
+    let readme = read("README.md");
+    let default = workflow_default_ref();
+    let version = default.trim_start_matches('v');
+    for needle in [
+        format!("releases/download/{default}/dep-vet-installer.sh"),
+        format!("releases/download/{default}/dep-vet-installer.ps1"),
+        format!("@nassihyas/dep-vet@{version}"),
+        "dep-vet --version".to_string(),
+        format!("dep-vet {version}"),
+        "SLSA".to_string(),
+        "SECURITY.md#verifying-what-you-download".to_string(),
+    ] {
+        assert!(
+            readme.contains(&needle),
+            "README install docs missing {needle:?}"
+        );
+    }
+    let (primary, moving) = readme
+        .split_once("<summary>Moving latest tags")
+        .expect("README must label moving latest tags separately");
+    assert!(
+        !primary.contains("releases/latest/download"),
+        "primary README install must not use moving latest release URLs"
+    );
+    assert!(
+        !primary.contains(":latest"),
+        "primary README Docker example must not use :latest"
+    );
+    let digest_marker = "ghcr.io/nassih-yassine/dep-vet@sha256:";
+    let start = primary
+        .find(digest_marker)
+        .expect("digest-pinned Docker example")
+        + digest_marker.len();
+    let digest: String = primary[start..].chars().take(64).collect();
+    assert_eq!(digest.len(), 64, "Docker digest must be 64 hex characters");
+    assert!(digest.chars().all(|ch| ch.is_ascii_hexdigit()));
+    assert!(
+        moving.contains(":latest") && moving.contains("not immutable"),
+        "moving latest variant must be clearly labelled"
+    );
+    assert!(
+        !readme.contains("img.shields.io"),
+        "README must not depend on remote shields.io badges"
+    );
+    assert!(readme.contains("src=\".github/badges/license.svg\""));
+    let security = read("SECURITY.md");
+    assert!(security.contains(&format!("ghcr.io/nassih-yassine/dep-vet@sha256:{digest}")));
+}
+
+#[test]
+fn cache_checksum_trust_ux_and_reproducible_builds_are_documented() {
+    let readme = read("README.md");
+    for needle in [
+        "--sha256",
+        "producer-trusted",
+        "offline evidence",
+        "SHA-256",
+    ] {
+        assert!(
+            readme.contains(needle),
+            "README cache docs missing {needle:?}"
+        );
+    }
+    let security = read("SECURITY.md");
+    for needle in [
+        "--sha256",
+        "producer-trusted",
+        "not independently verified registry evidence",
+        "Reproducible builds",
+        "not currently claimed",
+        "rust-toolchain.toml",
+        "SOURCE_DATE_EPOCH",
+        "SLSA provenance attestation",
+    ] {
+        assert!(security.contains(needle), "SECURITY.md missing {needle:?}");
+    }
+}
+
+#[test]
+fn deny_targets_cover_distribution_targets() {
+    let deny: toml::Value = toml::from_str(&read("deny.toml")).expect("valid deny.toml");
+    let dist: toml::Value =
+        toml::from_str(&read("dist-workspace.toml")).expect("valid dist-workspace.toml");
+    let deny_targets: Vec<&str> = deny["graph"]["targets"]
+        .as_array()
+        .expect("deny graph targets")
+        .iter()
+        .map(|value| value.as_str().expect("target string"))
+        .collect();
+    let dist_targets: Vec<&str> = dist["dist"]["targets"]
+        .as_array()
+        .expect("dist targets")
+        .iter()
+        .map(|value| value.as_str().expect("target string"))
+        .collect();
+    for target in dist_targets {
+        assert!(
+            deny_targets.contains(&target),
+            "deny.toml graph targets missing release target {target}"
+        );
+    }
+}
+
+#[test]
+fn reusable_workflow_verifies_attestations_and_npm_stays_oidc_only() {
+    let workflow = read(".github/workflows/dep-vet.yml");
+    for needle in ["gh attestation verify", "--signer-workflow", "--source-ref"] {
+        assert!(workflow.contains(needle), "dep-vet.yml missing {needle:?}");
+    }
+    assert!(
+        !workflow.contains("releases/latest/download/dep-vet-installer"),
+        "reusable workflow must not execute the unverified installer"
+    );
+    assert_npm_publish_is_oidc_only_and_keeps_its_checks();
 }
 
 #[test]

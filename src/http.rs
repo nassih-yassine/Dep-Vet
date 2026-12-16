@@ -1385,6 +1385,26 @@ mod tests {
             http.get_raw(crate::model::Ecosystem::Npm, "https://example.test/x.tgz"),
             Err(HttpError::Offline { .. })
         ));
+        assert!(matches!(
+            http.get("https://example.test/x"),
+            Err(HttpError::Offline { .. })
+        ));
+        assert!(matches!(
+            http.get_with_headers("https://example.test/x", &[("Authorization", "x")]),
+            Err(HttpError::Offline { .. })
+        ));
+        assert!(matches!(
+            http.get_trusted(crate::model::Ecosystem::Npm, "https://example.test/x"),
+            Err(HttpError::Offline { .. })
+        ));
+        assert!(matches!(
+            http.head_trusted(crate::model::Ecosystem::Npm, "https://example.test/x"),
+            Err(HttpError::Offline { .. })
+        ));
+        assert!(matches!(
+            http.post_json_with_source("https://example.test/x", &serde_json::json!({})),
+            Err(HttpError::Offline { .. })
+        ));
     }
 
     #[test]
