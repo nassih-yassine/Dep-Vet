@@ -483,6 +483,7 @@ fn read_compressed<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, BundleErro
 
 /// Decode a gzip-compressed bundle with caller-provided bounds. The file
 /// reader and fuzz harness share this path so the bounds are enforced once.
+#[cfg_attr(not(feature = "fuzz-api"), allow(dead_code))]
 pub(crate) fn decode_bundle_bytes(
     compressed: &[u8],
     max_compressed: u64,
