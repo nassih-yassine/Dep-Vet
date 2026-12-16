@@ -547,6 +547,21 @@ fn readme_headline_names_the_moment() {
     );
 }
 
+/// GitHub's heading slug: lowercase, drop punctuation except `-` and `_`,
+/// spaces to hyphens. Enough for the plain headings the README uses.
+fn github_slug(heading: &str) -> String {
+    let mut slug = String::new();
+    for ch in heading.trim().to_lowercase().chars() {
+        match ch {
+            ' ' => slug.push('-'),
+            '-' | '_' => slug.push(ch),
+            c if c.is_alphanumeric() => slug.push(c),
+            _ => {}
+        }
+    }
+    slug
+}
+
 /// The first screen has to route every audience without making them scroll:
 /// a first-time trier, an installer, an agent user, a CI owner, and someone
 /// auditing an existing tree. The comparison link handles the name collision.
@@ -567,6 +582,37 @@ fn readme_first_screen_routes_every_audience() {
             "README first screen is missing {needle:?}:\n{first_screen}"
         );
     }
+    assert!(
+        first_screen.contains("](COMPARISON.md)"),
+        "the name disambiguation must be a real link, not plain text"
+    );
+
+    // A link that points at a renamed heading scrolls nowhere. Resolve every
+    // in-page anchor against the README's actual H2 slugs.
+    let headings: Vec<String> = readme
+        .lines()
+        .filter(|line| line.starts_with('#'))
+        .map(|line| github_slug(line.trim_start_matches('#').trim()))
+        .collect();
+    let mut rest = first_screen.as_str();
+    let mut anchors = 0;
+    while let Some(start) = rest.find("](#") {
+        let after = &rest[start + 3..];
+        let end = after
+            .find(')')
+            .unwrap_or_else(|| panic!("unterminated in-page anchor: {after}"));
+        let anchor = &after[..end];
+        assert!(
+            headings.iter().any(|slug| slug == anchor),
+            "README first screen links #{anchor}, but no heading slug matches"
+        );
+        anchors += 1;
+        rest = &after[end + 1..];
+    }
+    assert!(
+        anchors >= 3,
+        "first screen should route with anchors, found {anchors}"
+    );
 }
 
 /// The name is close to cargo-vet and vetdeps. The standalone page must name
@@ -583,10 +629,13 @@ fn comparison_page_names_the_close_neighbours_with_sources() {
         ("Socket", "https://socket.dev"),
         ("vetdeps", "https://www.npmjs.com/package/vetdeps"),
     ] {
-        assert!(body.contains(tool), "COMPARISON.md never names {tool}");
+        let row = body
+            .lines()
+            .find(|line| line.contains(source))
+            .unwrap_or_else(|| panic!("COMPARISON.md does not link {source} for {tool}"));
         assert!(
-            body.contains(source),
-            "COMPARISON.md does not link {source} for {tool}"
+            row.contains(tool),
+            "the {tool} source link must sit in its own table row, not a footnote: {row}"
         );
     }
     assert!(
@@ -609,7 +658,9 @@ fn readme_image_paths_exist() {
         let mut rest = line;
         while let Some(start) = rest.find("src=\"") {
             let after = &rest[start + 5..];
-            let Some(end) = after.find('"') else { break };
+            let end = after
+                .find('"')
+                .unwrap_or_else(|| panic!("unterminated HTML img src: {line}"));
             let path = &after[..end];
             rest = &after[end + 1..];
             if path.starts_with("http") || path.starts_with("data:") {
@@ -622,9 +673,84 @@ fn readme_image_paths_exist() {
             checked += 1;
         }
     }
+
+    // Markdown images bypass the HTML scan; a renamed asset there would still
+    // render as a broken frame.
+    for line in readme.lines() {
+        let mut rest = line;
+        while let Some(start) = rest.find("![") {
+            let after = &rest[start + 2..];
+            let Some(open) = after.find("](") else {
+                rest = after;
+                continue;
+            };
+            let target = &after[open + 2..];
+            let end = target
+                .find(')')
+                .unwrap_or_else(|| panic!("unterminated markdown image: {line}"));
+            let path = target[..end].split_whitespace().next().unwrap_or("");
+            rest = &target[end + 1..];
+            if path.starts_with("http") {
+                continue;
+            }
+            let lower = path.to_lowercase();
+            assert!(
+                [".png", ".gif", ".svg", ".jpg", ".jpeg"]
+                    .iter()
+                    .any(|ext| lower.ends_with(ext)),
+                "markdown image target is not a local asset: {path}"
+            );
+            assert!(
+                repo_root().join(path).is_file(),
+                "README markdown image {path} does not exist"
+            );
+            checked += 1;
+        }
+    }
+
     assert!(
         checked >= 4,
         "README should embed the demo assets, found {checked}"
+    );
+}
+
+/// The MCP server is the agent surface. Both READMEs list its tools by name;
+/// a tool added to the server but not the docs, or a renamed tool left behind,
+/// is invisible to an agent that reads the README.
+#[test]
+fn mcp_tool_list_matches_both_readmes() {
+    let tools = dep_vet::mcp::tools();
+    let names: Vec<String> = tools["tools"]
+        .as_array()
+        .expect("tools() must return a tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(names.len(), 8, "unexpected MCP tool list: {names:?}");
+    for readme in ["README.md", "npm/dep-vet/README.md"] {
+        let body = read(readme);
+        for name in &names {
+            assert!(
+                body.contains(&format!("`{name}`")),
+                "{readme} does not document MCP tool {name}"
+            );
+        }
+    }
+}
+
+/// The metrics script shells out to gh and curl; its contract test is the only
+/// thing keeping a failed lookup from becoming a blank table cell. A test that
+/// never runs is not a guard.
+#[test]
+fn ci_runs_the_metrics_contract_test() {
+    let ci = read(".github/workflows/ci.yml");
+    assert!(
+        ci.contains("sh scripts/test_metrics.sh"),
+        "CI must run scripts/test_metrics.sh"
+    );
+    assert!(
+        repo_root().join("scripts/test_metrics.sh").is_file(),
+        "the metrics contract test does not exist"
     );
 }
 

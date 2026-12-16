@@ -23,7 +23,7 @@ Dep-Vet is a local CLI that checks the package about to be trusted — typosquat
 
 | I want to | Start with |
 |---|---|
-| Try it without installing | `npx @nassihyas/dep-vet npm express@5.3.0` |
+| Try it without installing | `npx @nassihyas/dep-vet@1.7.0 npm express@5.3.0` |
 | Install it | [one-line installer, npm, Cargo, Docker](#install) |
 | Use it from an agent | `dep-vet mcp` · [client setup](#agents-and-mcp) |
 | Add it to CI | [reusable workflow](#cicd-integration-github-actions) |
@@ -75,7 +75,7 @@ dep-vet 1.7.0
 No install at all — needs Node only:
 
 ```sh
-npx @nassihyas/dep-vet npm express@5.3.0
+npx @nassihyas/dep-vet@1.7.0 npm express@5.3.0
 ```
 
 The HTTP response body cap is 64 MB; a larger packument is a tool error (exit 3), not a truncated parse.

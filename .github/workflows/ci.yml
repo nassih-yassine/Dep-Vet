@@ -41,6 +41,11 @@ jobs:
             echo "policy: no .depvet.toml on the base revision"
           fi
 
+      - name: Test the metrics snapshot script
+        # The script shells out to gh/curl; its contract test stubs both, so
+        # this stays offline and catches a blank-cell regression.
+        run: sh scripts/test_metrics.sh
+
       - name: Cache dep-vet responses
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
