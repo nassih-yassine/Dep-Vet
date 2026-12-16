@@ -1,0 +1,185 @@
+name: Dep-Vet Dependency Review
+description: Vet the packages a lockfile change adds, with evidence URLs.
+author: nassih-yassine
+
+inputs:
+  command:
+    description: "Command to run: lock, audit, outdated, workflows, mcp-config, or instructions"
+    required: false
+    default: lock
+  target:
+    description: "File or path to check; defaults to package-lock.json for lock/audit/outdated, .github/workflows for workflows, and . for mcp-config/instructions"
+    required: false
+    default: ""
+  base:
+    description: "Git ref to compare against when command is lock; defaults to the pull request base SHA or push before SHA. Run actions/checkout with fetch-depth: 0"
+    required: false
+    default: ""
+  version:
+    description: "Dep-Vet release tag to install"
+    required: false
+    default: v1.9.0
+  args:
+    description: "Additional arguments passed to the command"
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install dep-vet (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+          echo "::error::invalid dep-vet version tag: $VERSION"
+          exit 3
+        fi
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64) target=x86_64-unknown-linux-musl ;;
+          Linux-ARM64) target=aarch64-unknown-linux-musl ;;
+          macOS-X64) target=x86_64-apple-darwin ;;
+          macOS-ARM64) target=aarch64-apple-darwin ;;
+          *)
+            echo "::error::unsupported runner ${RUNNER_OS}/${RUNNER_ARCH}"
+            exit 3
+            ;;
+        esac
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        archive="dep-vet-$target.tar.xz"
+        gh release download "$VERSION" --repo nassih-yassine/Dep-Vet --dir "$tmp" \
+          --pattern "$archive" --pattern "$archive.sha256"
+        expected=$(awk 'NR == 1 {print $1}' "$tmp/$archive.sha256")
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual=$(sha256sum "$tmp/$archive" | awk '{print $1}')
+        else
+          actual=$(shasum -a 256 "$tmp/$archive" | awk '{print $1}')
+        fi
+        if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+          echo "::error::checksum mismatch for $archive"
+          exit 3
+        fi
+        gh attestation verify "$tmp/$archive" \
+          --repo nassih-yassine/Dep-Vet \
+          --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/release.yml \
+          --source-ref "refs/tags/$VERSION"
+        tar -xJf "$tmp/$archive" -C "$tmp"
+        install_dir="${RUNNER_TEMP}/dep-vet"
+        mkdir -p "$install_dir"
+        cp "$tmp/dep-vet-$target/dep-vet" "$install_dir/dep-vet"
+        chmod +x "$install_dir/dep-vet"
+        "$install_dir/dep-vet" --version
+        echo "$install_dir" >> "$GITHUB_PATH"
+
+    - name: Install dep-vet (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if ($env:VERSION -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$') {
+          Write-Error "invalid dep-vet version tag: $($env:VERSION)"
+          exit 3
+        }
+        if ($env:RUNNER_ARCH -ne 'X64') {
+          Write-Error "unsupported Windows runner architecture: $($env:RUNNER_ARCH)"
+          exit 3
+        }
+        $target = 'x86_64-pc-windows-msvc'
+        $archive = "dep-vet-$target.zip"
+        $tmp = Join-Path $env:RUNNER_TEMP "dep-vet-download"
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        gh release download $env:VERSION --repo nassih-yassine/Dep-Vet --dir $tmp --pattern $archive --pattern "$archive.sha256"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $expected = ((Get-Content (Join-Path $tmp "$archive.sha256") -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+        $actual = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $tmp $archive)).Hash.ToLowerInvariant()
+        if (-not $expected -or $expected -ne $actual) {
+          Write-Error "checksum mismatch for $archive"
+          exit 3
+        }
+        gh attestation verify (Join-Path $tmp $archive) --repo nassih-yassine/Dep-Vet --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/release.yml --source-ref "refs/tags/$($env:VERSION)"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Expand-Archive -Path (Join-Path $tmp $archive) -DestinationPath $tmp -Force
+        $installDir = Join-Path $env:RUNNER_TEMP 'dep-vet'
+        New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+        Copy-Item (Join-Path $tmp 'dep-vet.exe') (Join-Path $installDir 'dep-vet.exe') -Force
+        & (Join-Path $installDir 'dep-vet.exe') --version
+        $installDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Run dep-vet
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        TARGET: ${{ inputs.target }}
+        BASE: ${{ inputs.base }}
+        EXTRA_ARGS: ${{ inputs.args }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PUSH_BEFORE: ${{ github.event.before }}
+      run: |
+        set -euo pipefail
+        case "$COMMAND" in
+          lock|audit|outdated)
+            target="${TARGET:-package-lock.json}"
+            ;;
+          workflows)
+            target="${TARGET:-.github/workflows}"
+            ;;
+          mcp-config|instructions)
+            target="${TARGET:-.}"
+            ;;
+          *)
+            echo "::error::unsupported command '$COMMAND'; use lock, audit, outdated, workflows, mcp-config, or instructions"
+            exit 3
+            ;;
+        esac
+        argv=("$COMMAND" "$target")
+        if [ "$COMMAND" = "lock" ]; then
+          if [ -z "$BASE" ]; then
+            case "$EVENT_NAME" in
+              pull_request) BASE="$PR_BASE_SHA" ;;
+              push) BASE="$PUSH_BEFORE" ;;
+            esac
+          fi
+          case "$BASE" in
+            0000000000000000000000000000000000000000) BASE="" ;;
+            -*) echo "::error::base must not look like an option"; exit 3 ;;
+          esac
+          if [ -z "$BASE" ]; then
+            echo "::error::base is required for lock when the event has no base (pass base: with the reference to compare against)"
+            exit 3
+          fi
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE" >/dev/null 2>&1 || true
+          fi
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "::error::base '$BASE' is not available in this checkout; run actions/checkout with fetch-depth: 0"
+            exit 3
+          fi
+          argv+=(--base "$BASE")
+        elif [ -n "$BASE" ]; then
+          echo "::error::base is only supported for the lock command"
+          exit 3
+        fi
+        if [ -n "$EXTRA_ARGS" ]; then
+          read -r -a extra_args <<< "$EXTRA_ARGS"
+          argv+=("${extra_args[@]}")
+        fi
+        set +e
+        dep-vet "${argv[@]}"
+        status=$?
+        set -e
+        if [ "$status" -ge 2 ]; then
+          exit "$status"
+        fi
+
+branding:
+  icon: shield
+  color: blue

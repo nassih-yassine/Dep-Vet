@@ -19,6 +19,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/dep-vet
+  DOCKERHUB_IMAGE: docker.io/nassihyas/dep-vet
   COSIGN_VERSION: v3.1.4
   COSIGN_SHA256: 424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
 
@@ -30,7 +31,10 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || inputs.tag }}
           persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Validate the tag
         id: tag
         env:
@@ -50,30 +54,6 @@ jobs:
             echo "tag=$tag"
             echo "stable=$stable"
           } >> "$GITHUB_OUTPUT"
-      - name: Download and verify both static binaries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          gh release download "$TAG" --dir assets \
-            --pattern 'dep-vet-*-unknown-linux-musl.tar.xz' \
-            --pattern 'dep-vet-*-unknown-linux-musl.tar.xz.sha256'
-          cd assets
-          sha256sum -c ./*.sha256
-          for archive in ./*.tar.xz; do
-            gh attestation verify "$archive" \
-              --repo "${{ github.repository }}" \
-              --signer-workflow "${{ github.repository }}/.github/workflows/release.yml" \
-              --source-ref "refs/tags/$TAG"
-          done
-          for pair in "x86_64:amd64" "aarch64:arm64"; do
-            target="${pair%%:*}"
-            arch="${pair##*:}"
-            mkdir -p "../bin/$arch"
-            tar -xJf "dep-vet-$target-unknown-linux-musl.tar.xz"
-            cp "dep-vet-$target-unknown-linux-musl/dep-vet" "../bin/$arch/dep-vet"
-            chmod +x "../bin/$arch/dep-vet"
-          done
       - name: Install cosign
         run: |
           curl --fail --location --silent --show-error \
@@ -83,7 +63,6 @@ jobs:
           chmod +x cosign
       - name: Build and test amd64 locally before publishing
         run: |
-          docker buildx create --use --driver docker-container --name dep-vet
           docker buildx build --platform linux/amd64 --tag "$IMAGE:smoke" --load .
           # Offline checks only: a broken image must not reach a tag, and a test
           # that needs the network turns a registry outage into a red release.
@@ -95,11 +74,20 @@ jobs:
           ACTOR: ${{ github.actor }}
           TAG: ${{ steps.tag.outputs.tag }}
           STABLE: ${{ steps.tag.outputs.stable }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           tags=(--tag "$IMAGE:$TAG")
           if [ "$STABLE" = "true" ]; then
             tags+=(--tag "$IMAGE:latest")
+          fi
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "$DOCKERHUB_TOKEN" | docker login docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
+            tags+=(--tag "$DOCKERHUB_IMAGE:$TAG")
+            if [ "$STABLE" = "true" ]; then
+              tags+=(--tag "$DOCKERHUB_IMAGE:latest")
+            fi
           fi
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
@@ -107,6 +95,8 @@ jobs:
             --sbom=true \
             --provenance=mode=max \
             --metadata-file metadata.json \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
             --push .
       - name: Sign the image by digest
         env:

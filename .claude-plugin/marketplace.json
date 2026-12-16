@@ -1,0 +1,15 @@
+{
+  "name": "dep-vet",
+  "owner": { "name": "Yassine Nassih", "url": "https://github.com/nassih-yassine" },
+  "description": "Dep-Vet: vet dependencies before install.",
+  "plugins": [
+    {
+      "name": "dep-vet",
+      "source": "./",
+      "description": "Vet dependencies before install, with evidence URLs and an agent skill.",
+      "version": "1.9.0",
+      "category": "security",
+      "tags": ["security", "dependencies", "supply-chain", "mcp"]
+    }
+  ]
+}

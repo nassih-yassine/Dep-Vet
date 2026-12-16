@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "dep-vet": {
+      "command": "npx",
+      "args": ["-y", "@nassihyas/dep-vet@1.9.0", "mcp"]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+name: dep-vet
+type: server
+meta:
+  category: security
+  tags:
+    - security
+    - dependencies
+    - supply-chain
+    - npm
+    - rust
+about:
+  title: Dep-Vet
+  description: Vet a package before install; audit lockfiles and scan workflows/MCP configs.
+  icon: https://github.com/nassih-yassine.png
+source:
+  project: https://github.com/nassih-yassine/Dep-Vet
+  commit: 466ba4873557a38305a6657f180a0b1ee8b092fe
