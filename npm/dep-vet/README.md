@@ -78,13 +78,13 @@ npm install --global @nassihyas/dep-vet
 ```
 
 Other channels: `cargo install dep-vet`, `brew install nassih-yassine/tap/dep-vet`,
-`docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:v1.8.0`,
+`docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:v1.9.0`,
 and prebuilt archives on the releases page.
 
 ## Verify what you downloaded
 
 ```sh
-dep-vet inspect npm @nassihyas/dep-vet@1.8.0
+dep-vet inspect npm @nassihyas/dep-vet@1.9.0
 ```
 
 GitHub release archives carry a `.sha256` sidecar and a SLSA attestation

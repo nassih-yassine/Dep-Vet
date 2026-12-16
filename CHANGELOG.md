@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 — 2026-12-16
 
 - **npm alias specs in manifest vetting.** `audit package.json` (and MCP
   `vet_manifest`) resolves `npm:<real-package>@<range>` aliases, including

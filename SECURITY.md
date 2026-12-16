@@ -253,7 +253,7 @@ sha256sum -c dep-vet-x86_64-unknown-linux-musl.tar.xz.sha256
 gh attestation verify dep-vet-x86_64-unknown-linux-musl.tar.xz \
   --repo nassih-yassine/Dep-Vet \
   --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.8.0
+  --source-ref refs/tags/v1.9.0
 ```
 
 npm: **1.0.0 carries no provenance** — it was uploaded manually before trusted
@@ -262,7 +262,7 @@ publishing was configured. 1.0.1 and later are published by CI with
 offline against the embedded Sigstore root:
 
 ```sh
-dep-vet inspect npm @nassihyas/dep-vet@1.8.0
+dep-vet inspect npm @nassihyas/dep-vet@1.9.0
 ```
 
 Trusted publishing is configured: `npm-publish.yml` validates the tag against
@@ -308,7 +308,7 @@ run, because GitHub's OIDC token describes the dispatch ref rather than the tag
 that was checked out:
 
 ```sh
-gh attestation verify dep-vet_1.8.0-1_amd64.deb \
+gh attestation verify dep-vet_1.9.0-1_amd64.deb \
   --repo nassih-yassine/Dep-Vet \
   --signer-workflow nassih-yassine/Dep-Vet/.github/workflows/packaging.yml \
   --source-ref refs/heads/main
