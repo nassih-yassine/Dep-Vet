@@ -63,30 +63,10 @@ pub fn ensure_distinct(input: &std::path::Path, output: &std::path::Path) -> any
     Ok(())
 }
 
-/// Compare existing files by device/inode (Unix) or volume/file index (Windows)
-/// so a hard link with a different path is still recognized as the input.
+/// Compare existing files by platform file identity so a hard link with a
+/// different path is still recognized as the input.
 fn same_file_identity(left: &std::path::Path, right: &std::path::Path) -> bool {
-    let (Ok(left), Ok(right)) = (std::fs::metadata(left), std::fs::metadata(right)) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        left.dev() == right.dev() && left.ino() == right.ino()
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        left.volume_serial_number().is_some()
-            && left.volume_serial_number() == right.volume_serial_number()
-            && left.file_index().is_some()
-            && left.file_index() == right.file_index()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (left, right);
-        false
-    }
+    same_file::is_same_file(left, right).unwrap_or(false)
 }
 
 /// Write a UTF-8 report atomically through a sibling temporary file. Replacing
