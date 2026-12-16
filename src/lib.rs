@@ -13,6 +13,8 @@ pub mod crates;
 pub mod date;
 pub mod exploit;
 pub mod fix;
+#[cfg(feature = "fuzz-api")]
+pub mod fuzz_api;
 pub mod go;
 pub mod graph;
 pub mod guard;

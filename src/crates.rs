@@ -132,7 +132,7 @@ fn parse_dependencies(body: &str) -> Vec<String> {
     names
 }
 
-fn parse_crate(
+pub(crate) fn parse_crate(
     spec: &PackageSpec,
     body: &str,
     url: &str,

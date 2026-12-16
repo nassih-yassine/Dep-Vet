@@ -180,7 +180,7 @@ fn line_of(finding: &Finding) -> usize {
 
 /// The rules, applied to already-clean text. Comments are stripped first so a
 /// commented-out example never becomes a finding.
-fn scan_text(path: &str, body: &str, options: WorkflowOptions) -> Vec<Finding> {
+pub(crate) fn scan_text(path: &str, body: &str, options: WorkflowOptions) -> Vec<Finding> {
     let lines: Vec<&str> = body.lines().map(strip_comment).collect();
     let mut findings = Vec::new();
     let mut triggers: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();

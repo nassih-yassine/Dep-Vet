@@ -379,7 +379,10 @@ fn parse_document(body: &str) -> Result<serde_json::Value, String> {
 }
 
 /// Pick the reader by extension: Codex config is TOML, everything else JSON.
-fn scan_config_text(path: &str, body: &str) -> Result<(usize, Vec<Finding>), McpConfigError> {
+pub(crate) fn scan_config_text(
+    path: &str,
+    body: &str,
+) -> Result<(usize, Vec<Finding>), McpConfigError> {
     if Path::new(path).extension().and_then(|value| value.to_str()) == Some("toml") {
         scan_toml_text(path, body)
     } else {

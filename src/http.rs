@@ -1316,6 +1316,88 @@ mod tests {
     }
 
     #[test]
+    fn redirect_hops_revalidate_private_and_untrusted_hosts() {
+        let current = url::Url::parse("https://registry.npmjs.org/lib.tgz").unwrap();
+        let private = redirect_target(&current, "https://127.0.0.1/evil.tgz").unwrap();
+        assert!(matches!(
+            crate::netpolicy::validate_archive_url(
+                crate::model::Ecosystem::Npm,
+                private.as_str(),
+                None
+            ),
+            Err(crate::netpolicy::PolicyError::Address(_))
+        ));
+        let untrusted = redirect_target(&current, "https://evil.example/evil.tgz").unwrap();
+        assert!(matches!(
+            crate::netpolicy::validate_archive_url(
+                crate::model::Ecosystem::Npm,
+                untrusted.as_str(),
+                None
+            ),
+            Err(crate::netpolicy::PolicyError::Untrusted { .. })
+        ));
+        let public = redirect_target(&current, "/other.tgz").unwrap();
+        assert!(
+            crate::netpolicy::validate_archive_url(
+                crate::model::Ecosystem::Npm,
+                public.as_str(),
+                None
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn bearer_token_never_enters_cache_keys_or_error_text() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&seen);
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let index = counter.fetch_add(1, Ordering::SeqCst);
+                let response = if index == 0 {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope"
+                };
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let (_directory, cache) = cache(60);
+        let client = HttpClient::for_test(Some(cache));
+        let url = format!("http://{address}/packument");
+        client.get_with_token(&url, Some("s3cret-token")).unwrap();
+        let error = client
+            .get_with_token(&format!("http://{address}/missing"), Some("s3cret-token"))
+            .unwrap_err();
+        assert!(!error.to_string().contains("s3cret-token"), "{error}");
+        server.join().unwrap();
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+
+        let cache = client.cache.as_ref().unwrap().lock().unwrap();
+        let entries = cache.entries().unwrap();
+        assert!(!entries.is_empty());
+        for entry in entries {
+            assert!(!entry.key.contains("s3cret-token"), "{}", entry.key);
+            assert!(!entry.body.contains("s3cret-token"), "{}", entry.body);
+        }
+    }
+
+    #[test]
     fn offline_serves_cached_fresh_and_stale_without_network() {
         let (_directory, cache) = cache(60);
         cache.put("fresh", "cached", now_seconds()).unwrap();

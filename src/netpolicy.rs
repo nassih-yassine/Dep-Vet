@@ -1054,4 +1054,57 @@ mod tests {
             .is_ok()
         );
     }
+
+    #[test]
+    fn trailing_dot_hosts_are_normalized_only_for_allowlisted_registries() {
+        let overrides = Overrides::default();
+        assert!(
+            validate_with(
+                Ecosystem::Npm,
+                "https://registry.npmjs.org./x.tgz",
+                &overrides
+            )
+            .is_ok()
+        );
+        let error =
+            validate_with(Ecosystem::Npm, "https://evil.example./x.tgz", &overrides).unwrap_err();
+        assert!(matches!(error, PolicyError::Untrusted { .. }), "{error}");
+    }
+
+    #[test]
+    fn ambiguous_ipv4_and_mapped_ipv6_literals_are_rejected() {
+        for url in [
+            "https://0177.0.0.1/x.tgz",
+            "https://0x7f.0.0.1/x.tgz",
+            "https://2130706433/x.tgz",
+            "https://[::ffff:127.0.0.1]/x.tgz",
+            "https://[::ffff:10.0.0.1]/x.tgz",
+        ] {
+            let error = validate_with(Ecosystem::Npm, url, &Overrides::default()).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    PolicyError::Address(_)
+                        | PolicyError::Untrusted { .. }
+                        | PolicyError::Invalid(_)
+                ),
+                "{url}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn encoded_and_empty_password_userinfo_is_rejected_without_echo() {
+        for url in [
+            "https://user%3Apass@registry.npmjs.org/x.tgz",
+            "https://user:@registry.npmjs.org/x.tgz",
+            "https://:pass@registry.npmjs.org/x.tgz",
+        ] {
+            let error = validate_with(Ecosystem::Npm, url, &Overrides::default()).unwrap_err();
+            assert!(matches!(error, PolicyError::UserInfo(_)), "{url}: {error}");
+            let message = error.to_string();
+            assert!(!message.contains("pass"), "{message}");
+            assert!(!message.contains("user"), "{message}");
+        }
+    }
 }

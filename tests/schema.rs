@@ -40,7 +40,14 @@ fn audit_schema_matches_the_sample() {
 
     // These are conditional: `notes` is omitted when empty and
     // `unofficial_registry` only appears when a dev override is active.
-    let optional = ["notes", "unofficial_registry", "manifest", "root", "files"];
+    let optional = [
+        "notes",
+        "unofficial_registry",
+        "manifest",
+        "root",
+        "files",
+        "skipped_directories",
+    ];
     let mut expected = sample_keys.clone();
     for name in optional {
         if documented.contains(name) {
@@ -126,6 +133,14 @@ fn workspace_envelope_is_documented() {
     let properties = schema_properties(&schema, "");
     assert!(properties.contains("root"), "workspace root missing");
     assert!(properties.contains("files"), "workspace files missing");
+    assert!(
+        properties.contains("skipped_directories"),
+        "workspace skipped-directory disclosure missing"
+    );
+    let items = schema
+        .pointer("/properties/skipped_directories/items/type")
+        .and_then(Value::as_str);
+    assert_eq!(items, Some("string"), "skipped directories must be strings");
 }
 
 #[test]
