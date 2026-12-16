@@ -31,6 +31,15 @@ pub struct Cli {
     #[arg(long, global = true, help_heading = "Global options")]
     pub no_cache: bool,
 
+    /// Never use the network; serve cached data only (missing data is not checked)
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        conflicts_with = "no_cache"
+    )]
+    pub offline: bool,
+
     /// Ignore the nearest package-lock.json when checking one package
     #[arg(long, global = true, help_heading = "Global options")]
     pub no_local: bool,
@@ -670,7 +679,7 @@ impl Cli {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CacheAction {
     /// Show the cache path, size, entry count, and age range
     Info,
@@ -678,6 +687,16 @@ pub enum CacheAction {
     Clear,
     /// Run SQLite's integrity check
     Verify,
+    /// Write the cache to a portable gzip bundle for offline use
+    Export {
+        /// Bundle file to write
+        path: std::path::PathBuf,
+    },
+    /// Merge a cache bundle into this machine's cache
+    Import {
+        /// Bundle file to read
+        path: std::path::PathBuf,
+    },
 }
 
 #[cfg(test)]
@@ -762,6 +781,15 @@ mod tests {
         let cli = Cli::try_parse_from(["dep-vet", "npm", "express", "--no-cache"]).unwrap();
         assert!(cli.no_cache);
         assert!(!cli.no_color);
+    }
+
+    #[test]
+    fn offline_is_global_and_conflicts_with_no_cache() {
+        let cli = Cli::try_parse_from(["dep-vet", "--offline", "npm", "express"]).unwrap();
+        assert!(cli.offline);
+        let error = Cli::try_parse_from(["dep-vet", "--offline", "--no-cache", "npm", "express"])
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot be used with"), "{error}");
     }
 
     #[test]

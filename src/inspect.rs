@@ -735,6 +735,19 @@ mod tests {
     }
 
     #[test]
+    fn stale_cache_is_not_an_offline_advisory_gap() {
+        assert!(!offline_advisory_gap(&[
+            "advisory delta (served from stale cache)".to_string()
+        ]));
+        assert!(offline_advisory_gap(&[
+            "advisory delta (this release could not be checked)".to_string()
+        ]));
+        assert!(offline_advisory_gap(&[
+            "advisory delta (one list was truncated at the cap)".to_string()
+        ]));
+    }
+
+    #[test]
     fn diff_reports_advisory_gains_and_resolutions() {
         let old_list = crate::osv::AdvisoryList {
             advisories: vec![advisory("GHSA-old", crate::model::Severity::Warn)],
@@ -1182,8 +1195,19 @@ impl DiffReport {
     }
 
     pub fn exit_code(&self) -> u8 {
+        if crate::http::offline_from_env() && offline_advisory_gap(&self.not_checked) {
+            return crate::model::TOOL_ERROR_EXIT_CODE;
+        }
         self.verdict().exit_code()
     }
+}
+
+/// A stale advisory cache within its permitted window is disclosed but still
+/// usable; only unavailable or truncated advisory results are incomplete.
+fn offline_advisory_gap(not_checked: &[String]) -> bool {
+    not_checked.iter().any(|note| {
+        note.starts_with("advisory delta") && note != "advisory delta (served from stale cache)"
+    })
 }
 
 fn integrity_label(integrity: &Integrity) -> String {

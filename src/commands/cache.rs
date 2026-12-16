@@ -22,6 +22,11 @@ fn disabled() -> bool {
 }
 
 pub fn run(action: CacheAction) -> Result<u8> {
+    match action {
+        CacheAction::Export { path } => return export(&path),
+        CacheAction::Import { path } => return import(&path),
+        _ => {}
+    }
     if disabled() {
         return crate::commands::output::emit(
             "cache is disabled by DEPVET_NO_CACHE; nothing is stored",
@@ -41,7 +46,64 @@ pub fn run(action: CacheAction) -> Result<u8> {
             let (line, healthy) = verify(&path)?;
             crate::commands::output::emit(&line, if healthy { 0 } else { 3 })
         }
+        CacheAction::Export { .. } | CacheAction::Import { .. } => unreachable!(),
     }
+}
+
+fn export(destination: &Path) -> Result<u8> {
+    if disabled() {
+        anyhow::bail!("cache is disabled by DEPVET_NO_CACHE; nothing to export");
+    }
+    let Some(path) = database_path() else {
+        anyhow::bail!("no cache directory could be determined; caching is off");
+    };
+    refuse_storage_destination(&path, destination)?;
+    let entries = match open_if_present(&path)? {
+        Some(cache) => cache.entries().context("reading cache entries")?,
+        None => Vec::new(),
+    };
+    let summary = cache::write_bundle(destination, &entries)
+        .with_context(|| format!("writing {}", destination.display()))?;
+    let text = format!(
+        "exported {} {} ({}) to {}",
+        summary.entries,
+        if summary.entries == 1 {
+            "entry"
+        } else {
+            "entries"
+        },
+        human_bytes(summary.bytes),
+        destination.display()
+    );
+    crate::commands::output::emit(&text, 0)
+}
+
+fn import(source: &Path) -> Result<u8> {
+    if disabled() {
+        anyhow::bail!("cache is disabled by DEPVET_NO_CACHE; nothing to import");
+    }
+    let Some(path) = database_path() else {
+        anyhow::bail!("no cache directory could be determined; caching is off");
+    };
+    let entries =
+        cache::read_bundle(source).with_context(|| format!("reading {}", source.display()))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let cache = Cache::open(&path, cache::DEFAULT_TTL_SECONDS)
+        .with_context(|| format!("opening {}", path.display()))?;
+    let summary = cache
+        .merge_entries(&entries, cache::now_seconds())
+        .context("merging cache entries")?;
+    let text = format!(
+        "imported {} entries ({} newer or equal skipped, {} expired) into {}",
+        summary.imported,
+        summary.skipped,
+        summary.expired,
+        path.display()
+    );
+    crate::commands::output::emit(&text, 0)
 }
 
 /// Human summary for one database path. Missing file is a normal state.
@@ -88,6 +150,49 @@ pub fn clear(path: &Path) -> Result<String> {
             removed.len(),
             if removed.len() == 1 { "" } else { "s" }
         ))
+    }
+}
+
+/// Cache storage includes SQLite's WAL and shared-memory sidecars; writing a
+/// bundle over any of them would break another live connection. A hard link to
+/// the database is safe because `write_bundle` replaces the destination path
+/// through a temporary file instead of truncating its inode.
+fn refuse_storage_destination(database: &Path, destination: &Path) -> Result<()> {
+    let destination = normalized_path(destination);
+    for suffix in ["", "-wal", "-shm"] {
+        let storage = with_suffix(database, suffix);
+        if destination == normalized_path(&storage) {
+            anyhow::bail!(
+                "refusing to write the cache bundle over cache storage {}",
+                storage.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn normalized_path(path: &Path) -> PathBuf {
+    let resolved = path.canonicalize().unwrap_or_else(|_| {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        match parent.canonicalize() {
+            Ok(parent) => parent.join(path.file_name().unwrap_or_default()),
+            Err(_) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+        }
+    });
+    #[cfg(windows)]
+    {
+        resolved
+            .to_string_lossy()
+            .strip_prefix(r"\\?\")
+            .map(PathBuf::from)
+            .unwrap_or(resolved)
+    }
+    #[cfg(not(windows))]
+    {
+        resolved
     }
 }
 

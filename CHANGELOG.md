@@ -9,6 +9,18 @@
   JSON reports mark the result as a manifest preview, not a lockfile verdict,
   and `--baseline`/`-o` work on it like any other audit. MCP gains
   `vet_manifest` for a `package.json` inside the working directory.
+- **Strict `--offline` and portable cache bundles.** `--offline` (or
+  `DEPVET_OFFLINE=1`) never contacts the network: cached fresh and stale
+  responses are used, cache misses and archives fail as not checked (exit `3`),
+  stale advisories past the 24-hour cap are refused, missing offline advisory
+  or dependency-confusion checks exit `3`, hooks preserve offline mode in their
+  guard child, `fix --apply` is refused offline, and `--no-cache` conflicts
+  with it. `dep-vet cache export <bundle.gz>` writes a versioned gzip bundle
+  atomically and refuses cache storage/sidecars; `dep-vet cache import
+  <bundle.gz>` merges one by newest `fetched_at`, with size, entry-count,
+  format, version, and timestamp bounds; imported rows live in a separate table
+  that only offline mode reads, keeping the origin cache schema and older
+  binaries compatible.
 
 ## 1.7.0 — 2026-12-16
 

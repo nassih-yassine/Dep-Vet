@@ -39,7 +39,7 @@ export default Plugin.define({
         Object.entries(process.env).filter(
           ([key]) =>
             !key.startsWith("DEPVET_") ||
-            ["DEPVET_CACHE_DIR", "DEPVET_DEBUG", "DEPVET_CA_BUNDLE"].includes(key),
+            ["DEPVET_CACHE_DIR", "DEPVET_DEBUG", "DEPVET_CA_BUNDLE", "DEPVET_OFFLINE"].includes(key),
         ),
       )
       if (process.env.DEPVET_HOOK_TRUST_PROJECT_CONFIG === undefined) {
@@ -102,6 +102,7 @@ mod tests {
     fn the_guard_child_does_not_inherit_checkout_policy() {
         let source = plugin_source(Path::new("/opt/dep-vet"), true);
         assert!(source.contains(r#"!key.startsWith("DEPVET_")"#), "{source}");
+        assert!(source.contains("\"DEPVET_OFFLINE\""), "{source}");
         assert!(
             source.contains("DEPVET_IGNORE_PROJECT_CONFIG = \"1\""),
             "{source}"

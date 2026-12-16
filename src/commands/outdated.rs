@@ -109,6 +109,15 @@ impl OutdatedReport {
         if !self.errors.is_empty() {
             return TOOL_ERROR_EXIT_CODE;
         }
+        if dep_vet::http::offline_from_env()
+            && self.rows.iter().any(|row| {
+                row.not_checked
+                    .iter()
+                    .any(|note| note == "advisories: source unavailable")
+            })
+        {
+            return TOOL_ERROR_EXIT_CODE;
+        }
         if !check {
             return 0;
         }
@@ -277,9 +286,7 @@ impl Row {
                     not_checked.push(format!("advisories: {} past the per-run cap", list.hidden));
                 }
                 if let Some(age) = list.stale_seconds {
-                    not_checked.push(format!(
-                        "advisories: served from a {age}s old cache after a failed refresh"
-                    ));
+                    not_checked.push(format!("advisories: served from a {age}s old cache"));
                 }
             }
             None => {

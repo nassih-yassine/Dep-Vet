@@ -55,13 +55,15 @@ pub fn package_summary(report: &PackageReport) -> String {
         .chain(report.advisories.iter().map(|advisory| advisory.severity))
         .max()
         .unwrap_or(dep_vet::model::Severity::Info);
+    let exit = report.exit_code();
+    let label = if exit == dep_vet::model::TOOL_ERROR_EXIT_CODE {
+        "incomplete".to_string()
+    } else {
+        verdict.label().to_ascii_lowercase()
+    };
     let mut lines = vec![format!(
         "{} {}@{}: {} (exit {})",
-        report.name,
-        report.ecosystem,
-        report.version,
-        verdict.label().to_ascii_lowercase(),
-        verdict.exit_code()
+        report.name, report.ecosystem, report.version, label, exit
     )];
     for finding in report.findings.iter().take(3) {
         let url = finding
@@ -165,7 +167,11 @@ pub fn mcp_call(
             };
             let structured: serde_json::Value =
                 serde_json::from_str(&guard.to_json()).unwrap_or_else(|_| serde_json::json!({}));
-            Ok(tool_result(structured, text))
+            let mut result = tool_result(structured, text);
+            if result["structuredContent"]["exit_code"] == 3 {
+                result["isError"] = serde_json::json!(true);
+            }
+            Ok(result)
         }
         "vet_fix" => {
             let (ecosystem, report) = audit_one_argument(auditor, allowlist, arguments)?;
