@@ -158,6 +158,13 @@ fn run() -> ExitCode {
             std::env::set_var("DEPVET_ASCII", "1");
         }
     }
+    if cli.offline {
+        // Every HttpClient reads the same switch, including the hook child.
+        // SAFETY: set before any worker or client is created.
+        unsafe {
+            std::env::set_var("DEPVET_OFFLINE", "1");
+        }
+    }
     // The hook runtime runs on every shell tool call. It must read stdin and
     // emit a decision even when a config or override check would fail,
     // otherwise the agent sees a tool failure with no verdict. install and
@@ -830,7 +837,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             );
             emit(&text, 0)
         }
-        Command::Cache { action } => commands::cache::run(*action),
+        Command::Cache { action } => commands::cache::run(action.clone()),
         Command::Init { write, force } => {
             commands::init::run(*write, *force).map_err(anyhow::Error::from)
         }

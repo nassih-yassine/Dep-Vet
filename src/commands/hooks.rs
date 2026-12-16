@@ -36,7 +36,7 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
         if key.starts_with("DEPVET_")
             && !matches!(
                 key.as_ref(),
-                "DEPVET_CACHE_DIR" | "DEPVET_DEBUG" | "DEPVET_CA_BUNDLE"
+                "DEPVET_CACHE_DIR" | "DEPVET_DEBUG" | "DEPVET_CA_BUNDLE" | "DEPVET_OFFLINE"
             )
         {
             child.env_remove(key.as_ref());

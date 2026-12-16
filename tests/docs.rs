@@ -237,6 +237,27 @@ fn path_helper_is_stable() {
 }
 
 #[test]
+fn ci_stops_remaining_jobs_after_a_failure() {
+    let ci = read(".github/workflows/ci.yml");
+    assert!(
+        ci.contains("fail-fast: true"),
+        "the test matrix must cancel other OS jobs when one fails"
+    );
+    assert!(
+        ci.contains("needs: [dogfood, coderabbit]"),
+        "the test matrix must wait for dogfood and CodeRabbit so a failure stops the rest"
+    );
+    assert!(
+        ci.contains("check_coderabbit.py"),
+        "CI must gate merges on CodeRabbit's actionable review findings"
+    );
+    assert!(
+        ci.contains("origin/$BASE_REF:scripts/check_coderabbit.py"),
+        "CI must run the gate script from the base branch, not the PR checkout"
+    );
+}
+
+#[test]
 fn ci_dogfood_uses_the_base_revision_policy_on_pull_requests() {
     let ci = read(".github/workflows/ci.yml");
     assert!(

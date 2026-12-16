@@ -39,11 +39,19 @@ impl GuardReport {
                 package
                     .not_checked
                     .contains(&"advisories (source unavailable)")
+                    || package.offline_incomplete()
             })
         {
-            // Any failed audit, unparsed install, or advisory outage makes the
-            // command incomplete, not clean.
-            3
+            // Known HIGH still blocks even when another check is incomplete.
+            if self
+                .packages
+                .iter()
+                .any(|package| package.verdict() >= Severity::High)
+            {
+                Severity::High.exit_code()
+            } else {
+                3
+            }
         } else {
             self.verdict().exit_code()
         }
@@ -260,12 +268,21 @@ fn package_json(package: &PackageReport) -> serde_json::Value {
         .chain(package.advisories.iter().map(|advisory| advisory.severity))
         .max()
         .unwrap_or(Severity::Info);
+    let exit_code = if package.offline_incomplete() {
+        if package.verdict() >= Severity::High {
+            Severity::High.exit_code()
+        } else {
+            crate::model::TOOL_ERROR_EXIT_CODE
+        }
+    } else {
+        verdict.exit_code()
+    };
     serde_json::json!({
         "ecosystem": ecosystem_label_for(&package.ecosystem),
         "name": package.name,
         "version": package.version,
         "verdict": verdict.label().to_ascii_lowercase(),
-        "exit_code": verdict.exit_code(),
+        "exit_code": exit_code,
         "findings": findings,
         "advisories": advisories,
         "not_checked": package.not_checked,
@@ -305,7 +322,44 @@ mod tests {
             license: None,
 
             notes: Vec::new(),
+            offline: false,
         }
+    }
+
+    #[test]
+    fn a_known_high_still_blocks_when_offline_evidence_is_incomplete() {
+        let mut package = clean("risky");
+        package.offline = true;
+        package.not_checked.push("advisories (source unavailable)");
+        let report = GuardReport {
+            command: "npm i risky".to_string(),
+            parse: ParseOutcome::default(),
+            packages: vec![package],
+            errors: Vec::new(),
+            checked: true,
+        };
+        assert_eq!(report.exit_code(), 3);
+
+        let mut package = clean("risky");
+        package.offline = true;
+        package.findings.push(crate::model::Finding {
+            id: "advisory",
+            severity: Severity::High,
+            title: "known high".to_string(),
+            detail: String::new(),
+            allowed: false,
+            baselined: false,
+            evidence: Vec::new(),
+        });
+        package.not_checked.push("advisories (source unavailable)");
+        let report = GuardReport {
+            command: "npm i risky".to_string(),
+            parse: ParseOutcome::default(),
+            packages: vec![package],
+            errors: Vec::new(),
+            checked: true,
+        };
+        assert_eq!(report.exit_code(), 2);
     }
 
     #[test]

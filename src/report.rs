@@ -76,8 +76,8 @@ pub fn render_human(report: &PackageReport, color: bool) -> String {
     render_human_with(report, color, Severity::Warn)
 }
 
-/// `render_human` under an explicit `--fail-on` threshold. The verdict label
-/// still shows the worst finding; only the quoted exit code moves.
+/// `render_human` under an explicit `--fail-on` threshold. An exit-3 result
+/// says INCOMPLETE rather than wearing its worst-finding label.
 pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity) -> String {
     let mut out = String::new();
     let title = format!(
@@ -92,11 +92,16 @@ pub fn render_human_with(report: &PackageReport, color: bool, fail_on: Severity)
     out.push_str(&format!("{} · {}\n", title, report.ecosystem));
 
     let verdict = report.verdict();
+    let exit_code = report.exit_code_with(fail_on);
     out.push_str(&format!(
         "{}\n",
         verdict_line(
-            paint(verdict.label(), verdict_color(verdict), color),
-            report.exit_code_with(fail_on),
+            paint(
+                outcome_label(verdict, exit_code),
+                outcome_color(verdict, exit_code),
+                color
+            ),
+            exit_code,
             &summary_counts(report)
         )
     ));
@@ -1764,6 +1769,7 @@ mod tests {
             license: None,
 
             notes: Vec::new(),
+            offline: false,
         }
     }
 

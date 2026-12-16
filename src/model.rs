@@ -691,6 +691,16 @@ fn package_exit_code(package: &PackageReport, fail_on: Severity) -> u8 {
         .filter(|finding| !finding.allowed && !finding.is_baselined())
         .map(|finding| finding.severity)
         .max();
+    if package.offline_incomplete() {
+        // A known HIGH finding is still a verdict even when another offline
+        // check is incomplete; hooks must not treat it as a soft "could not
+        // check" and allow it in non-strict mode.
+        return if verdict.is_some_and(|severity| severity >= Severity::High) {
+            Severity::High.exit_code().max(1)
+        } else {
+            TOOL_ERROR_EXIT_CODE
+        };
+    }
     // An outage is not a finding, but it is a warning-level gap: `--fail-on`
     // decides whether it fails, exactly as it would for a WARN finding.
     let verdict = if package
@@ -965,6 +975,11 @@ pub struct PackageReport {
     /// and why. Serialized so a JSON consumer does not lose the reason.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// True when the client that produced this report was in strict offline
+    /// mode. Internal state, never serialized; lets library callers choose
+    /// offline mode without also mutating the process environment.
+    #[serde(skip)]
+    pub offline: bool,
 }
 
 /// What a release's attestation claims about how it was built. Every field is
@@ -1108,6 +1123,21 @@ impl Upgrade {
 }
 
 impl PackageReport {
+    /// Offline mode cannot fetch a missing advisory answer or run the
+    /// deliberately uncached dependency-confusion probe. Those gaps are
+    /// "not checked" (exit 3), not warning-level findings.
+    pub fn offline_incomplete(&self) -> bool {
+        self.offline
+            && (self
+                .not_checked
+                .contains(&"advisories (source unavailable)")
+                || self.findings.iter().any(|finding| {
+                    finding.id == "dependency-confusion-unchecked"
+                        && !finding.allowed
+                        && !finding.is_baselined()
+                }))
+    }
+
     pub fn verdict(&self) -> Severity {
         self.findings
             .iter()
@@ -1572,7 +1602,37 @@ mod tests {
             license: None,
 
             notes: Vec::new(),
+            offline: false,
         }
+    }
+
+    #[test]
+    fn offline_gaps_are_exit_three_unless_a_known_high_exists() {
+        let mut clean = report(Vec::new());
+        clean.offline = true;
+        clean.not_checked.push("advisories (source unavailable)");
+        assert_eq!(clean.exit_code(), TOOL_ERROR_EXIT_CODE);
+
+        let concurrent = report(vec![
+            Finding {
+                id: "dependency-confusion-unchecked",
+                severity: Severity::Info,
+                title: String::new(),
+                detail: String::new(),
+                allowed: false,
+                baselined: false,
+                evidence: Vec::new(),
+            },
+            finding(Severity::High),
+        ]);
+        let mut concurrent = PackageReport {
+            offline: true,
+            ..concurrent
+        };
+        concurrent
+            .not_checked
+            .push("advisories (source unavailable)");
+        assert_eq!(concurrent.exit_code(), 2);
     }
 
     fn finding(severity: Severity) -> Finding {
