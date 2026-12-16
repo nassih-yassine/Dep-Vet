@@ -263,7 +263,7 @@ pub enum Command {
         #[arg(long, value_name = "PATH")]
         write_baseline: Option<std::path::PathBuf>,
 
-        /// Include vendor and target trees in workspace discovery; .git and node_modules stay skipped
+        /// Include vendor and target trees in workspace discovery; .git and node_modules stay skipped (normal workspace limits still apply)
         #[arg(long)]
         include_vendored: bool,
     },

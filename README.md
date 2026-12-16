@@ -437,7 +437,9 @@ incomplete. Skipped directories whose bounded probe finds a supported lockfile
 are listed in `skipped_directories` (and human output) as not audited, sorted
 and capped at 20 with any overflow disclosed in `notes`; their presence never
 changes the exit code. `--include-vendored` walks `vendor` and `target` only —
-`.git`, `node_modules`, and the other generated trees stay skipped. Workspace
+`.git`, `node_modules`, and the other generated trees stay skipped. Normal
+workspace entry, lockfile, and depth limits still apply to included
+vendor/target trees. Workspace
 audit supports human and JSON output; SARIF and baseline
 files apply to one lockfile, so pass that lockfile path instead. Output is
 written atomically and refuses to overwrite a discovered lockfile, to travel

@@ -318,8 +318,12 @@ fn discover_with_options_and_limits(
                         continue;
                     }
                     let remaining_depth = max_depth.saturating_sub(depth + 1);
-                    let outcome =
-                        probe_skipped_directory(&path, remaining_depth, &mut skipped_probe_budget);
+                    let outcome = probe_skipped_directory(
+                        root,
+                        &path,
+                        remaining_depth,
+                        &mut skipped_probe_budget,
+                    );
                     if outcome.incomplete {
                         skipped_probe_truncated = true;
                     }
@@ -403,110 +407,163 @@ struct ProbeOutcome {
 /// unreadable, depth-limited, or budget-limited path is reported as an
 /// incomplete disclosure instead.
 ///
-/// On Unix, directories are opened with `O_NOFOLLOW | O_DIRECTORY` and
-/// traversed from those descriptors, so replacing a path with a symlink cannot
-/// make the probe enumerate an outside directory. On other platforms this is a
-/// best-effort path walk and remains race-prone against local mutations.
+/// On Unix, the workspace root and every relative component down to the
+/// skipped directory and its descendants are opened with
+/// `O_NOFOLLOW | O_DIRECTORY`, and traversal stays on those descriptors, so a
+/// path race cannot make the probe resolve a symlink outside the selected root.
+/// Traversal is depth-first with descriptors bounded by the remaining depth.
+/// On other platforms this is a best-effort path walk and remains race-prone
+/// against local mutations.
 #[cfg(unix)]
 fn probe_skipped_directory(
+    root: &Path,
     directory: &Path,
     remaining_depth: usize,
     budget: &mut usize,
 ) -> ProbeOutcome {
-    use std::ffi::{CString, OsStr};
-    use std::os::unix::ffi::OsStrExt as _;
-
-    use rustix::fs::{Dir, FileType, Mode, OFlags, open, openat};
-
     if *budget == 0 {
         return ProbeOutcome {
             found: false,
             incomplete: true,
         };
     }
-    let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let Ok(root_fd) = open(directory, directory_flags, Mode::empty()) else {
+    let Ok(relative) = directory.strip_prefix(root) else {
         return ProbeOutcome {
             found: false,
             incomplete: true,
         };
     };
-    let mut stack = vec![(root_fd, 0usize)];
+    let Ok(fd) = open_directory_beneath(root, relative) else {
+        return ProbeOutcome {
+            found: false,
+            incomplete: true,
+        };
+    };
+    probe_unix_directory(fd, 0, remaining_depth, budget)
+}
+
+#[cfg(unix)]
+fn open_directory_beneath(root: &Path, relative: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+
+    let root = std::fs::canonicalize(root)?;
+    let mut components = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => components.push(name),
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "workspace path is not a plain relative path",
+                ));
+            }
+        }
+    }
+    let Some((last, parents)) = components.split_last() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "workspace path is empty",
+        ));
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut directory = open(&root, flags, Mode::empty())?;
+    for parent in parents {
+        directory = openat(&directory, *parent, flags, Mode::empty())?;
+    }
+    Ok(openat(&directory, *last, flags, Mode::empty())?)
+}
+
+#[cfg(unix)]
+fn probe_unix_directory(
+    fd: std::os::fd::OwnedFd,
+    depth: usize,
+    remaining_depth: usize,
+    budget: &mut usize,
+) -> ProbeOutcome {
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use rustix::fs::{Dir, FileType, Mode, OFlags, openat};
+
+    let incomplete_outcome = || ProbeOutcome {
+        found: false,
+        incomplete: true,
+    };
+    if *budget == 0 || depth > remaining_depth {
+        return incomplete_outcome();
+    }
+    let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let Ok(dir_fd) = fd.try_clone() else {
+        return incomplete_outcome();
+    };
+    let Ok(mut dir) = Dir::new(fd) else {
+        return incomplete_outcome();
+    };
+    let mut entries: Vec<(Vec<u8>, FileType)> = Vec::new();
     let mut incomplete = false;
-    while let Some((fd, depth)) = stack.pop() {
-        if *budget == 0 {
-            return ProbeOutcome {
-                found: false,
-                incomplete: true,
-            };
-        }
-        if depth > remaining_depth {
-            incomplete = true;
-            continue;
-        }
-        let Ok(dir_fd) = fd.try_clone() else {
-            incomplete = true;
-            continue;
-        };
-        let Ok(mut dir) = Dir::new(fd) else {
-            incomplete = true;
-            continue;
-        };
-        let mut entries: Vec<(Vec<u8>, FileType)> = Vec::new();
-        loop {
-            match dir.next() {
-                None => break,
-                Some(Err(_)) => {
+    loop {
+        match dir.next() {
+            None => break,
+            Some(Err(_)) => {
+                incomplete = true;
+                break;
+            }
+            Some(Ok(entry)) => {
+                let name = entry.file_name().to_bytes();
+                if name == b"." || name == b".." {
+                    continue;
+                }
+                if *budget == 0 {
                     incomplete = true;
                     break;
                 }
-                Some(Ok(entry)) => {
-                    let name = entry.file_name().to_bytes();
-                    if name == b"." || name == b".." {
-                        continue;
-                    }
-                    if *budget == 0 {
-                        incomplete = true;
-                        break;
-                    }
-                    *budget -= 1;
-                    let file_type = entry.file_type();
-                    if file_type == FileType::Unknown {
-                        incomplete = true;
-                        continue;
-                    }
-                    entries.push((name.to_vec(), file_type));
-                }
-            }
-        }
-        entries.sort_by(|left, right| left.0.cmp(&right.0));
-        for (name, file_type) in entries {
-            if file_type.is_symlink() {
-                continue;
-            }
-            if file_type.is_dir() {
-                if SKIPPED_DIRECTORIES
-                    .iter()
-                    .any(|skipped| name.as_slice() == skipped.as_bytes())
-                {
-                    continue;
-                }
-                let Ok(c_name) = CString::new(name) else {
+                *budget -= 1;
+                let file_type = entry.file_type();
+                if file_type == FileType::Unknown {
                     incomplete = true;
                     continue;
+                }
+                entries.push((name.to_vec(), file_type));
+            }
+        }
+    }
+    drop(dir);
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, file_type) in entries {
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            let Ok(c_name) = CString::new(name) else {
+                incomplete = true;
+                continue;
+            };
+            match openat(&dir_fd, c_name.as_c_str(), directory_flags, Mode::empty()) {
+                Ok(child_fd) => {
+                    let outcome =
+                        probe_unix_directory(child_fd, depth + 1, remaining_depth, budget);
+                    if outcome.incomplete {
+                        incomplete = true;
+                    }
+                    if outcome.found {
+                        return ProbeOutcome {
+                            found: true,
+                            incomplete,
+                        };
+                    }
+                    if *budget == 0 {
+                        return incomplete_outcome();
+                    }
+                }
+                Err(_) => incomplete = true,
+            }
+        } else if file_type.is_file() {
+            let name = OsStr::from_bytes(&name);
+            if crate::lockfile::detect(Path::new(name)).is_ok() {
+                return ProbeOutcome {
+                    found: true,
+                    incomplete,
                 };
-                match openat(&dir_fd, c_name.as_c_str(), directory_flags, Mode::empty()) {
-                    Ok(child_fd) => stack.push((child_fd, depth + 1)),
-                    Err(_) => incomplete = true,
-                }
-            } else if file_type.is_file() {
-                let name = OsStr::from_bytes(&name);
-                if crate::lockfile::detect(Path::new(name)).is_ok() {
-                    return ProbeOutcome {
-                        found: true,
-                        incomplete,
-                    };
-                }
             }
         }
     }
@@ -518,6 +575,7 @@ fn probe_skipped_directory(
 
 #[cfg(not(unix))]
 fn probe_skipped_directory(
+    _root: &Path,
     directory: &Path,
     remaining_depth: usize,
     budget: &mut usize,
@@ -573,11 +631,6 @@ fn probe_skipped_directory(
             }
             let path = entry.path();
             if file_type.is_dir() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if SKIPPED_DIRECTORIES.iter().any(|skipped| name == *skipped) {
-                    continue;
-                }
                 stack.push((path, depth + 1));
             } else if file_type.is_file() && crate::lockfile::detect(&path).is_ok() {
                 return ProbeOutcome {
@@ -970,6 +1023,45 @@ mod tests {
             "depth-limited skipped disclosure must be marked incomplete"
         );
         assert!(discovery.errors.is_empty(), "{:?}", discovery.errors);
+    }
+
+    #[test]
+    fn nested_skipped_directories_are_probed_for_lockfiles() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("vendor/node_modules/pkg")).unwrap();
+        std::fs::write(root.join("vendor/node_modules/pkg/package-lock.json"), "{}").unwrap();
+        let discovery = discover(root).unwrap();
+        assert_eq!(discovery.skipped_directories, vec!["vendor".to_string()]);
+        assert!(!discovery.skipped_probe_truncated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_refuses_a_symlinked_ancestor_beneath_the_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(outside.path().join("nested")).unwrap();
+        std::fs::write(outside.path().join("nested/package-lock.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
+        assert!(open_directory_beneath(root, Path::new("linked/nested")).is_err());
+    }
+
+    #[test]
+    fn many_sibling_directories_do_not_exhaust_descriptors_or_truncate() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for index in 0..600 {
+            std::fs::create_dir_all(root.join(format!("node_modules/pkg{index:03}"))).unwrap();
+        }
+        std::fs::write(root.join("node_modules/pkg599/package-lock.json"), "{}").unwrap();
+        let discovery = discover(root).unwrap();
+        assert_eq!(
+            discovery.skipped_directories,
+            vec!["node_modules".to_string()]
+        );
+        assert!(!discovery.skipped_probe_truncated);
     }
 
     #[test]
