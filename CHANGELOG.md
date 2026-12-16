@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 — 2026-12-16
 
 - **Workspace audit.** `dep-vet audit .` discovers every supported lockfile
   under a directory, audits each file separately with per-file attribution in

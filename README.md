@@ -23,7 +23,7 @@ Dep-Vet is a local CLI that checks the package about to be trusted — typosquat
 
 | I want to | Start with |
 |---|---|
-| Try it without installing | `npx @nassihyas/dep-vet@1.7.0 npm express@5.3.0` |
+| Try it without installing | `npx @nassihyas/dep-vet@1.8.0 npm express@5.3.0` |
 | Install it | [one-line installer, npm, Cargo, Docker](#install) |
 | Use it from an agent | `dep-vet mcp` · [client setup](#agents-and-mcp) |
 | Add it to CI | [reusable workflow](#cicd-integration-github-actions) |
@@ -48,7 +48,7 @@ Dep-Vet is not Mozilla's `cargo-vet` or the npm `vetdeps` package.
 
 ## Install
 
-User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.7.0.
+User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.8.0.
 
 macOS/Linux:
 
@@ -69,13 +69,13 @@ dep-vet --version
 ```
 
 ```text
-dep-vet 1.7.0
+dep-vet 1.8.0
 ```
 
 No install at all — needs Node only:
 
 ```sh
-npx @nassihyas/dep-vet@1.7.0 npm express@5.3.0
+npx @nassihyas/dep-vet@1.8.0 npm express@5.3.0
 ```
 
 The HTTP response body cap is 64 MB; a larger packument is a tool error (exit 3), not a truncated parse.
@@ -224,10 +224,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.7.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.8.0
     with:
       lockfile: package-lock.json
-      ref: v1.7.0
+      ref: v1.8.0
 ```
 
 One sticky comment per PR; fails on exit 2/3, warnings pass with findings visible. Details: [CI/CD Integration](#cicd-integration-github-actions).
@@ -708,10 +708,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.7.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.8.0
     with:
       lockfile: package-lock.json
-      ref: v1.7.0
+      ref: v1.8.0
 ```
 
 The action also evaluates `.depvet.toml` from the **base** revision, so a pull
