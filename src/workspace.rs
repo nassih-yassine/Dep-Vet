@@ -770,7 +770,9 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // macOS/APFS rejects non-UTF-8 filenames (EILSEQ); exercise this on Unix
+    // filesystems that allow raw byte names.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn lossy_relative_path_collisions_are_rejected() {
         use std::os::unix::ffi::OsStringExt as _;
@@ -961,7 +963,9 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // macOS/APFS rejects non-UTF-8 filenames (EILSEQ); exercise this on Unix
+    // filesystems that allow raw byte names.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn ambiguous_skipped_directory_labels_are_disclosed() {
         use std::os::unix::ffi::OsStringExt as _;
