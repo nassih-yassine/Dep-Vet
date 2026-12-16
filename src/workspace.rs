@@ -770,7 +770,9 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // macOS filesystems reject invalid UTF-8 names with EILSEQ, so this case
+    // can only be constructed on other Unix filesystems.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn lossy_relative_path_collisions_are_rejected() {
         use std::os::unix::ffi::OsStringExt as _;
@@ -961,7 +963,8 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // macOS filesystems reject invalid UTF-8 names with EILSEQ.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn ambiguous_skipped_directory_labels_are_disclosed() {
         use std::os::unix::ffi::OsStringExt as _;
