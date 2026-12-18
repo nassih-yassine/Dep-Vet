@@ -109,8 +109,7 @@ pub fn as_entries(routes: &NpmrcRoutes) -> Result<Vec<RegistryEntry>, String> {
             probe_public: true,
         })
         .collect();
-    let allow_insecure =
-        std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1");
+    let allow_insecure = crate::settings::get().allow_insecure_bases;
     // A discovered route is still a route: refuse the same things an explicit
     // entry may not do, instead of silently falling back to the public
     // registry for a scope the user believes is private.
@@ -123,7 +122,9 @@ pub fn as_entries(routes: &NpmrcRoutes) -> Result<Vec<RegistryEntry>, String> {
 /// Discovery can be turned off with `DEPVET_NO_NPMRC=1`; tests set it so a
 /// developer's own `~/.npmrc` cannot change a run.
 pub fn enabled() -> bool {
-    !std::env::var("DEPVET_NO_NPMRC").is_ok_and(|value| value == "1")
+    !crate::settings::get()
+        .var("DEPVET_NO_NPMRC")
+        .is_some_and(|value| value == "1")
 }
 
 fn is_public_npm(url: &str) -> bool {

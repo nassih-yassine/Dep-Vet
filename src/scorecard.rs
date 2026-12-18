@@ -43,9 +43,9 @@ pub struct ScorecardClient {
 
 impl ScorecardClient {
     pub fn from_env(http: std::sync::Arc<HttpClient>) -> Self {
-        let gate = std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1");
-        let base = match std::env::var("DEPVET_SCORECARD_BASE") {
-            Ok(value) if gate && !value.is_empty() => value,
+        let gate = crate::settings::get().allow_insecure_bases;
+        let base = match crate::settings::get().var("DEPVET_SCORECARD_BASE") {
+            Some(value) if gate && !value.is_empty() => value,
             _ => DEFAULT_SCORECARD_BASE.to_string(),
         };
         Self { http, base }

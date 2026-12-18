@@ -37,10 +37,12 @@ pub struct MavenClient {
 
 impl MavenClient {
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let base =
-            std::env::var("DEPVET_MAVEN_BASE").unwrap_or_else(|_| DEFAULT_MAVEN_BASE.to_string());
-        let google = std::env::var("DEPVET_GOOGLE_MAVEN_BASE")
-            .unwrap_or_else(|_| DEFAULT_GOOGLE_BASE.to_string());
+        let base = crate::settings::get()
+            .var("DEPVET_MAVEN_BASE")
+            .unwrap_or_else(|| DEFAULT_MAVEN_BASE.to_string());
+        let google = crate::settings::get()
+            .var("DEPVET_GOOGLE_MAVEN_BASE")
+            .unwrap_or_else(|| DEFAULT_GOOGLE_BASE.to_string());
         Self::with_bases(http, base, google)
     }
 

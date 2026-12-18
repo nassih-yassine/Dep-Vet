@@ -53,6 +53,7 @@ pub mod rules;
 pub mod sarif;
 pub mod sbom;
 pub mod scorecard;
+pub mod settings;
 pub mod shell;
 pub mod signals;
 pub mod typosquat;

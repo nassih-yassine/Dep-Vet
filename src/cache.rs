@@ -114,7 +114,10 @@ impl Cache {
     /// `None` when caching is disabled or the cache directory is unusable.
     /// A broken cache must never break the check.
     pub fn open_default() -> Option<Self> {
-        if std::env::var_os("DEPVET_NO_CACHE").is_some_and(|value| !value.is_empty()) {
+        if crate::settings::get()
+            .var_os("DEPVET_NO_CACHE")
+            .is_some_and(|value| !value.is_empty())
+        {
             return None;
         }
         let directory = cache_directory()?;
@@ -564,7 +567,7 @@ pub fn read_bundle_verified(
 }
 
 pub fn cache_directory() -> Option<PathBuf> {
-    cache_directory_from(|name| std::env::var_os(name), cfg!(windows))
+    cache_directory_from(|name| crate::settings::get().var_os(name), cfg!(windows))
 }
 
 /// Platform rules as one pure function, so the Windows branch is testable on
@@ -613,8 +616,8 @@ fn is_absolute(path: &Path, windows: bool) -> bool {
 }
 
 fn ttl_from_env() -> i64 {
-    std::env::var("DEPVET_CACHE_TTL_SECONDS")
-        .ok()
+    crate::settings::get()
+        .var("DEPVET_CACHE_TTL_SECONDS")
         .and_then(|value| value.parse().ok())
         .filter(|seconds| *seconds >= 0)
         .unwrap_or(DEFAULT_TTL_SECONDS)

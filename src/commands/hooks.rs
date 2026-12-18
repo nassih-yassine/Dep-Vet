@@ -26,8 +26,17 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     let mut child = Process::new(executable);
     // Pass the command on stdin: Windows caps a process command line at about
     // 32,767 characters, so a large command cannot be one argv element.
+    child.args(["guard", "--check", "--json", "--stdin"]);
+    if dep_vet::settings::get().offline {
+        child.arg("--offline");
+    }
+    if dep_vet::settings::get().ascii {
+        child.arg("--ascii");
+    }
+    if dep_vet::settings::get().allow_insecure_bases {
+        child.arg("--dev-registry");
+    }
     child
-        .args(["guard", "--check", "--json", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -44,14 +53,17 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     }
     // Unless the user opts in, the hook reads only a user-level config: a
     // checkout must not silence its own install.
-    if std::env::var_os("DEPVET_HOOK_TRUST_PROJECT_CONFIG").is_none() {
+    if dep_vet::settings::get()
+        .var_os("DEPVET_HOOK_TRUST_PROJECT_CONFIG")
+        .is_none()
+    {
         child.env("DEPVET_IGNORE_PROJECT_CONFIG", "1");
     }
     // Test seam: debug builds only. The hook otherwise ignores agent-settable
     // registry overrides, so `tests/cli.rs` must be able to point the child at
     // its local fake registry without weakening a release binary.
     if cfg!(debug_assertions)
-        && let Some(test_base) = std::env::var_os("DEPVET_HOOK_TEST_BASE")
+        && let Some(test_base) = dep_vet::settings::get().var_os("DEPVET_HOOK_TEST_BASE")
     {
         child
             .env("DEPVET_REGISTRY_BASE", &test_base)
@@ -591,7 +603,7 @@ pub fn run_agent(agent: Agent, strict: bool) -> anyhow::Result<u8> {
         return Ok(0);
     };
     let (exit_code, guard_json) = run_guard_child(&command);
-    if exit_code == 3 && !strict && std::env::var_os("DEPVET_DEBUG").is_some() {
+    if exit_code == 3 && !strict && dep_vet::settings::get().var_os("DEPVET_DEBUG").is_some() {
         for note in dep_vet::hook::notes(guard_json.as_deref()) {
             eprintln!("dep-vet hook: not checked: {note}");
         }

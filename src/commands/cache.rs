@@ -18,7 +18,9 @@ pub fn database_path() -> Option<PathBuf> {
 }
 
 fn disabled() -> bool {
-    std::env::var_os("DEPVET_NO_CACHE").is_some_and(|value| !value.is_empty())
+    dep_vet::settings::get()
+        .var_os("DEPVET_NO_CACHE")
+        .is_some_and(|value| !value.is_empty())
 }
 
 pub fn run(action: CacheAction) -> Result<u8> {

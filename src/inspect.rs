@@ -389,7 +389,9 @@ fn get_json(http: &HttpClient, url: &str) -> Result<serde_json::Value, InspectEr
 }
 
 fn base(var: &str, default: &str) -> String {
-    std::env::var(var).unwrap_or_else(|_| default.to_string())
+    crate::settings::get()
+        .var(var)
+        .unwrap_or_else(|| default.to_string())
 }
 
 fn resolve_npm(

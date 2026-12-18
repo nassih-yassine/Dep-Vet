@@ -36,7 +36,9 @@ pub struct GoClient {
 
 impl GoClient {
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let base = std::env::var("DEPVET_GO_BASE").unwrap_or_else(|_| DEFAULT_GO_BASE.to_string());
+        let base = crate::settings::get()
+            .var("DEPVET_GO_BASE")
+            .unwrap_or_else(|| DEFAULT_GO_BASE.to_string());
         Self::with_base(http, base)
     }
 

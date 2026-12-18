@@ -50,8 +50,8 @@ impl TrustSource {
 
     fn from_env() -> Self {
         Self::from_values(
-            std::env::var(CA_BUNDLE_ENV).ok(),
-            std::env::var(SSL_CERT_FILE_ENV).ok(),
+            crate::settings::get().var(CA_BUNDLE_ENV),
+            crate::settings::get().var(SSL_CERT_FILE_ENV),
         )
     }
 
@@ -217,15 +217,7 @@ impl HttpError {
 /// Whether offline mode was requested through the environment. `--offline` in
 /// the binary sets this before any client is built, so every client sees it.
 pub fn offline_from_env() -> bool {
-    match std::env::var_os("DEPVET_OFFLINE") {
-        Some(value) => !value.to_str().is_some_and(|text| {
-            matches!(
-                text.to_ascii_lowercase().as_str(),
-                "" | "0" | "false" | "no"
-            )
-        }),
-        None => false,
-    }
+    crate::settings::get().offline
 }
 
 pub struct HttpClient {
@@ -1079,7 +1071,9 @@ fn read_response(
 }
 
 fn advisory_base_from_env() -> String {
-    std::env::var("DEPVET_OSV_BASE").unwrap_or_else(|_| "https://api.osv.dev".to_string())
+    crate::settings::get()
+        .var("DEPVET_OSV_BASE")
+        .unwrap_or_else(|| "https://api.osv.dev".to_string())
 }
 
 impl HttpClient {

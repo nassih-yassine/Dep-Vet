@@ -303,7 +303,9 @@ impl Allowlist {
     /// A hook may ask to ignore the checkout's file entirely.
     pub fn load(explicit: Option<&Path>) -> Result<Self, AllowError> {
         let trusted_explicit = explicit.is_some();
-        let ignore_project = std::env::var_os("DEPVET_IGNORE_PROJECT_CONFIG").is_some();
+        let ignore_project = crate::settings::get()
+            .var_os("DEPVET_IGNORE_PROJECT_CONFIG")
+            .is_some();
         let path = match explicit {
             Some(path) => path.to_path_buf(),
             None if ignore_project => match user_config_path() {
@@ -347,8 +349,7 @@ impl Allowlist {
             message: error.to_string(),
         })?;
 
-        let allow_insecure =
-            std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1");
+        let allow_insecure = crate::settings::get().allow_insecure_bases;
         crate::registries::validate(&list.registries, allow_insecure, false).map_err(|error| {
             AllowError::Registry {
                 path: path.display().to_string(),

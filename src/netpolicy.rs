@@ -145,8 +145,10 @@ pub struct Overrides {
 
 impl Overrides {
     pub fn from_env() -> Self {
-        let active = std::env::var("DEPVET_ALLOW_INSECURE_BASES").as_deref() == Ok("1");
-        let bases = std::env::vars()
+        let settings = crate::settings::get();
+        let active = settings.allow_insecure_bases;
+        let bases = settings
+            .vars()
             .filter(|(key, _)| key.starts_with("DEPVET_") && key.ends_with("_BASE"))
             .map(|(_, value)| value)
             .collect();
@@ -582,7 +584,7 @@ pub fn filter_resolved_addresses(
 
 /// Reject any `DEPVET_*_BASE` override unless the explicit gate is set.
 pub fn check_overrides_env() -> Result<(), PolicyError> {
-    check_overrides(&std::env::vars().collect())
+    check_overrides(&crate::settings::get().string_map())
 }
 
 pub fn check_overrides(env: &std::collections::HashMap<String, String>) -> Result<(), PolicyError> {
