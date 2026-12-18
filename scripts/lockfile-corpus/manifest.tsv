@@ -1,7 +1,7 @@
 # Pinned real lockfiles for npm/pnpm/yarn graph differential checks.
 # ecosystem	repo	commit	lockfile	manifest	oracle
 npm	axios/axios	d0b4227ce75fd93ff069aecda4b45361db4371cb	package-lock.json	package.json	npm ls --all --json --package-lock-only
-npm	lodash/lodash	2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	rollup/rollup	3285837d43495bda94b73039159caf251eb98636	package-lock.json	package.json	npm ls --all --json --package-lock-only
 npm	nestjs/nest	5c944ceeb8eda6a2753b09dee5e712dd0cca1bdf	package-lock.json	package.json	npm ls --all --json --package-lock-only
 npm	socketio/socket.io	0dd02b07e36c94cc268b432084954945d8f0b4c8	package-lock.json	package.json	npm ls --all --json --package-lock-only
 npm	graphql/graphql-js	a2c082ffab2ac134125420850e8acbaf1c19f828	package-lock.json	package.json	npm ls --all --json --package-lock-only
