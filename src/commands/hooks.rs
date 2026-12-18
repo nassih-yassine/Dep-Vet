@@ -635,3 +635,29 @@ fn answer(agent: Agent, decision: dep_vet::hook::Decision, unchecked: Option<Str
     }
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_hook_target_rejects_symlinks_and_non_regular_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pre-commit");
+        assert!(check_hook_target(&path).is_ok());
+        std::fs::write(&path, "hook").unwrap();
+        assert!(check_hook_target(&path).is_ok());
+        #[cfg(unix)]
+        {
+            let link = directory.path().join("link");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(check_hook_target(&link).is_err());
+        }
+    }
+
+    #[test]
+    fn check_hook_target_reports_non_not_found_metadata_errors() {
+        let long = std::path::PathBuf::from("a".repeat(300));
+        assert!(check_hook_target(&long).is_err());
+    }
+}

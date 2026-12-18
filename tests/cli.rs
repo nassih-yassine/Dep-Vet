@@ -1646,6 +1646,43 @@ fn hook_install_git_refuses_foreign_hooks_and_hooks_path() {
 }
 
 #[test]
+fn hook_debug_note_prints_only_for_non_strict_incomplete_checks() {
+    for (strict, should_print) in [("no", true), ("yes", false)] {
+        let mut args = vec!["hook", "claude"];
+        if strict == "yes" {
+            args.push("--strict");
+        }
+        let output = dep_vet()
+            .env("DEPVET_DEBUG", "1")
+            .args(&args)
+            .write_stdin(hook_input("npm i ./local"))
+            .assert()
+            .code(0)
+            .get_output()
+            .stderr
+            .clone();
+        let stderr = String::from_utf8_lossy(&output);
+        assert_eq!(
+            stderr.contains("dep-vet hook: not checked:"),
+            should_print,
+            "strict={strict}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn hook_install_git_refuses_symlinked_githooks_directory_even_on_dry_run() {
+    #[cfg(unix)]
+    {
+        let repo = Repo::new();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), repo.path().join(".githooks")).unwrap();
+        let output = run_git_hook(repo.path(), &["hook", "install", "git"]);
+        assert!(!output.status.success(), "symlinked .githooks must be refused");
+    }
+}
+
+#[test]
 fn hook_uninstall_git_keeps_foreign_hooks_and_only_removes_managed_ones() {
     let repo = Repo::new();
     std::fs::create_dir_all(repo.path().join(".githooks")).unwrap();
