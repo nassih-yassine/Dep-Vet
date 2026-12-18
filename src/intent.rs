@@ -1319,6 +1319,21 @@ mod tests {
     }
 
     #[test]
+    fn ephemeral_without_or_with_attached_package_does_not_overrun() {
+        let empty = parse("npx");
+        assert!(empty.intents.iter().all(|intent| intent.specs.is_empty()));
+        let attached = parse("npx -pevil");
+        let intent = attached
+            .intents
+            .iter()
+            .find(|intent| intent.kind == IntentKind::Ephemeral)
+            .unwrap_or_else(|| panic!("{attached:?}"));
+        assert_eq!(intent.specs[0].name, "evil", "{attached:?}");
+        let missing = parse("npx -p");
+        assert!(missing.intents.iter().all(|intent| intent.specs.is_empty()));
+    }
+
+    #[test]
     fn empty_and_garbage_inputs_do_not_panic() {
         for command in ["", "   ", ";;;", "\u{0}\u{1}\u{2}", "npm"] {
             let _ = parse(command);
