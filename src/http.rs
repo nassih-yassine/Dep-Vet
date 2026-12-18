@@ -482,6 +482,13 @@ impl HttpClient {
                 "no cached response; rerun online or import a cache bundle",
             ));
         }
+        let cache_key = format!("HEAD {url}");
+        if let Some(cache) = &self.cache
+            && let Ok(cache) = cache.lock()
+            && let Ok(Some(body)) = cache.fresh(&cache_key, now_seconds())
+        {
+            return Ok(body == "1");
+        }
         let mut current =
             crate::netpolicy::validate_archive_url(ecosystem, url, None).map_err(|error| {
                 HttpError::Policy {
@@ -526,7 +533,13 @@ impl HttpClient {
                 redirects += 1;
                 continue;
             }
-            return Ok((200..300).contains(&status));
+            let found = (200..300).contains(&status);
+            if let Some(cache) = &self.cache
+                && let Ok(cache) = cache.lock()
+            {
+                let _ = cache.put(&cache_key, if found { "1" } else { "0" }, now_seconds());
+            }
+            return Ok(found);
         }
     }
 

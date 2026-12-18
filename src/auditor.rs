@@ -157,7 +157,6 @@ impl Auditor {
         let profile = ecosystem.profile();
         let registry = self.registry(ecosystem);
         let mut meta = registry.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
         let effective_local = if ecosystem == Ecosystem::Npm {
             local
         } else {
@@ -165,21 +164,37 @@ impl Auditor {
         };
         registry.after_fetch(&mut meta, effective_local);
         let google_maven = ecosystem == Ecosystem::Maven && meta.review_url.is_some();
-        let downloads = if profile.downloads {
-            match pre {
-                Some(pre) => pre.downloads,
-                None => registry.weekly_downloads(&meta.name),
-            }
+        let (downloads, advisories) = if pre.is_none() && (profile.downloads || profile.advisories)
+        {
+            let name = meta.name.clone();
+            let version = meta.version.clone();
+            std::thread::scope(|scope| {
+                let download_task = profile
+                    .downloads
+                    .then(|| scope.spawn(|| registry.weekly_downloads(&name)));
+                let advisory_task = profile
+                    .advisories
+                    .then(|| scope.spawn(|| self.osv.query(ecosystem, &name, &version).ok()));
+                self.attach_scorecard(&mut meta);
+                (
+                    download_task.and_then(|task| task.join().ok()).flatten(),
+                    advisory_task.and_then(|task| task.join().ok()).flatten(),
+                )
+            })
         } else {
-            None
-        };
-        let advisories = if profile.advisories {
-            match pre {
-                Some(pre) => pre.advisories.cloned(),
-                None => self.osv.query(ecosystem, &meta.name, &meta.version).ok(),
-            }
-        } else {
-            None
+            self.attach_scorecard(&mut meta);
+            (
+                if profile.downloads {
+                    pre.and_then(|pre| pre.downloads)
+                } else {
+                    None
+                },
+                if profile.advisories {
+                    pre.and_then(|pre| pre.advisories.cloned())
+                } else {
+                    None
+                },
+            )
         };
         let mut report = signals::report_with_policy(
             meta,
@@ -247,7 +262,7 @@ impl Auditor {
 /// One registry operation shared by every ecosystem client. Existing
 /// per-client inherent `fetch` methods and error types stay intact for
 /// focused unit tests.
-pub trait EcosystemRegistry {
+pub trait EcosystemRegistry: Send + Sync {
     fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError>;
 
     fn weekly_downloads(&self, _name: &str) -> Option<u64> {
