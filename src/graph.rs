@@ -1771,6 +1771,24 @@ version = "3.0.0"
     }
 
     #[test]
+    fn uv_graph_builds_many_edges_within_deadline() {
+        let mut body = String::new();
+        for index in 0..5_000 {
+            body.push_str(&format!(
+                "[[package]]\nname = \"p{index}\"\nversion = \"1.0.0\"\ndependencies = [{{ name = \"p4999\" }}]\n"
+            ));
+        }
+        let started = std::time::Instant::now();
+        let graph = uv_from_lock(&body).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(graph.edges.len(), 5_000);
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "uv graph build took {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn yarn_edges_follow_the_matching_range_when_multiple_versions_exist() {
         let body = r#"
 a@^1.0.0:

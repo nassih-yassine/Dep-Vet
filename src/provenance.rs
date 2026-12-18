@@ -147,21 +147,14 @@ impl TrustPolicy {
             return Vec::new();
         }
         let Some(provenance) = provenance else {
-            return if self.require_attestation
-                || self.require_verified_source
-                || self.publisher_lists_configured()
-            {
-                vec![TrustIssue {
-                    rule: "PROVENANCE-TRUST-001",
-                    title: "no provenance attestation was published",
-                    description: "The policy requires an attestation or a trusted publisher, but this release publishes none.",
-                    recommendation: "Review the release manually or relax the policy; absence is not a clean provenance result.",
-                    confidence: crate::model::Confidence::High,
-                    detail: "no attestation was published for this release".to_string(),
-                }]
-            } else {
-                Vec::new()
-            };
+            return vec![TrustIssue {
+                rule: "PROVENANCE-TRUST-001",
+                title: "no provenance attestation was published",
+                description: "The policy requires an attestation or a trusted publisher, but this release publishes none.",
+                recommendation: "Review the release manually or relax the policy; absence is not a clean provenance result.",
+                confidence: crate::model::Confidence::High,
+                detail: "no attestation was published for this release".to_string(),
+            }];
         };
 
         if !provenance.verified() {

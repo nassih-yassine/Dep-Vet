@@ -709,7 +709,11 @@ pub fn at_ref(lockfile: &Path, git_ref: &str) -> Result<LockContents, LockError>
         .map_err(|_| LockError::NotInRepository(lockfile.display().to_string()))?;
 
     let object = format!("{git_ref}:{}", git_path(relative));
-    let blob = git(directory, &["show", "--end-of-options", &object])?;
+    let blob = git_with_limit(
+        directory,
+        &["show", "--end-of-options", &object],
+        MAX_LOCKFILE_BYTES,
+    )?;
     parse(format, &blob).map_err(|error| match error {
         LockError::Io { source, .. } => LockError::Io {
             path: object,
@@ -796,6 +800,82 @@ fn git(directory: &Path, args: &[&str]) -> Result<String, LockError> {
         .map_err(|error| LockError::Git(format!("git printed non-UTF-8 output: {error}")))
 }
 
+/// Read a git command's stdout with a byte cap. Unlike `Command::output()`,
+/// a huge blob at a historical ref cannot make dep-vet allocate unbounded
+/// memory; the child is killed once it passes the cap.
+fn git_with_limit(directory: &Path, args: &[&str], limit: u64) -> Result<String, LockError> {
+    use std::process::Stdio;
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .current_dir(directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for variable in GIT_ENV_TO_CLEAR {
+        command.env_remove(variable);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| LockError::Git(format!("could not run git: {error}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| LockError::Git("could not read git stdout".to_string()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| LockError::Git("could not read git stderr".to_string()))?;
+    let stdout_handle = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.take(limit.saturating_add(1)).read_to_end(&mut bytes);
+        bytes
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let mut reader = stderr;
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    if kept.len() < 64 * 1024 {
+                        let take = count.min(64 * 1024 - kept.len());
+                        kept.extend_from_slice(&buffer[..take]);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&kept).into_owned()
+    });
+    let stdout = stdout_handle.join().unwrap_or_default();
+    if stdout.len() as u64 > limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stderr_handle.join();
+        return Err(LockError::TooLarge {
+            path: args.last().copied().unwrap_or("git output").to_string(),
+            limit,
+        });
+    }
+    let status = child
+        .wait()
+        .map_err(|error| LockError::Git(format!("git wait failed: {error}")))?;
+    let stderr = stderr_handle.join().unwrap_or_default();
+    if !status.success() {
+        let message = stderr.trim().to_string();
+        if message.contains("not a git repository") {
+            return Err(LockError::NotInRepository(directory.display().to_string()));
+        }
+        return Err(LockError::Git(if message.is_empty() {
+            format!("git {} exited with {}", args.join(" "), status)
+        } else {
+            message
+        }));
+    }
+    String::from_utf8(stdout)
+        .map_err(|error| LockError::Git(format!("git printed non-UTF-8 output: {error}")))
+}
+
 #[cfg(test)]
 mod path_tests {
     use super::{at_ref, git_path};
@@ -870,6 +950,48 @@ mod path_tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("refusing ref"), "{error}");
+    }
+
+    #[test]
+    fn git_show_with_a_small_limit_refuses_an_oversized_blob() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init", "-q"]);
+        let body = format!(
+            r#"{{"lockfileVersion":3,"packages":{{"":{{"name":"app"}},"node_modules/a":{{"version":"1.0.0"}}}},"padding":"{}"}}"#,
+            "x".repeat(2048)
+        );
+        std::fs::write(root.join("package-lock.json"), &body).unwrap();
+        git(root, &["add", "."]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.email=test@example.test",
+                "-c",
+                "user.name=test",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        );
+        let error = super::git_with_limit(
+            root,
+            &["show", "--end-of-options", "HEAD:package-lock.json"],
+            128,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, super::LockError::TooLarge { limit: 128, .. }),
+            "expected a bounded TooLarge error, got {error:?}"
+        );
+        let body = super::git_with_limit(
+            root,
+            &["show", "--end-of-options", "HEAD:package-lock.json"],
+            4096,
+        )
+        .unwrap();
+        assert!(body.contains("node_modules/a"));
     }
 
     #[test]
@@ -970,13 +1092,11 @@ fn parse_bun(body: &str) -> Result<LockContents, LockError> {
 
 /// bun.lock is JSON with comments and trailing commas.
 pub(crate) fn strip_jsonc(input: &str) -> String {
-    let bytes = input.as_bytes();
     let mut without_comments = String::with_capacity(input.len());
-    let mut index = 0;
+    let mut chars = input.chars().peekable();
     let mut in_string = false;
     let mut escaped = false;
-    while index < bytes.len() {
-        let ch = bytes[index] as char;
+    while let Some(ch) = chars.next() {
         if in_string {
             without_comments.push(ch);
             if escaped {
@@ -986,32 +1106,33 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
             } else if ch == '"' {
                 in_string = false;
             }
-            index += 1;
             continue;
         }
         match ch {
             '"' => {
                 in_string = true;
                 without_comments.push(ch);
-                index += 1;
             }
-            '/' if bytes.get(index + 1) == Some(&b'/') => {
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        without_comments.push('\n');
+                        break;
+                    }
                 }
             }
-            '/' if bytes.get(index + 1) == Some(&b'*') => {
-                index += 2;
-                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
-                {
-                    index += 1;
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut previous = '\0';
+                for next in chars.by_ref() {
+                    if previous == '*' && next == '/' {
+                        break;
+                    }
+                    previous = next;
                 }
-                index = (index + 2).min(bytes.len());
             }
-            _ => {
-                without_comments.push(ch);
-                index += 1;
-            }
+            _ => without_comments.push(ch),
         }
     }
 
@@ -2573,6 +2694,24 @@ source = { registry = "https://pypi.org/simple" }
     fn jsonc_stripping_keeps_urls_inside_strings() {
         let cleaned = strip_jsonc(r#"{ "url": "https://example.test/a//b", }"#);
         assert!(cleaned.contains("https://example.test/a//b"));
+        assert!(!cleaned.contains(", }"));
+    }
+
+    #[test]
+    fn jsonc_stripping_preserves_non_ascii_inside_and_outside_comments() {
+        let body = "{\n  // café comment\n  \"name\": \"café\",\n  \"emoji\": \"😀\",\n  /* 中文 */\n  \"url\": \"https://example.test/a//b\",\n}";
+        let cleaned = strip_jsonc(body);
+        assert!(
+            cleaned.contains("\"name\": \"café\""),
+            "non-ASCII string corrupted: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("\"emoji\": \"😀\""),
+            "non-ASCII emoji corrupted: {cleaned}"
+        );
+        assert!(cleaned.contains("https://example.test/a//b"));
+        assert!(!cleaned.contains("café comment"));
+        assert!(!cleaned.contains("中文"));
         assert!(!cleaned.contains(", }"));
     }
 

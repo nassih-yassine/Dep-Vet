@@ -476,6 +476,8 @@ impl HttpClient {
         read_body(&mut response, url)
     }
 
+    /// True when the URL answers 2xx. Used for cheap existence checks
+    /// (provenance endpoints) where the body is irrelevant.
     pub fn head_trusted(
         &self,
         ecosystem: crate::model::Ecosystem,
@@ -678,9 +680,7 @@ impl HttpClient {
         }
     }
 
-    /// True when the URL answers 2xx. Used for cheap existence checks
-    /// (provenance endpoints) where the body is irrelevant.
-    /// Advisories need the source to disclose stale data.
+    /// POST JSON and return the body with its cache source for stale disclosure.
     pub fn post_json_with_source(
         &self,
         url: &str,

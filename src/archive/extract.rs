@@ -88,8 +88,12 @@ pub struct Extracted {
     pub data_archive_missing: bool,
     /// The total uncompressed budget ran out before the archive ended.
     pub total_over_cap: bool,
-    /// Bytes read out of compressed entries so far, including skipped ones.
-    /// Bounded by `Limits.max_decompressed` for every archive kind.
+    /// Bytes charged against the decompression budget for this extraction.
+    /// For gzip/tar and gem archives this is the shared decoder budget,
+    /// including tar framing and entries skipped after reading. For zip it is
+    /// bytes read from files plus declared sizes of oversized entries; entries
+    /// skipped before reading are not counted. Bounded by
+    /// `Limits.max_decompressed` on every successful extraction.
     pub decompressed_bytes: u64,
     /// Any of the above happened. Kept for callers that only ask "truncated?".
     pub truncated: bool,
@@ -705,6 +709,25 @@ mod tests {
         assert!(out.entries_over_cap, "the entry cap must be disclosed");
         assert!(out.truncated, "a cap stop is a partial scan");
         assert!(out.data_archive_missing, "data.tar.gz was never reached");
+    }
+
+    #[test]
+    fn decompressed_bytes_stays_within_limit_and_counts_skipped() {
+        let big = vec![b'a'; 6 * 1024 * 1024];
+        let bytes = tar_gz(
+            &[("bin/blob", &[0, 1, 2]), ("big.js", big.as_slice())],
+            None,
+        );
+        let limits = Limits::default();
+        let out = extract(ArchiveKind::TarGz, &bytes, limits).unwrap();
+        assert!(out.truncated);
+        assert!(out.decompressed_bytes > 0);
+        assert!(out.decompressed_bytes <= limits.max_decompressed);
+        assert!(
+            out.oversize_files.iter().any(|path| path == "big.js"),
+            "{:?}",
+            out.oversize_files
+        );
     }
 
     #[test]
