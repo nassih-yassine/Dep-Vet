@@ -1,0 +1,268 @@
+# Malicious corpus from ossf/malicious-packages at 70cf79f6b27b7ae154e57f617e59424f8265ce6b.
+# Refresh with: python3 scripts/detection-corpus.py refresh-malicious --tar target/detection-corpus/malicious.tar.gz
+ecosystem	name	version	advisory	url
+npm	--hiljson		MAL-2022-2	https://osv.dev/vulnerability/MAL-2022-2
+npm	--legacy-peer-deps		MAL-2022-3	https://osv.dev/vulnerability/MAL-2022-3
+npm	--no-audit		MAL-2022-4	https://osv.dev/vulnerability/MAL-2022-4
+npm	-accion-pelicula-john-wick-4-keanu-reeves-peliculas-completa-varindo-allah-varindo-en-casa-lliena-	1.0.0	MAL-2024-1677	https://osv.dev/vulnerability/MAL-2024-1677
+npm	-accion-pelicula-john-wick-4-keanu-reeves-peliculas-completa-varindo-h-d-varindo-en-casa-lliena-	1.0.0	MAL-2024-1678	https://osv.dev/vulnerability/MAL-2024-1678
+npm	-d3-ushape		MAL-2022-5	https://osv.dev/vulnerability/MAL-2022-5
+npm	-espanol-john-wick-keanu-4-k-varindo-en-casa-en-lienia-lliena-love	1.0.0	MAL-2024-1679	https://osv.dev/vulnerability/MAL-2024-1679
+npm	-espanol-john-wick-keanu-reeves-4-k-varindo-en-casa-en-lienia-lliena-love	1.0.0	MAL-2024-1680	https://osv.dev/vulnerability/MAL-2024-1680
+npm	-gzip-ize		MAL-2022-6	https://osv.dev/vulnerability/MAL-2022-6
+npm	-harseurl		MAL-2022-7	https://osv.dev/vulnerability/MAL-2022-7
+npm	-john-wick-4-keanu-reeves-pelicula-completa-4-k-varindo-en-casa-en-lienia-lliena-love	1.0.0	MAL-2024-1681	https://osv.dev/vulnerability/MAL-2024-1681
+npm	-john-wick-4-keanu-reeves-pelicula-completa-h-d-varindo-en-casa-en-lienia-lliena-love	1.0.0	MAL-2024-1682	https://osv.dev/vulnerability/MAL-2024-1682
+npm	-john-wick-4-keanu-reeves-peliculas-completa-h-d-varindo-en-casa-en-lienia-lliena-love	1.0.0	MAL-2024-1683	https://osv.dev/vulnerability/MAL-2024-1683
+npm	-john-wick-4-keanu-reeves-peliculas-completa-h-d-varindo-en-casa-lliena-espanol	1.0.0	MAL-2024-1684	https://osv.dev/vulnerability/MAL-2024-1684
+npm	-john-wick-4-keanu-reeves-peliculas-completa-h-d-varindo-en-casa-lliena-love	1.0.0	MAL-2024-1685	https://osv.dev/vulnerability/MAL-2024-1685
+npm	-john-wick-4-keanu-reeves-peliculas-completa-varindo-h-d-varindo-en-casa-lliena-	1.0.0	MAL-2024-1686	https://osv.dev/vulnerability/MAL-2024-1686
+npm	-john-wick-4-keanu-reeves-peliculas-completa-varindo-h-d-varindo-en-casa-lliena-espanol	1.0.0	MAL-2024-1687	https://osv.dev/vulnerability/MAL-2024-1687
+npm	-john-wick-4-keanu-reeves-peliculas-completa-varindo-h-d-varindo-en-casa-tarabi-lliena-	1.0.0	MAL-2024-1688	https://osv.dev/vulnerability/MAL-2024-1688
+npm	-john-wick-keanu-4-k-varindo-en-casa-en-lienia-lliena-love	1.0.0	MAL-2024-1689	https://osv.dev/vulnerability/MAL-2024-1689
+npm	-john-wick-keanu-reeves-pelicula-completa-4-k-varindo-en-casa-en-lienia-lliena-	1.0.0	MAL-2024-1690	https://osv.dev/vulnerability/MAL-2024-1690
+npm	-john-wick-keanu-reeves-pelicula-completa-4-k-varindo-en-casa-en-lienia-lliena-love	1.0.0	MAL-2024-1691	https://osv.dev/vulnerability/MAL-2024-1691
+npm	-pem-misa		MAL-2025-179413	https://osv.dev/vulnerability/MAL-2025-179413
+npm	-redux-forjm		MAL-2022-8	https://osv.dev/vulnerability/MAL-2022-8
+npm	-whare-to-watch-john-wick-chapter-4-2023-fullmovies-hd-online-at-123	1.0.0	MAL-2024-1692	https://osv.dev/vulnerability/MAL-2024-1692
+npm	-whare-to-watch-john-wick-chapter-4-2023-fullmovies-hd-online-at-index-main	1.0.0	MAL-2024-1693	https://osv.dev/vulnerability/MAL-2024-1693
+npm	-whare-to-watch-john-wick-chapter-4-2023-fullmovies-hd-online-at-suparhit	1.0.0	MAL-2024-1694	https://osv.dev/vulnerability/MAL-2024-1694
+npm	-whareo-to-watch-john-wick-chapter-4-2023-fullmovies-hd-online-at-home	1.0.0	MAL-2024-1695	https://osv.dev/vulnerability/MAL-2024-1695
+npm	-whareo-to-watch-john-wick-chapter-4-omare-fullmovies-hd-online-at-home	1.0.0	MAL-2024-1696	https://osv.dev/vulnerability/MAL-2024-1696
+npm	0-dns		MAL-2022-9	https://osv.dev/vulnerability/MAL-2022-9
+npm	0-shadowenv		MAL-2022-10	https://osv.dev/vulnerability/MAL-2022-10
+npm	0-snap-score318		MAL-2025-6974	https://osv.dev/vulnerability/MAL-2025-6974
+npm	000webhost-admin	999.9.9	MAL-2024-11848	https://osv.dev/vulnerability/MAL-2024-11848
+npm	000webhost-analytics	999.9.9	MAL-2024-11849	https://osv.dev/vulnerability/MAL-2024-11849
+npm	000webhost-api	999.9.9	MAL-2024-11850	https://osv.dev/vulnerability/MAL-2024-11850
+npm	000webhost-api-client	999.9.9	MAL-2024-11851	https://osv.dev/vulnerability/MAL-2024-11851
+npm	000webhost-auth	999.9.9	MAL-2024-11852	https://osv.dev/vulnerability/MAL-2024-11852
+npm	000webhost-cache	999.9.9	MAL-2024-11853	https://osv.dev/vulnerability/MAL-2024-11853
+npm	000webhost-checkout	999.9.9	MAL-2024-11854	https://osv.dev/vulnerability/MAL-2024-11854
+npm	000webhost-cloud	999.9.9	MAL-2024-11855	https://osv.dev/vulnerability/MAL-2024-11855
+npm	000webhost-connect	999.9.9	MAL-2024-11856	https://osv.dev/vulnerability/MAL-2024-11856
+npm	000webhost-database	999.9.9	MAL-2024-11857	https://osv.dev/vulnerability/MAL-2024-11857
+npm	007007-simple-calculator		MAL-2025-6975	https://osv.dev/vulnerability/MAL-2025-6975
+npm	01-0redi7qgbz0uv	1.0.0	MAL-2026-3666	https://osv.dev/vulnerability/MAL-2026-3666
+npm	01template1		MAL-2022-11	https://osv.dev/vulnerability/MAL-2022-11
+npm	02-echo	0.0.7	MAL-2025-191025	https://osv.dev/vulnerability/MAL-2025-191025
+npm	029testnpm	1.0.0	MAL-2025-1	https://osv.dev/vulnerability/MAL-2025-1
+npm	04axvm		MAL-2024-9114	https://osv.dev/vulnerability/MAL-2024-9114
+npm	04xi_mfz		MAL-2023-13	https://osv.dev/vulnerability/MAL-2023-13
+npm	0ctf-chalweb	1.0.0	MAL-2026-3667	https://osv.dev/vulnerability/MAL-2026-3667
+npm	0e	0.0.103	MAL-2025-49456	https://osv.dev/vulnerability/MAL-2025-49456
+pypi	0-8	0.0.0.1	MAL-2025-2925	https://osv.dev/vulnerability/MAL-2025-2925
+pypi	0requests	0.0.1	MAL-2026-15859	https://osv.dev/vulnerability/MAL-2026-15859
+pypi	0x000testqwe	5.20.4	MAL-2025-6428	https://osv.dev/vulnerability/MAL-2025-6428
+pypi	0xfighter3	0.1	MAL-2026-14525	https://osv.dev/vulnerability/MAL-2026-14525
+pypi	123bla	0.0.1	MAL-2024-10238	https://osv.dev/vulnerability/MAL-2024-10238
+pypi	1337test	1	MAL-2024-4720	https://osv.dev/vulnerability/MAL-2024-4720
+pypi	18923aa	4.96	MAL-2024-4721	https://osv.dev/vulnerability/MAL-2024-4721
+pypi	191239aa	10.87	MAL-2024-4722	https://osv.dev/vulnerability/MAL-2024-4722
+pypi	1923tsl1	5.40	MAL-2024-4723	https://osv.dev/vulnerability/MAL-2024-4723
+pypi	1h1	1.0.0	MAL-2026-18188	https://osv.dev/vulnerability/MAL-2026-18188
+pypi	1q847	0.0.1	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.0.2	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.0.3	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.0.4	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.0.5	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.0.6	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.0.7	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.1.0	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.1.1	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.2.0	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.3.0	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.4.0	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.5.0	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.6.0	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	0.7.0	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	1.0.0	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	1.1.0	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	1.1.1	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	1.1.3	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	1.1.4	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	1.1.5	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	1.1.6	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	1.1.7	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	1q847	1.1.8	MAL-2026-443	https://osv.dev/vulnerability/MAL-2026-443
+pypi	233-misc	0.0.3	MAL-2024-4724	https://osv.dev/vulnerability/MAL-2024-4724
+pypi	3-0	0.0.0.1	MAL-2025-2926	https://osv.dev/vulnerability/MAL-2025-2926
+pypi	3m-promo-gen-api	1.0	MAL-2024-4725	https://osv.dev/vulnerability/MAL-2024-4725
+pypi	3m-promo-link-gen	1.0	MAL-2024-4726	https://osv.dev/vulnerability/MAL-2024-4726
+pypi	3web	1.0.0	MAL-2024-9933	https://osv.dev/vulnerability/MAL-2024-9933
+pypi	3web-py	1.0.0	MAL-2024-9934	https://osv.dev/vulnerability/MAL-2024-9934
+pypi	4123	1	MAL-2024-4727	https://osv.dev/vulnerability/MAL-2024-4727
+pypi	48484efej8id	0.1	MAL-2024-11512	https://osv.dev/vulnerability/MAL-2024-11512
+pypi	7-0	0.0.0.1	MAL-2025-2927	https://osv.dev/vulnerability/MAL-2025-2927
+pypi	7miners	2.33.0	MAL-2026-2670	https://osv.dev/vulnerability/MAL-2026-2670
+pypi	90456984689490856	0	MAL-2024-4728	https://osv.dev/vulnerability/MAL-2024-4728
+pypi	a-oder	8.0.0	MAL-2024-12186	https://osv.dev/vulnerability/MAL-2024-12186
+pypi	a1rn	0.1.0	MAL-2024-4729	https://osv.dev/vulnerability/MAL-2024-4729
+pypi	a1rn	0.1.2	MAL-2024-4729	https://osv.dev/vulnerability/MAL-2024-4729
+pypi	a1rn	0.1.4	MAL-2024-4729	https://osv.dev/vulnerability/MAL-2024-4729
+pypi	a3s-code	5.2.8	MAL-2026-10753	https://osv.dev/vulnerability/MAL-2026-10753
+crates	amzn-codewhisperer-streaming-client	99.0.1	MAL-2026-3103	https://osv.dev/vulnerability/MAL-2026-3103
+crates	amzn-consolas-client	99.0.1	MAL-2026-3101	https://osv.dev/vulnerability/MAL-2026-3101
+crates	aovine		MAL-2026-14332	https://osv.dev/vulnerability/MAL-2026-14332
+crates	append-only-vec	0.1.9	MAL-2026-14333	https://osv.dev/vulnerability/MAL-2026-14333
+crates	arone		MAL-2026-14334	https://osv.dev/vulnerability/MAL-2026-14334
+crates	aronenao		MAL-2026-14335	https://osv.dev/vulnerability/MAL-2026-14335
+crates	arrayref	0.3.10	MAL-2026-14336	https://osv.dev/vulnerability/MAL-2026-14336
+crates	basek	0.1.0	MAL-2026-19200	https://osv.dev/vulnerability/MAL-2026-19200
+crates	besk	0.1.1	MAL-2026-20253	https://osv.dev/vulnerability/MAL-2026-20253
+crates	env-test-guard	0.2.0	MAL-2026-18776	https://osv.dev/vulnerability/MAL-2026-18776
+crates	env-test-guard	0.3.0	MAL-2026-18776	https://osv.dev/vulnerability/MAL-2026-18776
+crates	hesk	0.1.0	MAL-2026-19201	https://osv.dev/vulnerability/MAL-2026-19201
+crates	hesk	0.1.1	MAL-2026-19201	https://osv.dev/vulnerability/MAL-2026-19201
+crates	internment	0.8.7	MAL-2026-14337	https://osv.dev/vulnerability/MAL-2026-14337
+crates	littest	0.3.1	MAL-2023-8429	https://osv.dev/vulnerability/MAL-2023-8429
+crates	logs-update		MAL-2026-16164	https://osv.dev/vulnerability/MAL-2026-16164
+crates	lsh	99.0.1	MAL-2026-3126	https://osv.dev/vulnerability/MAL-2026-3126
+crates	lsh	99.1.0	MAL-2026-3126	https://osv.dev/vulnerability/MAL-2026-3126
+crates	lwd-uri-util	0.1.0	MAL-2026-19058	https://osv.dev/vulnerability/MAL-2026-19058
+crates	lwd-uri-util	0.1.1	MAL-2026-19058	https://osv.dev/vulnerability/MAL-2026-19058
+crates	lwd-uri-util	0.1.2	MAL-2026-19058	https://osv.dev/vulnerability/MAL-2026-19058
+crates	lwd-uri-util	0.1.3	MAL-2026-19058	https://osv.dev/vulnerability/MAL-2026-19058
+crates	lwd-uri-util	0.1.4	MAL-2026-19058	https://osv.dev/vulnerability/MAL-2026-19058
+crates	lwd-uri-util	0.1.5	MAL-2026-19058	https://osv.dev/vulnerability/MAL-2026-19058
+crates	lwd-uri-util	0.1.6	MAL-2026-19058	https://osv.dev/vulnerability/MAL-2026-19058
+crates	lwd-uri-util	0.1.7	MAL-2026-19058	https://osv.dev/vulnerability/MAL-2026-19058
+crates	mysten-metrics	9.0.0	MAL-2026-2958	https://osv.dev/vulnerability/MAL-2026-2958
+crates	mysten-metrics	9.0.3	MAL-2026-2958	https://osv.dev/vulnerability/MAL-2026-2958
+crates	proc-macro-en		MAL-2026-14339	https://osv.dev/vulnerability/MAL-2026-14339
+crates	proc-macro1		MAL-2026-14338	https://osv.dev/vulnerability/MAL-2026-14338
+crates	proton-pfff	99.99.5	MAL-2026-6959	https://osv.dev/vulnerability/MAL-2026-6959
+crates	replit_ruspty	1.0.0	MAL-2025-49350	https://osv.dev/vulnerability/MAL-2025-49350
+crates	rustdecimal		MAL-2022-1	https://osv.dev/vulnerability/MAL-2022-1
+crates	semantic-search-client	99.0.1	MAL-2026-3102	https://osv.dev/vulnerability/MAL-2026-3102
+crates	sharpnes		MAL-2026-17713	https://osv.dev/vulnerability/MAL-2026-17713
+crates	supertag	99.1.1	MAL-2026-3129	https://osv.dev/vulnerability/MAL-2026-3129
+crates	tinymember		MAL-2026-14340	https://osv.dev/vulnerability/MAL-2026-14340
+go	entiergo.org/merkletree-basic		MAL-2026-21125	https://osv.dev/vulnerability/MAL-2026-21125
+go	github.com/BufferZoneCorp/config-loader		MAL-2026-3620	https://osv.dev/vulnerability/MAL-2026-3620
+go	github.com/BufferZoneCorp/go-envconfig		MAL-2026-3621	https://osv.dev/vulnerability/MAL-2026-3621
+go	github.com/BufferZoneCorp/go-metrics-sdk		MAL-2026-3622	https://osv.dev/vulnerability/MAL-2026-3622
+go	github.com/BufferZoneCorp/go-retryablehttp		MAL-2026-3623	https://osv.dev/vulnerability/MAL-2026-3623
+go	github.com/BufferZoneCorp/go-stdlib-ext		MAL-2026-3624	https://osv.dev/vulnerability/MAL-2026-3624
+go	github.com/BufferZoneCorp/go-stdlog		MAL-2026-3625	https://osv.dev/vulnerability/MAL-2026-3625
+go	github.com/BufferZoneCorp/go-weather-sdk		MAL-2026-3626	https://osv.dev/vulnerability/MAL-2026-3626
+go	github.com/BufferZoneCorp/grpc-client		MAL-2026-3627	https://osv.dev/vulnerability/MAL-2026-3627
+go	github.com/BufferZoneCorp/log-core		MAL-2026-3628	https://osv.dev/vulnerability/MAL-2026-3628
+go	github.com/BufferZoneCorp/net-helper		MAL-2026-3629	https://osv.dev/vulnerability/MAL-2026-3629
+go	github.com/belatedplanet/hypert		MAL-2025-2544	https://osv.dev/vulnerability/MAL-2025-2544
+go	github.com/boltdb-go/bolt		MAL-2025-2545	https://osv.dev/vulnerability/MAL-2025-2545
+go	github.com/dimetro-only/slv		MAL-2026-21954	https://osv.dev/vulnerability/MAL-2026-21954
+go	github.com/etherdev12/go-rpc		MAL-2026-21955	https://osv.dev/vulnerability/MAL-2026-21955
+go	github.com/jack8960/guuidx		MAL-2026-21956	https://osv.dev/vulnerability/MAL-2026-21956
+go	github.com/ornatedoctrin/layout		MAL-2025-2546	https://osv.dev/vulnerability/MAL-2025-2546
+go	github.com/shadowybulk/hypert		MAL-2025-2547	https://osv.dev/vulnerability/MAL-2025-2547
+go	github.com/shallowmulti/hypert		MAL-2025-2548	https://osv.dev/vulnerability/MAL-2025-2548
+go	github.com/thankfulmai/hypert		MAL-2025-2549	https://osv.dev/vulnerability/MAL-2025-2549
+go	github.com/utilizedsun/layout		MAL-2025-2550	https://osv.dev/vulnerability/MAL-2025-2550
+go	github.com/vainreboot/layout		MAL-2025-2551	https://osv.dev/vulnerability/MAL-2025-2551
+go	github.com/zannbryan-lab/go-sdk		MAL-2026-21820	https://osv.dev/vulnerability/MAL-2026-21820
+go	gocommunity.io/orderedbtree		MAL-2026-17453	https://osv.dev/vulnerability/MAL-2026-17453
+go	gogets.dev/btreex		MAL-2026-17454	https://osv.dev/vulnerability/MAL-2026-17454
+rubygems	1-as-identity_function	1.0.1	MAL-2024-6265	https://osv.dev/vulnerability/MAL-2024-6265
+rubygems	1-as_identity_function	1.0.1	MAL-2024-6266	https://osv.dev/vulnerability/MAL-2024-6266
+rubygems	37_pieces-of-flair	0.0.1	MAL-2024-6267	https://osv.dev/vulnerability/MAL-2024-6267
+rubygems	3months-staff-schedule	0.0.3	MAL-2024-6268	https://osv.dev/vulnerability/MAL-2024-6268
+rubygems	3months-staff_schedule	0.0.3	MAL-2024-6269	https://osv.dev/vulnerability/MAL-2024-6269
+rubygems	3scale-client	2.11.0	MAL-2024-6270	https://osv.dev/vulnerability/MAL-2024-6270
+rubygems	3scale-time-range	0.3.0	MAL-2024-6271	https://osv.dev/vulnerability/MAL-2024-6271
+rubygems	3scale-time_range	0.3.0	MAL-2024-6272	https://osv.dev/vulnerability/MAL-2024-6272
+rubygems	99designs_tasks	0.0.7	MAL-2024-6273	https://osv.dev/vulnerability/MAL-2024-6273
+rubygems	a-special-day	0.0.2	MAL-2024-6274	https://osv.dev/vulnerability/MAL-2024-6274
+rubygems	a-special_day	0.0.2	MAL-2024-6275	https://osv.dev/vulnerability/MAL-2024-6275
+rubygems	a-stupid-test_gem	0.0.2	MAL-2024-6276	https://osv.dev/vulnerability/MAL-2024-6276
+rubygems	a-stupid_test_gem	0.0.2	MAL-2024-6277	https://osv.dev/vulnerability/MAL-2024-6277
+rubygems	a00_arcguide	0.0.1	MAL-2026-7468	https://osv.dev/vulnerability/MAL-2026-7468
+rubygems	a0a_arcgraph	0.0.1	MAL-2026-7469	https://osv.dev/vulnerability/MAL-2026-7469
+rubygems	a0a_arcgraph	0.0.2	MAL-2026-7469	https://osv.dev/vulnerability/MAL-2026-7469
+rubygems	a0a_arcgraph	0.0.3	MAL-2026-7469	https://osv.dev/vulnerability/MAL-2026-7469
+rubygems	a0a_arcgraph	0.0.4	MAL-2026-7469	https://osv.dev/vulnerability/MAL-2026-7469
+rubygems	a1330ks-bmi	0.0.1	MAL-2024-6278	https://osv.dev/vulnerability/MAL-2024-6278
+rubygems	a1408nw-Ounennhei	2.1.3	MAL-2024-6279	https://osv.dev/vulnerability/MAL-2024-6279
+rubygems	a1409yo-health	0.0.2	MAL-2024-6280	https://osv.dev/vulnerability/MAL-2024-6280
+rubygems	a1412tk-bmi	0.0.3	MAL-2024-6281	https://osv.dev/vulnerability/MAL-2024-6281
+rubygems	a1420ks-bmi	0.1.1	MAL-2024-6282	https://osv.dev/vulnerability/MAL-2024-6282
+rubygems	a1426kt-prime-number	0.0.7	MAL-2024-6283	https://osv.dev/vulnerability/MAL-2024-6283
+rubygems	a1426kt-prime_number	0.0.7	MAL-2024-6284	https://osv.dev/vulnerability/MAL-2024-6284
+rubygems	a1436mm-age	0.0.3	MAL-2024-6285	https://osv.dev/vulnerability/MAL-2024-6285
+rubygems	a1437ky-bmi3	0.0.1	MAL-2024-6286	https://osv.dev/vulnerability/MAL-2024-6286
+rubygems	a1439ty-bmiV3	0.0.3	MAL-2024-6287	https://osv.dev/vulnerability/MAL-2024-6287
+rubygems	a1447ll-hpbd	1.0.1	MAL-2024-6288	https://osv.dev/vulnerability/MAL-2024-6288
+rubygems	a1447ll-mini_test	0.1.0	MAL-2024-6289	https://osv.dev/vulnerability/MAL-2024-6289
+rubygems	a1447ll-test	0.0.1	MAL-2024-6290	https://osv.dev/vulnerability/MAL-2024-6290
+rubygems	a14z6ch-elapsed-days	0.0.5	MAL-2024-6291	https://osv.dev/vulnerability/MAL-2024-6291
+rubygems	a14z6ch-elapsed_days	0.0.5	MAL-2024-6292	https://osv.dev/vulnerability/MAL-2024-6292
+rubygems	a1501da-birthday	0.1.0	MAL-2024-6293	https://osv.dev/vulnerability/MAL-2024-6293
+rubygems	a1508ki-ika	0.1.0	MAL-2024-6294	https://osv.dev/vulnerability/MAL-2024-6294
+rubygems	a1510jy-bmi	0.1.0	MAL-2024-6295	https://osv.dev/vulnerability/MAL-2024-6295
+rubygems	a1520mk-exercise4	0.1.5	MAL-2024-6296	https://osv.dev/vulnerability/MAL-2024-6296
+rubygems	a1521hk-age	0.1.1	MAL-2024-6297	https://osv.dev/vulnerability/MAL-2024-6297
+rubygems	a1521hk-minitest-practice	0.1.0	MAL-2024-6298	https://osv.dev/vulnerability/MAL-2024-6298
+rubygems	a1521hk-minitest_practice	0.1.0	MAL-2024-6299	https://osv.dev/vulnerability/MAL-2024-6299
+rubygems	a1535yt-gem	0.1.0	MAL-2024-6300	https://osv.dev/vulnerability/MAL-2024-6300
+rubygems	a1539kh-calculator	0.1.9	MAL-2024-6301	https://osv.dev/vulnerability/MAL-2024-6301
+rubygems	a1548sy-yamamoto	0.1.0	MAL-2024-6302	https://osv.dev/vulnerability/MAL-2024-6302
+rubygems	a15666011-konagayoshi	0.1.0	MAL-2024-6303	https://osv.dev/vulnerability/MAL-2024-6303
+rubygems	a15745105-ichinoki	0.4.4	MAL-2024-6304	https://osv.dev/vulnerability/MAL-2024-6304
+rubygems	a15745105-ichinokii	0.1.7	MAL-2024-6305	https://osv.dev/vulnerability/MAL-2024-6305
+rubygems	a15z7kn-niitsuma_2016_gem	0.1.0	MAL-2024-6306	https://osv.dev/vulnerability/MAL-2024-6306
+rubygems	a15z8my-name	0.1.0	MAL-2024-6307	https://osv.dev/vulnerability/MAL-2024-6307
+rubygems	a1616ts-gem	0.1.0	MAL-2024-6308	https://osv.dev/vulnerability/MAL-2024-6308
+rubygems	a1624-bmi	0.1.0	MAL-2024-6309	https://osv.dev/vulnerability/MAL-2024-6309
+nuget	2CaptcһaAPІ	1.10.1	MAL-2024-3991	https://osv.dev/vulnerability/MAL-2024-3991
+nuget	2Cаptcha.API	1.10.2	MAL-2024-3992	https://osv.dev/vulnerability/MAL-2024-3992
+nuget	3rugfbe8rivferiuv	5.0.2	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	5.0.3	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	5.0.4	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	5.0.5	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	5.0.6	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	5.0.7	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	5.0.8	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	5.1.0	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	5.1.1	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	5.1.2	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	3rugfbe8rivferiuv	6.0.1	MAL-2026-1882	https://osv.dev/vulnerability/MAL-2026-1882
+nuget	86666757657658	2.6.8	MAL-2024-3993	https://osv.dev/vulnerability/MAL-2024-3993
+nuget	866667576576582	2.6.8	MAL-2024-3994	https://osv.dev/vulnerability/MAL-2024-3994
+nuget	8y234rtv8yvf	1.0.0	MAL-2026-1883	https://osv.dev/vulnerability/MAL-2026-1883
+nuget	AdamsLair.Duality.Core	3.2.2	MAL-2024-3995	https://osv.dev/vulnerability/MAL-2024-3995
+nuget	AdamsLair.Duality.Editor.Net	3.1.9	MAL-2024-3996	https://osv.dev/vulnerability/MAL-2024-3996
+nuget	AeroWizard.Net	2.3.1	MAL-2024-3997	https://osv.dev/vulnerability/MAL-2024-3997
+nuget	AlgoTrading.Net	1.0.15	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.16	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.17	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.2	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.20	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.23	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.24	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.25	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.29	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.3	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.30	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.33	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.34	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.37	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.38	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.43	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.44	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.45	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.47	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.48	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.5	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.50	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.53	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.54	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.56	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.60	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.61	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.62	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.64	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.65	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+nuget	AlgoTrading.Net	1.0.66	MAL-2024-3999	https://osv.dev/vulnerability/MAL-2024-3999
+maven	io.github.leetcrunch:scribejava-core		MAL-2025-2552	https://osv.dev/vulnerability/MAL-2025-2552
+maven	org.mvnpm:posthog-node	4.18.1	MAL-2025-191470	https://osv.dev/vulnerability/MAL-2025-191470
+composer	intercom/intercom-php	5.0.2	MAL-2026-3637	https://osv.dev/vulnerability/MAL-2026-3637
