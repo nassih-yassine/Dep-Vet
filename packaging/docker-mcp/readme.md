@@ -14,7 +14,7 @@ work without project files. Lockfile and scanner tools need the project mounted
 into the container:
 
 ```sh
-docker run --rm -i -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:v1.9.0 mcp
+docker run --rm -i -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:v1.10.0 mcp
 ```
 
 MCP file paths are restricted to the working directory. The container still

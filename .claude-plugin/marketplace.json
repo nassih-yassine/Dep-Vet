@@ -7,7 +7,7 @@
       "name": "dep-vet",
       "source": "./",
       "description": "Vet dependencies before install, with evidence URLs and an agent skill.",
-      "version": "1.9.0",
+      "version": "1.10.0",
       "category": "security",
       "tags": ["security", "dependencies", "supply-chain", "mcp"]
     }

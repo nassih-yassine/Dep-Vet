@@ -86,3 +86,61 @@ declined.
 By contributing you agree that your contribution is licensed under the
 project's MIT license, and that you will follow the
 [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Development
+
+The commands live in [Set up](#set-up) and [Checks](#checks); this section
+covers the rest of the tooling.
+
+The standalone `fuzz/` crate is a separate Cargo workspace (not built by normal
+`cargo test`) and uses a narrow optional `fuzz-api` feature. With a nightly
+toolchain and `cargo-fuzz`, run a target from that directory:
+
+```sh
+cd fuzz
+cargo fuzz run lockfile_parse -- -max_total_time=600 -max_len=65536
+```
+
+See `fuzz/README.md` for all nine targets and the committed seed corpus. The
+weekly `fuzz` workflow is non-required and uploads crash artifacts on failure.
+
+The tracked hooks in `.githooks/` are enabled once per clone (see
+[Set up](#set-up)): `pre-commit` vets staged lockfiles (`lock --base HEAD`; full
+`audit` for a newly added file; blocks on exit 2/3). `pre-push` runs fmt, clippy,
+the full test suite, then the workflow and MCP self-scans.
+
+The CI `dogfood` job runs `dep-vet audit Cargo.lock`, scans every hand-written
+workflow, and scans the MCP configs on every push. The generated `release.yml`
+is printed to the step summary instead of failing the job.
+
+### File layout
+
+| File | Owns |
+|---|---|
+| `src/cli.rs` | clap surface |
+| `src/model.rs` | specs, severity, findings, reports |
+| `src/signals/` | the pure rule set: metadata in, findings out |
+| `src/lockfile.rs` | lockfile parsing, git-ref diff, Maven tree text |
+| `src/plan.rs`, `src/maven_plan.rs` | npm and Maven tree resolution |
+| `src/registry.rs`, `src/pypi.rs`, `src/crates.rs` | npm, PyPI, crates.io clients |
+| `src/go.rs`, `src/jsr.rs`, `src/rubygems.rs`, `src/nuget.rs`, `src/maven.rs`, `src/composer.rs`, `src/pubdev.rs` | other ecosystem clients |
+| `src/osv.rs`, `src/exploit.rs` | advisories, EPSS, CISA KEV |
+| `src/scorecard.rs`, `src/license.rs` | repository score, SPDX normalisation |
+| `src/archive/`, `src/rules.rs`, `src/inspect.rs` | bounded archive extraction, source rules, release diff |
+| `src/guard.rs`, `src/intent.rs`, `src/hook/`, `src/mcp.rs` | agent and CI surfaces |
+| `src/workflows.rs`, `src/mcp_config.rs` | workflow and MCP config scans |
+| `src/sbom.rs`, `src/sarif.rs` | inventory and code-scanning output |
+| `src/http.rs`, `src/cache.rs`, `src/netpolicy.rs` | HTTP policy, cache, outbound URL checks |
+| `src/fuzz_api.rs`, `fuzz/` | pure fuzz entry points and the standalone fuzz workspace |
+| `src/report.rs`, `src/progress.rs` | rendering and the stderr progress bar |
+
+## Roadmap
+
+Maven version ranges and `LATEST`/`RELEASE` resolution, and JDK-based profile
+activation (a JVM is not present). Those are the only unbuilt features; the
+limits tables describe what registries publish, not missing work.
+
+What is built and what is next lives in the
+[wiki roadmap](https://github.com/nassih-yassine/Dep-Vet/wiki/Roadmap). Bugs and
+feature requests go to the
+[issue tracker](https://github.com/nassih-yassine/Dep-Vet/issues).

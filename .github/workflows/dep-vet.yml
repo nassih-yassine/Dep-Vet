@@ -4,7 +4,7 @@ name: dep-vet
 #
 #   jobs:
 #     dep-vet:
-#       uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.9.0
+#       uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.10.0
 #       permissions:
 #         contents: read
 #         pull-requests: write
@@ -33,7 +33,7 @@ on:
       ref:
         description: Dep-Vet release tag or branch (a tag is what makes `uses:` pinning meaningful)
         type: string
-        default: v1.9.0
+        default: v1.10.0
       upload_sarif:
         description: 'Upload SARIF to GitHub code scanning (needs `security-events: write` from the caller)'
         type: boolean
