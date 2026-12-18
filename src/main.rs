@@ -487,7 +487,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             // A lockfile in the current project is the same trusted-name list
             // the lock command uses; without one, the seed list stands alone.
             let local = local_candidates(cli);
-            let mut report = auditor.audit_npm(&spec, &local, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Npm, &spec, &local, now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
@@ -694,56 +694,56 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
 
         Command::Composer { package, json } => {
             let spec = PackageSpec::parse_composer(package)?;
-            let mut report = auditor.audit_composer(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Composer, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Maven { package, json } => {
             let spec = PackageSpec::parse_maven(package)?;
-            let mut report = auditor.audit_maven(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Maven, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Nuget { package, json } => {
             let spec = PackageSpec::parse_nuget(package)?;
-            let mut report = auditor.audit_nuget(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::NuGet, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Pub { package, json } => {
             let spec = PackageSpec::parse_pub(package)?;
-            let mut report = auditor.audit_pub(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Pub, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Gem { package, json } => {
             let spec = PackageSpec::parse_gem(package)?;
-            let mut report = auditor.audit_gem(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::RubyGems, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Jsr { package, json } => {
             let spec = PackageSpec::parse_jsr(package)?;
-            let mut report = auditor.audit_jsr(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Jsr, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Go { package, json } => {
             let spec = PackageSpec::parse_go(package)?;
-            let mut report = auditor.audit_go(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Go, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Crates { package, json } => {
             let spec = PackageSpec::parse_crates(package)?;
-            let mut report = auditor.audit_crates(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::CratesIo, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
@@ -751,7 +751,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
         Command::Pypi { package, json } => {
             let spec = PackageSpec::parse_pypi(package)?;
             // PyPI has no lockfile parser yet, so only the seed list applies.
-            let mut report = auditor.audit_pypi(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Pypi, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }

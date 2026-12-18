@@ -11,7 +11,7 @@ use crate::http::HttpClient;
 use crate::jsr::{JsrClient, JsrError};
 use crate::maven::{MavenClient, MavenError};
 use crate::memo::LookupMemo;
-use crate::model::{Ecosystem, PackageReport, PackageSpec, Profile};
+use crate::model::{Ecosystem, PackageReport, PackageSpec};
 use crate::nuget::{NugetClient, NugetError};
 use crate::osv::{AdvisoryList, OsvClient, OsvQuery};
 use crate::pubdev::{PubDevClient, PubDevError};
@@ -128,43 +128,73 @@ impl Auditor {
         crate::plan::plan_manifest(&self.registry, manifest, jobs)
     }
 
-    pub fn audit_npm(
+    fn registry(&self, ecosystem: Ecosystem) -> &dyn EcosystemRegistry {
+        match ecosystem {
+            Ecosystem::Npm => &self.registry,
+            Ecosystem::Pypi => &self.pypi,
+            Ecosystem::CratesIo => &self.crates,
+            Ecosystem::Go => &self.go,
+            Ecosystem::Jsr => &self.jsr,
+            Ecosystem::RubyGems => &self.gems,
+            Ecosystem::NuGet => &self.nuget,
+            Ecosystem::Maven => &self.maven,
+            Ecosystem::Composer => &self.composer,
+            Ecosystem::Pub => &self.pubdev,
+        }
+    }
+
+    /// One audit path for every ecosystem. The registry supplies metadata,
+    /// `Profile` decides which optional phases run, and the signal layer owns
+    /// the verdict. `pre` carries batch lookups already performed.
+    pub fn audit(
         &self,
+        ecosystem: Ecosystem,
         spec: &PackageSpec,
         local: &[String],
         now: i64,
         pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, RegistryError> {
-        let mut meta = self.registry.fetch(spec)?;
+    ) -> Result<PackageReport, RegistryFetchError> {
+        let profile = ecosystem.profile();
+        let registry = self.registry(ecosystem);
+        let mut meta = registry.fetch(spec)?;
         self.attach_scorecard(&mut meta);
-        // One extra lookup only when the name resembles a popular one: compare
-        // the two download counts instead of trusting the generated seed.
-        if let Some(candidate) =
-            crate::signals::typosquat_candidate(&meta.name, Ecosystem::Npm, local)
-        {
-            meta.candidate_weekly_downloads = self.registry.weekly_downloads(&candidate);
-        }
-        let (downloads, advisories) = match pre {
-            Some(pre) => (pre.downloads, pre.advisories.cloned()),
-            // Advisories are best effort: a failure is reported as an INFO
-            // finding, never as "no known vulnerabilities".
-            None => (
-                self.registry.weekly_downloads(&meta.name),
-                self.osv
-                    .query(Ecosystem::Npm, &meta.name, &meta.version)
-                    .ok(),
-            ),
+        let effective_local = if ecosystem == Ecosystem::Npm {
+            local
+        } else {
+            &[]
         };
-        Ok(self.finish_report(signals::report_with_policy(
+        registry.after_fetch(&mut meta, effective_local);
+        let google_maven = ecosystem == Ecosystem::Maven && meta.review_url.is_some();
+        let downloads = if profile.downloads {
+            match pre {
+                Some(pre) => pre.downloads,
+                None => registry.weekly_downloads(&meta.name),
+            }
+        } else {
+            None
+        };
+        let advisories = if profile.advisories {
+            match pre {
+                Some(pre) => pre.advisories.cloned(),
+                None => self.osv.query(ecosystem, &meta.name, &meta.version).ok(),
+            }
+        } else {
+            None
+        };
+        let mut report = signals::report_with_policy(
             meta,
-            Ecosystem::Npm,
+            ecosystem,
             downloads,
             advisories.as_ref(),
-            local,
-            Profile::NPM,
+            effective_local,
+            profile,
             now,
             &self.policy,
-        )))
+        );
+        if google_maven {
+            report.findings.push(signals::advisory_coverage_partial());
+        }
+        Ok(self.finish_report(report))
     }
 
     /// Advisory lists for a whole tree, in package order. JSR has no advisory
@@ -212,247 +242,122 @@ impl Auditor {
         let counts = self.registry.weekly_downloads_many(&names);
         names.iter().map(|name| counts.get(name).copied()).collect()
     }
+}
 
-    pub fn audit_composer(
-        &self,
-        spec: &PackageSpec,
-        now: i64,
-        pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, ComposerError> {
-        let mut meta = self.composer.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
-        let advisories = match pre {
-            Some(pre) => pre.advisories.cloned(),
-            None => self
-                .osv
-                .query(Ecosystem::Composer, &meta.name, &meta.version)
-                .ok(),
-        };
-        Ok(self.finish_report(signals::report_with_policy(
-            meta,
-            Ecosystem::Composer,
-            None,
-            advisories.as_ref(),
-            &[],
-            Profile::COMPOSER,
-            now,
-            &self.policy,
-        )))
+/// One registry operation shared by every ecosystem client. Existing
+/// per-client inherent `fetch` methods and error types stay intact for
+/// focused unit tests.
+pub trait EcosystemRegistry {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError>;
+
+    fn weekly_downloads(&self, _name: &str) -> Option<u64> {
+        None
     }
 
-    pub fn audit_pub(
-        &self,
-        spec: &PackageSpec,
-        now: i64,
-        pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, PubDevError> {
-        let mut meta = self.pubdev.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
-        let advisories = match pre {
-            Some(pre) => pre.advisories.cloned(),
-            None => self
-                .osv
-                .query(Ecosystem::Pub, &meta.name, &meta.version)
-                .ok(),
-        };
-        Ok(self.finish_report(signals::report_with_policy(
-            meta,
-            Ecosystem::Pub,
-            None,
-            advisories.as_ref(),
-            &[],
-            Profile::PUB,
-            now,
-            &self.policy,
-        )))
-    }
+    fn after_fetch(&self, _meta: &mut PackageMeta, _local: &[String]) {}
+}
 
-    pub fn audit_maven(
-        &self,
-        spec: &PackageSpec,
-        now: i64,
-        pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, MavenError> {
-        let mut meta = self.maven.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
-        // A review override means the package came from Google Maven, which
-        // OSV's Maven index does not cover.
-        let google_maven = meta.review_url.is_some();
-        let advisories = match pre {
-            Some(pre) => pre.advisories.cloned(),
-            None => self
-                .osv
-                .query(Ecosystem::Maven, &meta.name, &meta.version)
-                .ok(),
-        };
-        let mut report = signals::report_with_policy(
-            meta,
-            Ecosystem::Maven,
-            None,
-            advisories.as_ref(),
-            &[],
-            Profile::MAVEN,
-            now,
-            &self.policy,
-        );
-        if google_maven {
-            report.findings.push(signals::advisory_coverage_partial());
+#[derive(Debug)]
+pub enum RegistryFetchError {
+    Npm(RegistryError),
+    Pypi(PypiError),
+    Crates(CratesError),
+    Go(GoError),
+    Jsr(JsrError),
+    RubyGems(GemError),
+    NuGet(NugetError),
+    Maven(MavenError),
+    Composer(ComposerError),
+    Pub(PubDevError),
+}
+
+impl std::fmt::Display for RegistryFetchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Npm(error) => error.fmt(formatter),
+            Self::Pypi(error) => error.fmt(formatter),
+            Self::Crates(error) => error.fmt(formatter),
+            Self::Go(error) => error.fmt(formatter),
+            Self::Jsr(error) => error.fmt(formatter),
+            Self::RubyGems(error) => error.fmt(formatter),
+            Self::NuGet(error) => error.fmt(formatter),
+            Self::Maven(error) => error.fmt(formatter),
+            Self::Composer(error) => error.fmt(formatter),
+            Self::Pub(error) => error.fmt(formatter),
         }
-        Ok(self.finish_report(report))
+    }
+}
+
+impl std::error::Error for RegistryFetchError {}
+
+impl EcosystemRegistry for RegistryClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        RegistryClient::fetch(self, spec).map_err(RegistryFetchError::Npm)
     }
 
-    pub fn audit_nuget(
-        &self,
-        spec: &PackageSpec,
-        now: i64,
-        pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, NugetError> {
-        let mut meta = self.nuget.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
-        let advisories = match pre {
-            Some(pre) => pre.advisories.cloned(),
-            None => self
-                .osv
-                .query(Ecosystem::NuGet, &meta.name, &meta.version)
-                .ok(),
-        };
-        Ok(self.finish_report(signals::report_with_policy(
-            meta,
-            Ecosystem::NuGet,
-            None,
-            advisories.as_ref(),
-            &[],
-            Profile::NUGET,
-            now,
-            &self.policy,
-        )))
+    fn weekly_downloads(&self, name: &str) -> Option<u64> {
+        RegistryClient::weekly_downloads(self, name)
     }
 
-    pub fn audit_gem(
-        &self,
-        spec: &PackageSpec,
-        now: i64,
-        pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, GemError> {
-        let mut meta = self.gems.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
-        let advisories = match pre {
-            Some(pre) => pre.advisories.cloned(),
-            None => self
-                .osv
-                .query(Ecosystem::RubyGems, &meta.name, &meta.version)
-                .ok(),
-        };
-        Ok(self.finish_report(signals::report_with_policy(
-            meta,
-            Ecosystem::RubyGems,
-            None,
-            advisories.as_ref(),
-            &[],
-            Profile::RUBYGEMS,
-            now,
-            &self.policy,
-        )))
+    fn after_fetch(&self, meta: &mut PackageMeta, local: &[String]) {
+        if let Some(candidate) =
+            crate::signals::typosquat_candidate(&meta.name, Ecosystem::Npm, local)
+        {
+            meta.candidate_weekly_downloads = RegistryClient::weekly_downloads(self, &candidate);
+        }
     }
+}
 
-    pub fn audit_jsr(
-        &self,
-        spec: &PackageSpec,
-        now: i64,
-        _pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, JsrError> {
-        let mut meta = self.jsr.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
-        Ok(self.finish_report(signals::report_with_policy(
-            meta,
-            Ecosystem::Jsr,
-            None,
-            None,
-            &[],
-            Profile::JSR,
-            now,
-            &self.policy,
-        )))
+impl EcosystemRegistry for PypiClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        PypiClient::fetch(self, spec).map_err(RegistryFetchError::Pypi)
     }
+}
 
-    pub fn audit_go(
-        &self,
-        spec: &PackageSpec,
-        now: i64,
-        pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, GoError> {
-        let mut meta = self.go.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
-        let advisories = match pre {
-            Some(pre) => pre.advisories.cloned(),
-            None => self
-                .osv
-                .query(Ecosystem::Go, &meta.name, &meta.version)
-                .ok(),
-        };
-        Ok(self.finish_report(signals::report_with_policy(
-            meta,
-            Ecosystem::Go,
-            None,
-            advisories.as_ref(),
-            &[],
-            Profile::GO,
-            now,
-            &self.policy,
-        )))
+impl EcosystemRegistry for CratesClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        CratesClient::fetch(self, spec).map_err(RegistryFetchError::Crates)
     }
+}
 
-    pub fn audit_crates(
-        &self,
-        spec: &PackageSpec,
-        now: i64,
-        pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, CratesError> {
-        let mut meta = self.crates.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
-        let advisories = match pre {
-            Some(pre) => pre.advisories.cloned(),
-            None => self
-                .osv
-                .query(Ecosystem::CratesIo, &meta.name, &meta.version)
-                .ok(),
-        };
-        Ok(self.finish_report(signals::report_with_policy(
-            meta,
-            Ecosystem::CratesIo,
-            None,
-            advisories.as_ref(),
-            &[],
-            Profile::CRATES,
-            now,
-            &self.policy,
-        )))
+impl EcosystemRegistry for GoClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        GoClient::fetch(self, spec).map_err(RegistryFetchError::Go)
     }
+}
 
-    pub fn audit_pypi(
-        &self,
-        spec: &PackageSpec,
-        now: i64,
-        pre: Option<Pre<'_>>,
-    ) -> Result<PackageReport, PypiError> {
-        let mut meta = self.pypi.fetch(spec)?;
-        self.attach_scorecard(&mut meta);
-        let advisories = match pre {
-            Some(pre) => pre.advisories.cloned(),
-            None => self
-                .osv
-                .query(Ecosystem::Pypi, &meta.name, &meta.version)
-                .ok(),
-        };
-        Ok(self.finish_report(signals::report_with_policy(
-            meta,
-            Ecosystem::Pypi,
-            None,
-            advisories.as_ref(),
-            &[],
-            Profile::PYPI,
-            now,
-            &self.policy,
-        )))
+impl EcosystemRegistry for JsrClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        JsrClient::fetch(self, spec).map_err(RegistryFetchError::Jsr)
+    }
+}
+
+impl EcosystemRegistry for GemClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        GemClient::fetch(self, spec).map_err(RegistryFetchError::RubyGems)
+    }
+}
+
+impl EcosystemRegistry for NugetClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        NugetClient::fetch(self, spec).map_err(RegistryFetchError::NuGet)
+    }
+}
+
+impl EcosystemRegistry for MavenClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        MavenClient::fetch(self, spec).map_err(RegistryFetchError::Maven)
+    }
+}
+
+impl EcosystemRegistry for ComposerClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        ComposerClient::fetch(self, spec).map_err(RegistryFetchError::Composer)
+    }
+}
+
+impl EcosystemRegistry for PubDevClient {
+    fn fetch(&self, spec: &PackageSpec) -> Result<PackageMeta, RegistryFetchError> {
+        PubDevClient::fetch(self, spec).map_err(RegistryFetchError::Pub)
     }
 }
