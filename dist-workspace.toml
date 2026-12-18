@@ -9,6 +9,10 @@ cargo-dist-version = "0.34.0"
 # permissions and action version comments. Regenerate only when upgrading dist,
 # and reapply those edits.
 allow-dirty = ["ci"]
+# Release CI runs only for version tags. PR-only `dist plan` runs cannot gate a
+# merge without being required checks, and each one wakes the downstream
+# workflow_run publishers (mcp-registry, npm, docker, ...) for no release.
+pr-run-mode = "skip"
 # CI backends to support
 ci = "github"
 # The installers to generate for each app

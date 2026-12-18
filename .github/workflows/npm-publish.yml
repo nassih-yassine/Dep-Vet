@@ -19,6 +19,7 @@ jobs:
   publish:
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: npm-publish
     env:
       # Trusted publishing only. A long-lived NPM_TOKEN is deliberately not

@@ -8,6 +8,12 @@ on:
   # start other workflows, so refresh-popular.yml dispatches this one.
   workflow_dispatch:
 
+concurrency:
+  # A newer push supersedes the previous PR run. Pushes and dispatches get a
+  # unique run id, so they are never cancelled by this rule.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -18,6 +24,7 @@ jobs:
     # reviewed exception goes in .depvet.toml with a reason.
     if: github.event_name != 'pull_request' || github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -79,6 +86,46 @@ jobs:
       - name: Scan this repository's MCP configs
         run: cargo run --quiet --locked -- mcp-config
 
+  # Platform-independent checks run once on Linux, in parallel with the OS
+  # test matrix. Keeping the cargo tool builds cached removes ~3 minutes from
+  # every PR.
+  checks:
+    name: checks
+    if: github.event_name != 'pull_request' || github.actor != 'github-actions[bot]'
+    needs: [dogfood]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Cache advisory and licence tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo-tools
+          key: cargo-tools-${{ runner.os }}-audit-0.23.0-deny-0.22.1
+
+      - name: Audit crate advisories
+        run: |
+          if [ ! -x "$HOME/.cargo-tools/bin/cargo-audit" ]; then
+            cargo install cargo-audit --version 0.23.0 --locked --quiet \
+              --root "$HOME/.cargo-tools"
+          fi
+          PATH="$HOME/.cargo-tools/bin:$PATH" cargo audit
+
+      - name: Deny bad licences, sources, and bans
+        run: |
+          if [ ! -x "$HOME/.cargo-tools/bin/cargo-deny" ]; then
+            cargo install cargo-deny --version 0.22.1 --locked --quiet \
+              --root "$HOME/.cargo-tools"
+          fi
+          PATH="$HOME/.cargo-tools/bin:$PATH" cargo deny check
+
   test:
     # PRs opened by GITHUB_TOKEN need a human approval to run their
     # pull_request workflow, which blocks auto-merge. Skip that duplicate; the
@@ -92,30 +139,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      # Formatting, linting, and advisories are platform-independent; running
-      # them once keeps the matrix focused on behaviour differences.
-      - name: Format
-        if: runner.os == 'Linux'
-        run: cargo fmt --all -- --check
-
-      - name: Lint
-        if: runner.os == 'Linux'
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Audit crate advisories
-        if: runner.os == 'Linux'
-        run: |
-          cargo install cargo-audit --version 0.23.0 --locked --quiet
-          cargo audit
-
-      - name: Deny bad licences, sources, and bans
-        if: runner.os == 'Linux'
-        run: |
-          cargo install cargo-deny --version 0.22.1 --locked --quiet
-          cargo deny check
 
       - name: Test
         run: cargo test --locked --all-targets
