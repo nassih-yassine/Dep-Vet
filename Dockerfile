@@ -4,9 +4,11 @@
 FROM rust:1.91-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33 AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+# Cargo refuses to parse a manifest with no source target, which makes
+# `cargo fetch` fail before the build layer can run.
+COPY src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo fetch --locked
-COPY src ./src
 COPY data ./data
 # `src/branding.rs` includes `assets/banner.txt` at compile time.
 COPY assets/banner.txt ./assets/banner.txt

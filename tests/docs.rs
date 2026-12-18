@@ -610,6 +610,15 @@ fn docker_and_catalog_copies_match_the_source_build() {
         !dockerfile.contains("COPY bin/"),
         "Dockerfile must not expect prebuilt binaries"
     );
+    assert!(
+        dockerfile.find("COPY src ./src") < dockerfile.find("cargo fetch --locked"),
+        "Dockerfile must copy src before cargo fetch so the manifest has a target"
+    );
+    assert_eq!(
+        dockerfile.matches("COPY src ./src").count(),
+        1,
+        "Dockerfile should copy src once before cargo fetch"
+    );
     let ignore = read(".dockerignore");
     for needle in ["target/", "target*/", "docs", ".git", "!assets/banner.txt"] {
         assert!(ignore.contains(needle), ".dockerignore missing {needle:?}");
