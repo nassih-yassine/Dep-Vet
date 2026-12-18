@@ -1287,6 +1287,38 @@ mod tests {
     }
 
     #[test]
+    fn version_before_package_advances_once_and_keeps_following_packages() {
+        let parsed = parse("cargo install --version 1.2.3 foo bar");
+        let intent = parsed
+            .intents
+            .iter()
+            .find(|intent| intent.ecosystem == Ecosystem::CratesIo)
+            .unwrap_or_else(|| panic!("{parsed:?}"));
+        let names: Vec<(&str, Option<&str>)> = intent
+            .specs
+            .iter()
+            .map(|spec| (spec.name.as_str(), spec.version.as_deref()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("foo", Some("1.2.3")), ("bar", None)],
+            "{parsed:?}"
+        );
+    }
+
+    #[test]
+    fn npm_install_with_packages_is_not_a_lockfile_intent() {
+        let parsed = parse("npm install express");
+        let intent = parsed
+            .intents
+            .iter()
+            .find(|intent| intent.ecosystem == Ecosystem::Npm)
+            .unwrap_or_else(|| panic!("{parsed:?}"));
+        assert_eq!(intent.kind, IntentKind::Install);
+        assert_eq!(intent.lockfile, None);
+    }
+
+    #[test]
     fn empty_and_garbage_inputs_do_not_panic() {
         for command in ["", "   ", ";;;", "\u{0}\u{1}\u{2}", "npm"] {
             let _ = parse(command);
