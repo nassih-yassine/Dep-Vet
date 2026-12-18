@@ -884,19 +884,21 @@ def _read_pipe(stream, bucket: list[bytes]) -> None:
         bucket.append(b"")
 
 
-def _kill_process(process: subprocess.Popen[bytes], sig: int) -> None:
+def _kill_process(process: subprocess.Popen[bytes], *, force: bool = False) -> None:
     """Signal the process group where supported, else the child process."""
     killpg = getattr(os, "killpg", None)
     if killpg is not None:
-        try:
-            killpg(process.pid, sig)
-            return
-        except OSError:
-            pass
-    if sig == signal.SIGTERM:
-        process.terminate()
-    else:
+        sig = getattr(signal, "SIGKILL" if force else "SIGTERM", None)
+        if sig is not None:
+            try:
+                killpg(process.pid, sig)
+                return
+            except OSError:
+                pass
+    if force:
         process.kill()
+    else:
+        process.terminate()
 
 
 def run_command(
@@ -936,7 +938,7 @@ def run_command(
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        _kill_process(process, signal.SIGKILL)
+        _kill_process(process, force=True)
         process.wait()
     out_thread.join(timeout=2)
     err_thread.join(timeout=2)
@@ -1012,11 +1014,11 @@ def run_watch_interactive(
     if not changed and process.poll() is None:
         timed_out = True
     if process.poll() is None:
-        _kill_process(process, signal.SIGTERM)
+        _kill_process(process)
         try:
             process.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            _kill_process(process, signal.SIGKILL)
+            _kill_process(process, force=True)
             process.wait()
     elapsed = time.perf_counter() - started
     out = current()
