@@ -10,6 +10,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("cli_matrix", ROOT / "scripts" / "cli-matrix.py")
@@ -189,6 +190,18 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(timed_out)
         self.assertIsNone(code)
         self.assertLess(time.perf_counter() - started, 3.0)
+
+    def test_timeout_falls_back_when_killpg_is_unavailable(self):
+        with mock.patch.object(matrix.os, "killpg", None, create=True):
+            code, _, _, _, timed_out = matrix.run_command(
+                pathlib.Path(matrix.sys.executable),
+                ["-c", "import time; time.sleep(5)"],
+                {},
+                pathlib.Path.cwd(),
+                0.2,
+            )
+        self.assertTrue(timed_out)
+        self.assertIsNone(code)
 
     def test_scenario_ids_are_unique(self):
         ids = [scenario.id for scenario in matrix.scens()]
