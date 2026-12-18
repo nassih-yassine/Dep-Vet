@@ -34,130 +34,9 @@ pub struct ParseOutcome {
     pub notes: Vec<String>,
 }
 
-/// Segment a command on `&&`, `||`, `;`, `|`, and newlines, outside quotes.
-fn segments(command: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut chars = command.chars().peekable();
-    while let Some(character) = chars.next() {
-        if escaped {
-            current.push(character);
-            escaped = false;
-            continue;
-        }
-        if character == '\\' {
-            escaped = true;
-            continue;
-        }
-        if let Some(open) = quote {
-            current.push(character);
-            if character == open {
-                quote = None;
-            }
-            continue;
-        }
-        match character {
-            '\'' | '"' => {
-                quote = Some(character);
-                current.push(character);
-            }
-            '#' if current.is_empty()
-                || current.chars().last().is_some_and(char::is_whitespace) =>
-            {
-                out.push(std::mem::take(&mut current));
-                for next in chars.by_ref() {
-                    if next == '\n' {
-                        break;
-                    }
-                }
-            }
-            '&' if chars.peek() == Some(&'&') => {
-                chars.next();
-                out.push(std::mem::take(&mut current));
-            }
-            '&' => out.push(std::mem::take(&mut current)),
-            '|' => {
-                if chars.peek() == Some(&'|') {
-                    chars.next();
-                }
-                out.push(std::mem::take(&mut current));
-            }
-            ';' | '\n' => out.push(std::mem::take(&mut current)),
-            '>' | '<' => {
-                // Drop the fd prefix and the redirection target.
-                while current.chars().last().is_some_and(|c| c.is_ascii_digit()) {
-                    current.pop();
-                }
-                while chars.peek().is_some_and(|next| next.is_whitespace()) {
-                    chars.next();
-                }
-                while let Some(next) = chars.peek().copied() {
-                    if next.is_whitespace() || matches!(next, '&' | '|' | ';' | '<' | '>') {
-                        break;
-                    }
-                    chars.next();
-                }
-            }
-            _ => current.push(character),
-        }
-    }
-    out.push(current);
-    out.into_iter()
-        .map(|segment| segment.trim().to_string())
-        .filter(|segment| !segment.is_empty())
-        .collect()
-}
-
-/// Split a segment into shell-ish words, removing quotes and backslash escapes.
+/// Split a segment into shell words, removing quotes and backslash escapes.
 fn words(segment: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut started = false;
-    for character in segment.chars() {
-        if escaped {
-            current.push(character);
-            escaped = false;
-            started = true;
-            continue;
-        }
-        if character == '\\' {
-            escaped = true;
-            continue;
-        }
-        if let Some(open) = quote {
-            if character == open {
-                quote = None;
-            } else {
-                current.push(character);
-            }
-            started = true;
-            continue;
-        }
-        match character {
-            '\'' | '"' => {
-                quote = Some(character);
-                started = true;
-            }
-            character if character.is_whitespace() => {
-                if started {
-                    out.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            _ => {
-                current.push(character);
-                started = true;
-            }
-        }
-    }
-    if started {
-        out.push(current);
-    }
-    out
+    crate::shell::words(segment)
 }
 
 fn spec(ecosystem: Ecosystem, raw: &str) -> Result<PackageSpec, String> {
@@ -575,21 +454,6 @@ fn program_name(token: &str) -> &str {
     name
 }
 
-/// Subshells are parsed as one segment, so the install inside `$(…)`,
-/// `` `…` ``, or `( … )` never becomes an intent. Note it instead of reading
-/// the command as "nothing to install".
-fn note_unparsed_subshells(command: &str, outcome: &mut ParseOutcome) {
-    for body in subshell_bodies(command) {
-        if !is_install_like(&body) {
-            continue;
-        }
-        let note = format!("subshell: install not parsed: {}", body.trim());
-        if !outcome.notes.contains(&note) {
-            outcome.notes.push(note);
-        }
-    }
-}
-
 fn is_install_like(segment: &str) -> bool {
     let tokens = words(segment);
     let manager = tokens
@@ -599,59 +463,6 @@ fn is_install_like(segment: &str) -> bool {
         .iter()
         .any(|token| VERBS.contains(&token.trim_matches(')')));
     manager && verb
-}
-
-/// Bodies of `$(…)`, backtick, and `( … )` constructs, outermost first.
-fn subshell_bodies(command: &str) -> Vec<String> {
-    let mut bodies = Vec::new();
-    let bytes = command.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'$' if bytes.get(index + 1) == Some(&b'(') => {
-                if let Some(end) = closing_paren(command, index + 2) {
-                    bodies.push(command[index + 2..end].to_string());
-                    index = end + 1;
-                    continue;
-                }
-            }
-            b'`' => {
-                if let Some(offset) = command[index + 1..].find('`') {
-                    let end = index + 1 + offset;
-                    bodies.push(command[index + 1..end].to_string());
-                    index = end + 1;
-                    continue;
-                }
-            }
-            b'(' => {
-                if let Some(end) = closing_paren(command, index + 1) {
-                    bodies.push(command[index + 1..end].to_string());
-                    index = end + 1;
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    bodies
-}
-
-fn closing_paren(command: &str, from: usize) -> Option<usize> {
-    let mut depth = 1;
-    for (offset, byte) in command[from..].bytes().enumerate() {
-        match byte {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(from + offset);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 fn handle_segment(segment: &str, depth: u8, outcome: &mut ParseOutcome) {
@@ -972,11 +783,27 @@ fn parse_depth(command: &str, depth: u8) -> ParseOutcome {
         ));
     }
     let command = command.replace("\\\n", " ").replace("\r\n", "\n");
-    note_unparsed_subshells(&command, &mut outcome);
-    for segment in segments(&command) {
-        handle_segment(&segment, depth, &mut outcome);
-    }
+    let parsed = crate::shell::parse(&command);
+    visit_commands(&parsed, depth, &mut outcome);
     outcome
+}
+
+fn visit_commands(commands: &[crate::shell::Command], depth: u8, outcome: &mut ParseOutcome) {
+    for command in commands {
+        handle_segment(&command.source, depth, outcome);
+        if depth < MAX_DEPTH {
+            visit_commands(&command.nested, depth + 1, outcome);
+        } else {
+            for nested in &command.nested {
+                if is_install_like(&nested.source) {
+                    let note = format!("subshell: install not parsed: {}", nested.source.trim());
+                    if !outcome.notes.contains(&note) {
+                        outcome.notes.push(note);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -992,6 +819,25 @@ mod tests {
                 .intents
                 .iter()
                 .all(|intent| intent.kind == IntentKind::Install)
+        );
+    }
+
+    #[test]
+    fn single_quoted_backslash_does_not_hide_install() {
+        let parsed = parse(r#"echo 'a\' ; npm i evil"#);
+        let install = parsed
+            .intents
+            .iter()
+            .find(|intent| intent.ecosystem == Ecosystem::Npm)
+            .unwrap_or_else(|| panic!("install must be parsed: {parsed:?}"));
+        assert_eq!(install.specs[0].name, "evil", "{parsed:?}");
+    }
+
+    #[test]
+    fn single_quotes_keep_backslash_literal() {
+        assert_eq!(
+            words(r#"echo 'a\'"#),
+            vec!["echo".to_string(), "a\\".to_string()]
         );
     }
 
@@ -1431,6 +1277,53 @@ mod tests {
                 "{command}: {parsed:?}"
             );
         }
+    }
+
+    #[test]
+    fn version_before_package_advances_once_and_keeps_following_packages() {
+        let parsed = parse("cargo install --version 1.2.3 foo bar");
+        let intent = parsed
+            .intents
+            .iter()
+            .find(|intent| intent.ecosystem == Ecosystem::CratesIo)
+            .unwrap_or_else(|| panic!("{parsed:?}"));
+        let names: Vec<(&str, Option<&str>)> = intent
+            .specs
+            .iter()
+            .map(|spec| (spec.name.as_str(), spec.version.as_deref()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("foo", Some("1.2.3")), ("bar", None)],
+            "{parsed:?}"
+        );
+    }
+
+    #[test]
+    fn npm_install_with_packages_is_not_a_lockfile_intent() {
+        let parsed = parse("npm install express");
+        let intent = parsed
+            .intents
+            .iter()
+            .find(|intent| intent.ecosystem == Ecosystem::Npm)
+            .unwrap_or_else(|| panic!("{parsed:?}"));
+        assert_eq!(intent.kind, IntentKind::Install);
+        assert_eq!(intent.lockfile, None);
+    }
+
+    #[test]
+    fn ephemeral_without_or_with_attached_package_does_not_overrun() {
+        let empty = parse("npx");
+        assert!(empty.intents.iter().all(|intent| intent.specs.is_empty()));
+        let attached = parse("npx -pevil");
+        let intent = attached
+            .intents
+            .iter()
+            .find(|intent| intent.kind == IntentKind::Ephemeral)
+            .unwrap_or_else(|| panic!("{attached:?}"));
+        assert_eq!(intent.specs[0].name, "evil", "{attached:?}");
+        let missing = parse("npx -p");
+        assert!(missing.intents.iter().all(|intent| intent.specs.is_empty()));
     }
 
     #[test]

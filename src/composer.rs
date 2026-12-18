@@ -34,10 +34,12 @@ pub struct ComposerClient {
 
 impl ComposerClient {
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let base = std::env::var("DEPVET_COMPOSER_BASE")
-            .unwrap_or_else(|_| DEFAULT_COMPOSER_BASE.to_string());
-        let packagist = std::env::var("DEPVET_PACKAGIST_BASE")
-            .unwrap_or_else(|_| DEFAULT_PACKAGIST_BASE.to_string());
+        let base = crate::settings::get()
+            .var("DEPVET_COMPOSER_BASE")
+            .unwrap_or_else(|| DEFAULT_COMPOSER_BASE.to_string());
+        let packagist = crate::settings::get()
+            .var("DEPVET_PACKAGIST_BASE")
+            .unwrap_or_else(|| DEFAULT_PACKAGIST_BASE.to_string());
         Self::with_bases(http, base, packagist)
     }
 

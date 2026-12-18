@@ -24,39 +24,9 @@ pub fn audit_intent(
     spec: &PackageSpec,
     now: i64,
 ) -> Result<PackageReport, String> {
-    let result: Result<PackageReport, String> = match ecosystem {
-        Ecosystem::Npm => auditor
-            .audit_npm(spec, &[], now, None)
-            .map_err(|error| error.to_string()),
-        Ecosystem::Pypi => auditor
-            .audit_pypi(spec, now, None)
-            .map_err(|error| error.to_string()),
-        Ecosystem::CratesIo => auditor
-            .audit_crates(spec, now, None)
-            .map_err(|error| error.to_string()),
-        Ecosystem::Go => auditor
-            .audit_go(spec, now, None)
-            .map_err(|error| error.to_string()),
-        Ecosystem::Jsr => auditor
-            .audit_jsr(spec, now, None)
-            .map_err(|error| error.to_string()),
-        Ecosystem::RubyGems => auditor
-            .audit_gem(spec, now, None)
-            .map_err(|error| error.to_string()),
-        Ecosystem::NuGet => auditor
-            .audit_nuget(spec, now, None)
-            .map_err(|error| error.to_string()),
-        Ecosystem::Maven => auditor
-            .audit_maven(spec, now, None)
-            .map_err(|error| error.to_string()),
-        Ecosystem::Composer => auditor
-            .audit_composer(spec, now, None)
-            .map_err(|error| error.to_string()),
-        Ecosystem::Pub => auditor
-            .audit_pub(spec, now, None)
-            .map_err(|error| error.to_string()),
-    };
-    result
+    auditor
+        .audit(ecosystem, spec, &[], now, None)
+        .map_err(|error| error.to_string())
 }
 
 pub fn audit_specs(
@@ -838,38 +808,9 @@ pub fn audit_packages(
                     message: error.to_string(),
                 }
             })?;
-            let audited = match ecosystem {
-                Ecosystem::Npm => auditor
-                    .audit_npm(&spec, local, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-                Ecosystem::Pypi => auditor
-                    .audit_pypi(&spec, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-                Ecosystem::CratesIo => auditor
-                    .audit_crates(&spec, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-                Ecosystem::Go => auditor
-                    .audit_go(&spec, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-                Ecosystem::Jsr => auditor
-                    .audit_jsr(&spec, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-                Ecosystem::RubyGems => auditor
-                    .audit_gem(&spec, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-                Ecosystem::NuGet => auditor
-                    .audit_nuget(&spec, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-                Ecosystem::Maven => auditor
-                    .audit_maven(&spec, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-                Ecosystem::Composer => auditor
-                    .audit_composer(&spec, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-                Ecosystem::Pub => auditor
-                    .audit_pub(&spec, now, Some(pre))
-                    .map_err(|e| e.to_string()),
-            };
+            let audited = auditor
+                .audit(ecosystem, &spec, local, now, Some(pre))
+                .map_err(|e| e.to_string());
             audited.map_err(|message| LockFetchError {
                 package: package.spec(),
                 message,

@@ -36,8 +36,9 @@ pub struct NugetClient {
 
 impl NugetClient {
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let base =
-            std::env::var("DEPVET_NUGET_BASE").unwrap_or_else(|_| DEFAULT_NUGET_BASE.to_string());
+        let base = crate::settings::get()
+            .var("DEPVET_NUGET_BASE")
+            .unwrap_or_else(|| DEFAULT_NUGET_BASE.to_string());
         Self::with_base(http, base)
     }
 

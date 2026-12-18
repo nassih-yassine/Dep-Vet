@@ -79,3 +79,24 @@ path = "fuzz_targets/mcp_config_scan.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "hook_stdin"
+path = "fuzz_targets/hook_stdin.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shell_tokenize"
+path = "fuzz_targets/shell_tokenize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph_build"
+path = "fuzz_targets/graph_build.rs"
+test = false
+doc = false
+bench = false

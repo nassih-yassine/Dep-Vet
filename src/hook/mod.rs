@@ -15,6 +15,23 @@ pub const MAX_STDIN_BYTES: u64 = 1024 * 1024;
 pub const HOOK_BUDGET_SECONDS: u64 = 8;
 const MAX_REASON_CHARS: usize = 2_000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdinError {
+    TooLarge,
+    NotUtf8,
+}
+
+/// Decode hook stdin after enforcing the byte cap. Undecodable input is
+/// "could not check" (exit 3), never an empty request that reads as allow.
+pub fn decode_stdin(bytes: &[u8], limit: u64) -> Result<String, StdinError> {
+    if bytes.len() as u64 > limit {
+        return Err(StdinError::TooLarge);
+    }
+    std::str::from_utf8(bytes)
+        .map(str::to_string)
+        .map_err(|_| StdinError::NotUtf8)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct HookInput {
     #[serde(default)]
@@ -319,5 +336,12 @@ mod tests {
         assert!(!reason.contains("fourth"), "{reason}");
         assert!(reason.contains("Use express instead."), "{reason}");
         assert!(reason.contains("Do not retry. Ask the user."), "{reason}");
+    }
+    #[test]
+    fn decode_stdin_accepts_the_exact_limit_and_rejects_one_more_byte() {
+        let at_limit = "a".repeat(MAX_STDIN_BYTES as usize);
+        assert!(decode_stdin(at_limit.as_bytes(), MAX_STDIN_BYTES).is_ok());
+        let over = "a".repeat(MAX_STDIN_BYTES as usize + 1);
+        assert!(decode_stdin(over.as_bytes(), MAX_STDIN_BYTES).is_err());
     }
 }

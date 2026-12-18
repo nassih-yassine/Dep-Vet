@@ -13,6 +13,53 @@ fn dep_vet() -> Command {
     command
 }
 
+fn run_with_deadline(
+    command: &mut std::process::Command,
+    limit: std::time::Duration,
+) -> std::process::Output {
+    let mut child = command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn dep-vet");
+    let mut stdout_pipe = child.stdout.take().expect("child stdout");
+    let mut stderr_pipe = child.stderr.take().expect("child stderr");
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout_pipe, &mut buffer);
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stderr_pipe, &mut buffer);
+        buffer
+    });
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait().expect("poll dep-vet") {
+            Some(status) => {
+                return std::process::Output {
+                    status,
+                    stdout: stdout_reader.join().unwrap_or_default(),
+                    stderr: stderr_reader.join().unwrap_or_default(),
+                };
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let stdout = stdout_reader.join().unwrap_or_default();
+                let stderr = stderr_reader.join().unwrap_or_default();
+                panic!(
+                    "dep-vet did not finish within {limit:?}: stdout={} stderr={}",
+                    String::from_utf8_lossy(&stdout),
+                    String::from_utf8_lossy(&stderr)
+                );
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+}
+
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1325,6 +1372,85 @@ fn hook_denies_oversized_stdin_under_strict() {
 /// A user-level CA bundle must reach the child audit, or a corporate TLS
 /// proxy turns every hook call into a silent allow.
 #[test]
+fn hook_strict_denies_undecodable_stdin() {
+    let mut input = hook_input("npm i expresss").into_bytes();
+    input.push(0xff);
+
+    for (agent, key) in [
+        ("claude", "permissionDecision"),
+        ("codex", "permissionDecision"),
+    ] {
+        let output = dep_vet()
+            .args(["hook", agent, "--strict"])
+            .write_stdin(input.clone())
+            .assert()
+            .code(0)
+            .get_output()
+            .stdout
+            .clone();
+        let value: serde_json::Value =
+            serde_json::from_slice(&output).unwrap_or_else(|_| panic!("{agent}: {output:?}"));
+        assert_eq!(
+            value["hookSpecificOutput"][key], "deny",
+            "{agent} must deny invalid UTF-8 in strict mode: {value}"
+        );
+    }
+
+    let output = dep_vet()
+        .args(["hook", "cursor", "--strict"])
+        .write_stdin(input)
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        value["permission"], "deny",
+        "cursor must deny invalid UTF-8 in strict mode: {value}"
+    );
+}
+
+#[test]
+fn hook_non_strict_reports_undecodable_stdin_as_unchecked() {
+    let mut input = hook_input("npm i expresss").into_bytes();
+    input.push(0xff);
+
+    let output = dep_vet()
+        .args(["hook", "claude"])
+        .write_stdin(input.clone())
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["systemMessage"]
+            .as_str()
+            .is_some_and(|note| note.contains("could not check")),
+        "invalid UTF-8 must not read as a clean allow: {value}"
+    );
+
+    let output = dep_vet()
+        .args(["hook", "cursor"])
+        .write_stdin(input)
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["permission"], "allow");
+    assert!(
+        value["user_message"]
+            .as_str()
+            .is_some_and(|note| note.contains("could not check")),
+        "cursor must disclose the unchecked input: {value}"
+    );
+}
+
+#[test]
 fn hook_passes_the_ca_bundle_to_its_child() {
     let directory = tempfile::tempdir().unwrap();
     let bundle = directory.path().join("bundle.pem");
@@ -1435,6 +1561,253 @@ fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
         hooks_path(repo.path()).as_deref(),
         Some(".githooks"),
         "only --write may set core.hooksPath"
+    );
+}
+
+fn run_git_hook(directory: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"))
+        .current_dir(directory)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn git_config(directory: &std::path::Path, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .current_dir(directory)
+        .args(args)
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_install_git_refuses_symlinked_hook_files_and_directories() {
+    let repo = Repo::new();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    std::fs::write(&victim, "original").unwrap();
+    std::fs::create_dir_all(repo.path().join(".githooks")).unwrap();
+    std::os::unix::fs::symlink(&victim, repo.path().join(".githooks/pre-commit")).unwrap();
+
+    let output = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !output.status.success(),
+        "symlinked hook file must be refused"
+    );
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original");
+
+    let repo = Repo::new();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), repo.path().join(".githooks")).unwrap();
+    let output = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !output.status.success(),
+        "symlinked .githooks must be refused"
+    );
+    assert!(
+        !outside.path().join("pre-commit").exists(),
+        "outside directory must stay untouched"
+    );
+}
+
+#[test]
+fn hook_install_git_refuses_foreign_hooks_and_hooks_path() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path().join(".githooks")).unwrap();
+    let custom = "#!/bin/sh\necho custom hook\n";
+    std::fs::write(repo.path().join(".githooks/pre-commit"), custom).unwrap();
+    let output = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !output.status.success(),
+        "foreign hook must not be overwritten"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".githooks/pre-commit")).unwrap(),
+        custom
+    );
+
+    let repo = Repo::new();
+    repo.git(&["config", "core.hooksPath", "my-hooks"]);
+    let output = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !output.status.success(),
+        "foreign hooksPath must be refused"
+    );
+    assert_eq!(
+        git_config(repo.path(), &["config", "--get", "core.hooksPath"]).as_deref(),
+        Some("my-hooks")
+    );
+    assert!(!repo.path().join(".githooks").exists());
+}
+
+#[test]
+fn hook_debug_note_prints_only_for_non_strict_incomplete_checks() {
+    for (strict, should_print) in [("no", true), ("yes", false)] {
+        let mut args = vec!["hook", "claude"];
+        if strict == "yes" {
+            args.push("--strict");
+        }
+        let output = dep_vet()
+            .env("DEPVET_DEBUG", "1")
+            .args(&args)
+            .write_stdin(hook_input("npm i ./local"))
+            .assert()
+            .code(0)
+            .get_output()
+            .stderr
+            .clone();
+        let stderr = String::from_utf8_lossy(&output);
+        assert_eq!(
+            stderr.contains("dep-vet hook: not checked:"),
+            should_print,
+            "strict={strict}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn hook_install_git_refuses_symlinked_githooks_directory_even_on_dry_run() {
+    #[cfg(unix)]
+    {
+        let repo = Repo::new();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), repo.path().join(".githooks")).unwrap();
+        let output = run_git_hook(repo.path(), &["hook", "install", "git"]);
+        assert!(
+            !output.status.success(),
+            "symlinked .githooks must be refused"
+        );
+    }
+}
+
+#[test]
+fn hook_uninstall_git_keeps_foreign_hooks_and_only_removes_managed_ones() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path().join(".githooks")).unwrap();
+    let custom = "#!/bin/sh\necho custom hook\n";
+    std::fs::write(repo.path().join(".githooks/pre-commit"), custom).unwrap();
+    repo.git(&["config", "core.hooksPath", ".githooks"]);
+    let output = run_git_hook(repo.path(), &["hook", "uninstall", "git", "--write"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".githooks/pre-commit")).unwrap(),
+        custom
+    );
+    assert_eq!(
+        git_config(repo.path(), &["config", "--get", "core.hooksPath"]).as_deref(),
+        Some(".githooks")
+    );
+
+    let repo = Repo::new();
+    let installed = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let removed = run_git_hook(repo.path(), &["hook", "uninstall", "git", "--write"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(!repo.path().join(".githooks/pre-commit").exists());
+    assert!(!repo.path().join(".githooks/pre-push").exists());
+    assert_eq!(
+        git_config(repo.path(), &["config", "--get", "core.hooksPath"]),
+        None
+    );
+}
+
+#[test]
+fn deep_node_modules_path_does_not_hang() {
+    let repo = Repo::new();
+    let mut path = "node_modules/a".to_string();
+    for _ in 1..20_000 {
+        path.push_str("/node_modules/a");
+    }
+    let body = serde_json::json!({
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"name": "app", "version": "1.0.0"},
+            path.clone(): {"version": "1.0.0", "dependencies": {"missing": "^1.0.0"}}
+        }
+    })
+    .to_string();
+    repo.write("package-lock.json", &body);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"));
+    command
+        .current_dir(repo.path())
+        .args(["tree", "package-lock.json", "--json"]);
+    let output = run_with_deadline(&mut command, std::time::Duration::from_secs(1));
+    assert!(
+        output.status.success() || output.status.code() == Some(3),
+        "unexpected status: {:?} stderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("missing"),
+        "unresolved dependency should stay visible"
+    );
+}
+
+#[test]
+fn long_workflow_line_is_scanned_within_deadline() {
+    let repo = Repo::new();
+    let line = format!("github.event.{}", "github.event.".repeat(10_000)) + "body";
+    let body = format!(
+        "name: x\non: issue_comment\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo {line}\n"
+    );
+    repo.write("workflow.yml", &body);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"));
+    command
+        .current_dir(repo.path())
+        .args(["workflows", "workflow.yml"]);
+    let output = run_with_deadline(&mut command, std::time::Duration::from_secs(1));
+    assert!(
+        output.status.success() || output.status.code() == Some(2),
+        "unexpected status {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("event data is interpolated")
+            || String::from_utf8_lossy(&output.stdout).contains("github.event.*.body"),
+        "the long line still contains an event field and must be flagged: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_regular_lockfile_returns_3_within_deadline() {
+    let repo = Repo::new();
+    let status = std::process::Command::new("mkfifo")
+        .arg(repo.path().join("package-lock.json"))
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success());
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"));
+    command
+        .current_dir(repo.path())
+        .args(["audit", "package-lock.json"]);
+    let output = run_with_deadline(&mut command, std::time::Duration::from_millis(500));
+    assert_eq!(output.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("regular file"),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -1613,37 +1986,47 @@ fn hook_times_out_and_allows() {
     assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
 }
 
-/// An install the parser cannot see must be noted, not treated as "no
-/// packages". Subshells and a path-qualified binary were both silent.
+/// Installs inside shell groups are audited, while path-qualified binaries
+/// keep their disclosure note.
 #[test]
-fn guard_notes_a_subshell_install() {
-    let registry = registry_with(&[], None);
-    for (command, needle) in [
-        ("$(npm i evil)", "subshell"),
-        ("`npm i evil`", "subshell"),
-        ("(npm i evil)", "subshell"),
-        ("/usr/bin/npm i evil", "path-qualified"),
-    ] {
+fn guard_audits_subshell_installs_and_notes_path_qualified() {
+    let package = PackageFixture::clean("evil");
+    let registry = registry_with(&[package], None);
+    for command in ["$(npm i evil)", "`npm i evil`", "(npm i evil)"] {
         let output = registry
             .command()
             .args(["guard", "--check", "--json", "--", command])
             .assert()
-            .code(3)
+            .code(0)
             .get_output()
             .stdout
             .clone();
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        let notes: Vec<&str> = value["notes"]
-            .as_array()
-            .map(|notes| notes.iter().filter_map(serde_json::Value::as_str).collect())
-            .unwrap_or_default();
-        assert!(
-            notes.iter().any(|note| note.contains(needle)),
-            "{command}: expected a '{needle}' note, got {notes:?}"
-        );
+        let packages = value["packages"].as_array().unwrap();
+        assert_eq!(packages.len(), 1, "{command}: {value}");
+        assert_eq!(packages[0]["name"], "evil", "{command}: {value}");
     }
 
     let output = registry
+        .command()
+        .args(["guard", "--check", "--json", "--", "/usr/bin/npm i evil"])
+        .assert()
+        .code(3)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap_or_default().contains("path-qualified")),
+        "{value}"
+    );
+
+    let empty = registry_with(&[], None);
+    let output = empty
         .command()
         .args(["hook", "claude", "--strict"])
         .write_stdin(hook_input("$(npm i evil)"))
@@ -14003,4 +14386,55 @@ fn offline_missing_advisory_gap_reaches_guard_outdated_workspace_and_mcp() {
     drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[test]
+fn hook_install_git_preserves_hooks_path_whitespace_and_sets_local_config() {
+    let repo = Repo::new();
+    repo.git(&["config", "core.hooksPath", ".githooks "]);
+    let refused = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !refused.status.success(),
+        "foreign path with trailing space must be refused"
+    );
+    let raw = std::process::Command::new("git")
+        .current_dir(repo.path())
+        .args(["config", "--get", "core.hooksPath"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&raw.stdout), ".githooks \n");
+
+    let repo = Repo::new();
+    let global = tempfile::tempdir().unwrap();
+    let config = global.path().join("gitconfig");
+    std::process::Command::new("git")
+        .args([
+            "config",
+            "--file",
+            config.to_str().unwrap(),
+            "core.hooksPath",
+            ".githooks",
+        ])
+        .status()
+        .unwrap();
+    let installed = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"))
+        .current_dir(repo.path())
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .args(["hook", "install", "git", "--write"])
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert_eq!(
+        git_config(
+            repo.path(),
+            &["config", "--local", "--get", "core.hooksPath"]
+        )
+        .as_deref(),
+        Some(".githooks"),
+        "an inherited global hooksPath must still get a repository-local setting"
+    );
 }

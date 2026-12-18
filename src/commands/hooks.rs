@@ -26,8 +26,17 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     let mut child = Process::new(executable);
     // Pass the command on stdin: Windows caps a process command line at about
     // 32,767 characters, so a large command cannot be one argv element.
+    child.args(["guard", "--check", "--json", "--stdin"]);
+    if dep_vet::settings::get().offline {
+        child.arg("--offline");
+    }
+    if dep_vet::settings::get().ascii {
+        child.arg("--ascii");
+    }
+    if dep_vet::settings::get().allow_insecure_bases {
+        child.arg("--dev-registry");
+    }
     child
-        .args(["guard", "--check", "--json", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -44,14 +53,17 @@ pub fn run_guard_child(command: &str) -> (u8, Option<String>) {
     }
     // Unless the user opts in, the hook reads only a user-level config: a
     // checkout must not silence its own install.
-    if std::env::var_os("DEPVET_HOOK_TRUST_PROJECT_CONFIG").is_none() {
+    if dep_vet::settings::get()
+        .var_os("DEPVET_HOOK_TRUST_PROJECT_CONFIG")
+        .is_none()
+    {
         child.env("DEPVET_IGNORE_PROJECT_CONFIG", "1");
     }
     // Test seam: debug builds only. The hook otherwise ignores agent-settable
     // registry overrides, so `tests/cli.rs` must be able to point the child at
     // its local fake registry without weakening a release binary.
     if cfg!(debug_assertions)
-        && let Some(test_base) = std::env::var_os("DEPVET_HOOK_TEST_BASE")
+        && let Some(test_base) = dep_vet::settings::get().var_os("DEPVET_HOOK_TEST_BASE")
     {
         child
             .env("DEPVET_REGISTRY_BASE", &test_base)
@@ -246,9 +258,79 @@ fn git_root() -> anyhow::Result<std::path::PathBuf> {
     ))
 }
 
+fn git_hooks_path(root: &std::path::Path, local: bool) -> anyhow::Result<Option<String>> {
+    let args: &[&str] = if local {
+        &["config", "--local", "--get", "core.hooksPath"]
+    } else {
+        &["config", "--get", "core.hooksPath"]
+    };
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()?;
+    if output.status.success() {
+        let raw = String::from_utf8_lossy(&output.stdout);
+        let value = raw.trim_end_matches(['\r', '\n']);
+        return Ok((!value.is_empty()).then(|| value.to_string()));
+    }
+    Ok(None)
+}
+
+fn is_managed_git_hook(name: &str, body: &str) -> bool {
+    let marker = match name {
+        "pre-commit" => "# dep-vet pre-commit gate",
+        "pre-push" => "# dep-vet pre-push gate",
+        _ => return false,
+    };
+    body.starts_with("#!/bin/sh\n")
+        && body
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.starts_with(marker))
+}
+
+fn check_hook_target(path: &std::path::Path) -> anyhow::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(()),
+        Ok(_) => anyhow::bail!(
+            "{} exists and is not a regular file; refusing to follow or replace it",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn install_git(write: bool) -> anyhow::Result<u8> {
     let root = git_root()?;
     let directory = root.join(".githooks");
+    match std::fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => anyhow::bail!(
+            "{} is not a plain directory; refusing to write through it",
+            directory.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    for (name, _) in [("pre-commit", GIT_PRE_COMMIT), ("pre-push", GIT_PRE_PUSH)] {
+        let path = directory.join(name);
+        check_hook_target(&path)?;
+        if path.exists() {
+            let existing = std::fs::read_to_string(&path)?;
+            if !is_managed_git_hook(name, &existing) {
+                anyhow::bail!(
+                    "{} exists and was not written by dep-vet; move it away first",
+                    path.display()
+                );
+            }
+        }
+    }
+    if let Some(current) = git_hooks_path(&root, false)?
+        && current != ".githooks"
+    {
+        anyhow::bail!("core.hooksPath is already set to '{current}'; refusing to overwrite it");
+    }
     if write {
         std::fs::create_dir_all(&directory)?;
     }
@@ -256,7 +338,7 @@ fn install_git(write: bool) -> anyhow::Result<u8> {
         let path = directory.join(name);
         let _ = crate::commands::output::write_stdout(&format!("{}\n{body}", path.display()));
         if write {
-            std::fs::write(&path, body)?;
+            dep_vet::hook::settings::atomic_write(&path, body)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
@@ -266,11 +348,14 @@ fn install_git(write: bool) -> anyhow::Result<u8> {
         }
     }
     if write {
-        let status = std::process::Command::new("git")
-            .args(["config", "core.hooksPath", ".githooks"])
-            .status()?;
-        if !status.success() {
-            anyhow::bail!("git config core.hooksPath failed");
+        if git_hooks_path(&root, true)?.as_deref() != Some(".githooks") {
+            let status = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["config", "--local", "core.hooksPath", ".githooks"])
+                .status()?;
+            if !status.success() {
+                anyhow::bail!("git config core.hooksPath failed");
+            }
         }
         let _ = crate::commands::output::write_stdout("set core.hooksPath to .githooks");
     } else {
@@ -283,9 +368,30 @@ fn install_git(write: bool) -> anyhow::Result<u8> {
 
 fn uninstall_git(write: bool) -> anyhow::Result<u8> {
     let root = git_root()?;
+    let directory = root.join(".githooks");
+    if let Ok(metadata) = std::fs::symlink_metadata(&directory)
+        && !metadata.file_type().is_dir()
+    {
+        anyhow::bail!(
+            "{} is not a plain directory; refusing to remove through it",
+            directory.display()
+        );
+    }
+    let mut foreign_remaining = false;
     for name in ["pre-commit", "pre-push"] {
-        let path = root.join(".githooks").join(name);
+        let path = directory.join(name);
+        check_hook_target(&path)?;
         if !path.exists() {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path)?;
+        if !is_managed_git_hook(name, &body) {
+            foreign_remaining = true;
+            let _ = crate::commands::output::write_stdout(&format!(
+                "left unmanaged hook {}/{}",
+                directory.display(),
+                name
+            ));
             continue;
         }
         let _ = crate::commands::output::write_stdout(&format!("remove {}", path.display()));
@@ -293,9 +399,18 @@ fn uninstall_git(write: bool) -> anyhow::Result<u8> {
             std::fs::remove_file(&path)?;
         }
     }
+    let hooks_path = git_hooks_path(&root, true)?;
+    let owns_hooks_path = hooks_path.as_deref() == Some(".githooks");
+    if foreign_remaining || !owns_hooks_path {
+        if write && hooks_path.is_some() {
+            let _ = crate::commands::output::write_stdout("left core.hooksPath unchanged");
+        }
+        return Ok(0);
+    }
     if write {
         let _ = std::process::Command::new("git")
-            .args(["config", "--unset", "core.hooksPath"])
+            .current_dir(&root)
+            .args(["config", "--local", "--unset", "core.hooksPath"])
             .status();
     } else {
         let _ = crate::commands::output::write_stdout(
@@ -464,16 +579,20 @@ pub fn run(strict: bool) -> anyhow::Result<u8> {
 pub fn run_agent(agent: Agent, strict: bool) -> anyhow::Result<u8> {
     use std::io::Read as _;
     let mut stdin = std::io::stdin().take(dep_vet::hook::MAX_STDIN_BYTES + 1);
-    let mut body = String::new();
-    let _ = stdin.read_to_string(&mut body);
-    // The request was cut before its JSON ended, so no command was read and
-    // no install was vetted. That is exit 3, never "nothing to install".
-    if body.len() as u64 > dep_vet::hook::MAX_STDIN_BYTES {
-        let decision = dep_vet::hook::decide(3, None, strict);
-        let unchecked = (!matches!(&decision, dep_vet::hook::Decision::Deny(_)))
-            .then(|| dep_vet::hook::unchecked_reason(None, 3));
-        return Ok(answer(agent, decision, unchecked));
-    }
+    let mut bytes = Vec::new();
+    let read_failed = stdin.read_to_end(&mut bytes).is_err();
+    // The request was cut before its JSON ended, was unreadable, or was not
+    // UTF-8, so no command was read and no install was vetted. That is exit 3,
+    // never "nothing to install".
+    let body = match dep_vet::hook::decode_stdin(&bytes, dep_vet::hook::MAX_STDIN_BYTES) {
+        Ok(body) if !read_failed => body,
+        _ => {
+            let decision = dep_vet::hook::decide(3, None, strict);
+            let unchecked = (!matches!(&decision, dep_vet::hook::Decision::Deny(_)))
+                .then(|| dep_vet::hook::unchecked_reason(None, 3));
+            return Ok(answer(agent, decision, unchecked));
+        }
+    };
     let command = match agent {
         Agent::Claude | Agent::Codex => dep_vet::hook::read_command(&body),
         Agent::Cursor => dep_vet::hook::read_cursor_command(&body),
@@ -490,7 +609,7 @@ pub fn run_agent(agent: Agent, strict: bool) -> anyhow::Result<u8> {
         return Ok(0);
     };
     let (exit_code, guard_json) = run_guard_child(&command);
-    if exit_code == 3 && !strict && std::env::var_os("DEPVET_DEBUG").is_some() {
+    if exit_code == 3 && !strict && dep_vet::settings::get().var_os("DEPVET_DEBUG").is_some() {
         for note in dep_vet::hook::notes(guard_json.as_deref()) {
             eprintln!("dep-vet hook: not checked: {note}");
         }
@@ -521,4 +640,30 @@ fn answer(agent: Agent, decision: dep_vet::hook::Decision, unchecked: Option<Str
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_hook_target_rejects_symlinks_and_non_regular_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pre-commit");
+        assert!(check_hook_target(&path).is_ok());
+        std::fs::write(&path, "hook").unwrap();
+        assert!(check_hook_target(&path).is_ok());
+        #[cfg(unix)]
+        {
+            let link = directory.path().join("link");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(check_hook_target(&link).is_err());
+        }
+    }
+
+    #[test]
+    fn check_hook_target_reports_non_not_found_metadata_errors() {
+        let long = std::path::PathBuf::from("a".repeat(300));
+        assert!(check_hook_target(&long).is_err());
+    }
 }

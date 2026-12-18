@@ -32,8 +32,9 @@ pub struct GemClient {
 
 impl GemClient {
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let base = std::env::var("DEPVET_RUBYGEMS_BASE")
-            .unwrap_or_else(|_| DEFAULT_RUBYGEMS_BASE.to_string());
+        let base = crate::settings::get()
+            .var("DEPVET_RUBYGEMS_BASE")
+            .unwrap_or_else(|| DEFAULT_RUBYGEMS_BASE.to_string());
         Self::with_base(http, base)
     }
 

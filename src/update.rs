@@ -179,9 +179,9 @@ pub fn release_url(raw: Option<&str>) -> String {
 fn api_base() -> String {
     // A test seam, not a feature: another host is only honoured under the same
     // gate as every other DEPVET_*_BASE override.
-    let allowed = std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1");
+    let allowed = crate::settings::get().allow_insecure_bases;
     if allowed
-        && let Ok(base) = std::env::var("DEPVET_UPDATE_BASE")
+        && let Some(base) = crate::settings::get().var("DEPVET_UPDATE_BASE")
         && !base.is_empty()
     {
         return base;
@@ -257,7 +257,7 @@ pub fn maybe_hint(cli: &crate::cli::Cli, exit_code: u8) {
         std::io::stdout().is_terminal(),
         std::io::stderr().is_terminal(),
         exit_code,
-        |name| std::env::var(name).ok(),
+        |name| crate::settings::get().var(name),
     );
     if !human {
         return;

@@ -365,9 +365,9 @@ pub fn netpolicy_exemptions(
 /// The public npm registry the confusion probe asks. `DEPVET_PUBLIC_REGISTRY_BASE`
 /// exists for tests and mirrors, behind the same gate as every override.
 pub fn public_registry_base() -> String {
-    let gate = std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1");
-    match std::env::var("DEPVET_PUBLIC_REGISTRY_BASE") {
-        Ok(value) if gate && !value.is_empty() => value,
+    let gate = crate::settings::get().allow_insecure_bases;
+    match crate::settings::get().var("DEPVET_PUBLIC_REGISTRY_BASE") {
+        Some(value) if gate && !value.is_empty() => value,
         _ => "https://registry.npmjs.org".to_string(),
     }
 }
@@ -410,8 +410,7 @@ pub fn parse(
     }
     let file: File =
         toml::from_str(body).map_err(|error| format!("{}: {error}", path.display()))?;
-    let allow_insecure =
-        std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1");
+    let allow_insecure = crate::settings::get().allow_insecure_bases;
     validate(&file.registries, allow_insecure, from_user_config)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(file.registries)

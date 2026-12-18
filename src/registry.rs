@@ -282,10 +282,14 @@ impl RegistryClient {
     /// the public registry. The discovered value only ever applies when no
     /// environment override exists.
     pub fn from_env_with_default(http: Arc<HttpClient>, discovered: Option<String>) -> Self {
-        let (registry, private_default) = if std::env::var_os("DEPVET_REGISTRY_BASE").is_some() {
+        let (registry, private_default) = if crate::settings::get()
+            .var_os("DEPVET_REGISTRY_BASE")
+            .is_some()
+        {
             (
-                std::env::var("DEPVET_REGISTRY_BASE")
-                    .unwrap_or_else(|_| DEFAULT_REGISTRY.to_string()),
+                crate::settings::get()
+                    .var("DEPVET_REGISTRY_BASE")
+                    .unwrap_or_else(|| DEFAULT_REGISTRY.to_string()),
                 false,
             )
         } else {
@@ -294,16 +298,19 @@ impl RegistryClient {
                 None => (DEFAULT_REGISTRY.to_string(), false),
             }
         };
-        let downloads = std::env::var("DEPVET_DOWNLOADS_BASE")
-            .unwrap_or_else(|_| DEFAULT_DOWNLOADS.to_string());
+        let downloads = crate::settings::get()
+            .var("DEPVET_DOWNLOADS_BASE")
+            .unwrap_or_else(|| DEFAULT_DOWNLOADS.to_string());
         Self::new(http, registry, downloads).with_private_default(private_default)
     }
 
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let registry =
-            std::env::var("DEPVET_REGISTRY_BASE").unwrap_or_else(|_| DEFAULT_REGISTRY.to_string());
-        let downloads = std::env::var("DEPVET_DOWNLOADS_BASE")
-            .unwrap_or_else(|_| DEFAULT_DOWNLOADS.to_string());
+        let registry = crate::settings::get()
+            .var("DEPVET_REGISTRY_BASE")
+            .unwrap_or_else(|| DEFAULT_REGISTRY.to_string());
+        let downloads = crate::settings::get()
+            .var("DEPVET_DOWNLOADS_BASE")
+            .unwrap_or_else(|| DEFAULT_DOWNLOADS.to_string());
         Self::new(http, registry, downloads)
     }
 

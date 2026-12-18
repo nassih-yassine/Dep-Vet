@@ -23,7 +23,7 @@ pub fn fold(text: &str) -> String {
 /// Whether the environment asks for ASCII output. `DEPVET_ASCII=0`/`false`
 /// explicitly opts out; otherwise a non-UTF-8 locale or `TERM=dumb` falls back.
 pub fn requested_by_env() -> bool {
-    if let Some(value) = std::env::var_os("DEPVET_ASCII") {
+    if let Some(value) = crate::settings::get().var_os("DEPVET_ASCII") {
         let Some(text) = value.to_str() else {
             return true;
         };

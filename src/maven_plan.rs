@@ -494,9 +494,9 @@ struct PomClient<'a> {
 
 impl<'a> PomClient<'a> {
     fn new(http: &'a HttpClient) -> Self {
-        let gate = std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1");
-        let base = match std::env::var("DEPVET_MAVEN_REPO_BASE") {
-            Ok(value) if gate && !value.is_empty() => value,
+        let gate = crate::settings::get().allow_insecure_bases;
+        let base = match crate::settings::get().var("DEPVET_MAVEN_REPO_BASE") {
+            Some(value) if gate && !value.is_empty() => value,
             _ => DEFAULT_REPO.to_string(),
         };
         Self {

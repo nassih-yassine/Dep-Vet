@@ -32,8 +32,9 @@ pub struct CratesClient {
 
 impl CratesClient {
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let base =
-            std::env::var("DEPVET_CRATES_BASE").unwrap_or_else(|_| DEFAULT_CRATES_BASE.to_string());
+        let base = crate::settings::get()
+            .var("DEPVET_CRATES_BASE")
+            .unwrap_or_else(|| DEFAULT_CRATES_BASE.to_string());
         Self::with_base(http, base)
     }
 

@@ -50,8 +50,8 @@ impl TrustSource {
 
     fn from_env() -> Self {
         Self::from_values(
-            std::env::var(CA_BUNDLE_ENV).ok(),
-            std::env::var(SSL_CERT_FILE_ENV).ok(),
+            crate::settings::get().var(CA_BUNDLE_ENV),
+            crate::settings::get().var(SSL_CERT_FILE_ENV),
         )
     }
 
@@ -217,15 +217,7 @@ impl HttpError {
 /// Whether offline mode was requested through the environment. `--offline` in
 /// the binary sets this before any client is built, so every client sees it.
 pub fn offline_from_env() -> bool {
-    match std::env::var_os("DEPVET_OFFLINE") {
-        Some(value) => !value.to_str().is_some_and(|text| {
-            matches!(
-                text.to_ascii_lowercase().as_str(),
-                "" | "0" | "false" | "no"
-            )
-        }),
-        None => false,
-    }
+    crate::settings::get().offline
 }
 
 pub struct HttpClient {
@@ -476,6 +468,8 @@ impl HttpClient {
         read_body(&mut response, url)
     }
 
+    /// True when the URL answers 2xx. Used for cheap existence checks
+    /// (provenance endpoints) where the body is irrelevant.
     pub fn head_trusted(
         &self,
         ecosystem: crate::model::Ecosystem,
@@ -487,6 +481,13 @@ impl HttpClient {
                 url,
                 "no cached response; rerun online or import a cache bundle",
             ));
+        }
+        let cache_key = format!("HEAD {url}");
+        if let Some(cache) = &self.cache
+            && let Ok(cache) = cache.lock()
+            && let Ok(Some(body)) = cache.fresh(&cache_key, now_seconds())
+        {
+            return Ok(body == "1");
         }
         let mut current =
             crate::netpolicy::validate_archive_url(ecosystem, url, None).map_err(|error| {
@@ -532,7 +533,13 @@ impl HttpClient {
                 redirects += 1;
                 continue;
             }
-            return Ok((200..300).contains(&status));
+            let found = (200..300).contains(&status);
+            if let Some(cache) = &self.cache
+                && let Ok(cache) = cache.lock()
+            {
+                let _ = cache.put(&cache_key, if found { "1" } else { "0" }, now_seconds());
+            }
+            return Ok(found);
         }
     }
 
@@ -678,9 +685,7 @@ impl HttpClient {
         }
     }
 
-    /// True when the URL answers 2xx. Used for cheap existence checks
-    /// (provenance endpoints) where the body is irrelevant.
-    /// Advisories need the source to disclose stale data.
+    /// POST JSON and return the body with its cache source for stale disclosure.
     pub fn post_json_with_source(
         &self,
         url: &str,
@@ -1079,7 +1084,9 @@ fn read_response(
 }
 
 fn advisory_base_from_env() -> String {
-    std::env::var("DEPVET_OSV_BASE").unwrap_or_else(|_| "https://api.osv.dev".to_string())
+    crate::settings::get()
+        .var("DEPVET_OSV_BASE")
+        .unwrap_or_else(|| "https://api.osv.dev".to_string())
 }
 
 impl HttpClient {

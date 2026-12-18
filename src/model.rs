@@ -395,6 +395,22 @@ pub fn names_match(ecosystem: Ecosystem, left: &str, right: &str) -> bool {
 }
 
 impl Ecosystem {
+    /// The signal coverage this registry can actually provide.
+    pub fn profile(self) -> Profile {
+        match self {
+            Self::Npm => Profile::NPM,
+            Self::Pypi => Profile::PYPI,
+            Self::CratesIo => Profile::CRATES,
+            Self::Go => Profile::GO,
+            Self::Jsr => Profile::JSR,
+            Self::RubyGems => Profile::RUBYGEMS,
+            Self::NuGet => Profile::NUGET,
+            Self::Maven => Profile::MAVEN,
+            Self::Composer => Profile::COMPOSER,
+            Self::Pub => Profile::PUB,
+        }
+    }
+
     pub fn cli_name(self) -> &'static str {
         match self {
             Self::Npm => "npm",

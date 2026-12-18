@@ -1,0 +1,38 @@
+# Pinned real lockfiles for npm/pnpm/yarn graph differential checks.
+# ecosystem	repo	commit	lockfile	manifest	oracle
+npm	axios/axios	d0b4227ce75fd93ff069aecda4b45361db4371cb	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	rollup/rollup	3285837d43495bda94b73039159caf251eb98636	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	nestjs/nest	5c944ceeb8eda6a2753b09dee5e712dd0cca1bdf	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	socketio/socket.io	0dd02b07e36c94cc268b432084954945d8f0b4c8	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	graphql/graphql-js	a2c082ffab2ac134125420850e8acbaf1c19f828	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	caolan/async	3921e54bd0704157dbea238fdfcc0c3619abde1a	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	jquery/jquery	1bb74a971d615351d3b9af62ef8a0f0e4b1a6286	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	npm/cli	7acc37758c66bd6c7fb04d80e21b61c2e886a71a	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	yargs/yargs	1c05d042541b6f1ec3a5f08e5be2897f8b34d9f3	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	mochajs/mocha	7ba3304e7cacc9e34ee28e820fc3c9184c630d4f	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	openlayers/openlayers	055d5fde6cecfd11fa4cd2d72d9a340afe463008	package-lock.json	package.json	npm ls --all --json --package-lock-only
+npm	mrdoob/three.js	aa3ba4b1b2f31b09d9f9500273f3524ecca21509	package-lock.json	package.json	npm ls --all --json --package-lock-only
+pnpm	vercel/next.js	eeadf66f972053f65ba74a5a58159b0986778ecc	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	vitejs/vite	e89f649086e1fe3b5a8fa73185bffafdae01ed41	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	vuejs/core	c4718f17f1b168317f326c916419ca26696ffced	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	sveltejs/svelte	9fb5f5cdd172c4d09b66ec42612de39803faea01	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	nuxt/nuxt	7f811d47ae88bebd02060a0f41fe423542c421c4	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	tailwindlabs/tailwindcss	4a74dde2ee972de7f58548ac6f8b626ffc19f002	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	vitest-dev/vitest	eb03e649296d7eb08716bb824542d7056e13d74d	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	mui/material-ui	fb78f0420eb12ef227420b1e030d1d1656a17770	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	reduxjs/redux-toolkit	53d701b699b402b5baf1bae740f7c5c82a48f171	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	styled-components/styled-components	2adbccb48ed970826ca6b496ab118968d81688c0	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	angular/angular	3b1f7439303557a3cacd77ccb0716377246041c1	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+pnpm	microsoft/vscode	12baed2bccff19429fa21d6687b3d1c31ca4a81c	pnpm-lock.yaml	package.json	pnpm ls --json --depth Infinity --lockfile-only
+yarn	facebook/react	e1dc39a000fdca480a56ed38ea9fbb25c1729037	yarn.lock	package.json	yarn info --json
+yarn	prettier/prettier	917322aad1239c6937da17bdff605b950c0a3496	yarn.lock	package.json	yarn info --json
+yarn	jestjs/jest	a47fa649a8f20e79f7740d59941e2388cfe89a51	yarn.lock	package.json	yarn info --json
+yarn	storybookjs/storybook	3318858d4a520e188c6eb4e3b54158c04cc05ed8	yarn.lock	package.json	yarn info --json
+yarn	babel/babel	69e8cc797dc52c2c4bc8d5e4279f95cd7b26736f	yarn.lock	package.json	yarn info --json
+yarn	webpack/webpack	cf3c4ed8f72639477f5768b8cdb19d330cf5a5d1	yarn.lock	package.json	yarn info --json
+yarn	gatsbyjs/gatsby	0ac6c88a72c4dfd4d541e3ac43c664343e8e15b6	yarn.lock	package.json	yarn info --json
+yarn	electron/electron	a433d84d42cfcd59ecef72e49db6e0937341b742	yarn.lock	package.json	yarn info --json
+yarn	facebook/metro	ecce76f69d4369844e9bb60c8a8d3b0bc3782d5e	yarn.lock	package.json	yarn info --json
+yarn	yarnpkg/berry	195744d1cae6ff97a12374f0d8c1694f6b7ef8a5	yarn.lock	package.json	yarn info --json
+yarn	yarnpkg/yarn	c2dda503f3759b5be5f0e24ecd9cf5c97a540147	yarn.lock	package.json	yarn info --json
+yarn	flarum/core	be84a4ea4792a8705e261ca15c625da9eb5271b2	yarn.lock	package.json	yarn info --json

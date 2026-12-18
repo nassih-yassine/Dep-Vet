@@ -123,3 +123,56 @@ pub fn mcp_config_scan(body: &str) {
     let _ = crate::mcp_config::scan_config_text("fuzz.json", body);
     let _ = crate::mcp_config::scan_config_text("fuzz.toml", body);
 }
+
+pub fn hook_stdin(selector: u8, strict: bool, bytes: &[u8]) {
+    let decoded = crate::hook::decode_stdin(bytes, crate::hook::MAX_STDIN_BYTES);
+    let command = match &decoded {
+        Ok(body) => match selector % 3 {
+            0 | 1 => crate::hook::read_command(body),
+            _ => crate::hook::read_cursor_command(body),
+        },
+        Err(_) => None,
+    };
+    let code = if decoded.is_ok() && command.is_some() {
+        0
+    } else {
+        3
+    };
+    let decision = crate::hook::decide(code, None, strict);
+    let unchecked = Some(crate::hook::unchecked_reason(None, code));
+    match selector % 3 {
+        0 => {
+            let _ = crate::hook::render(&decision);
+        }
+        1 => {
+            let _ = crate::hook::render_codex(&decision, unchecked);
+        }
+        _ => {
+            let _ = crate::hook::render_cursor(&decision, unchecked);
+        }
+    }
+}
+
+pub fn shell_tokenize(input: &str) {
+    let commands = crate::shell::parse(input);
+    let _ = crate::shell::subshell_bodies(input);
+    for command in &commands {
+        let _ = crate::shell::words(&command.source);
+    }
+}
+
+pub fn graph_build(selector: u8, body: &str) {
+    let format = match selector % 8 {
+        0 => Format::Npm,
+        1 => Format::Cargo,
+        2 => Format::Yarn,
+        3 => Format::Composer,
+        4 => Format::Poetry,
+        5 => Format::Uv,
+        6 => Format::NugetLock,
+        _ => Format::Gemfile,
+    };
+    if let Ok(graph) = crate::graph::tree_from_lock(&format, body) {
+        let _ = crate::graph::render_tree(&graph, "fuzz.lock");
+    }
+}

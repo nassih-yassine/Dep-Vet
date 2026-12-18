@@ -116,8 +116,9 @@ pub struct OsvClient {
 
 impl OsvClient {
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let base =
-            std::env::var("DEPVET_OSV_BASE").unwrap_or_else(|_| DEFAULT_OSV_BASE.to_string());
+        let base = crate::settings::get()
+            .var("DEPVET_OSV_BASE")
+            .unwrap_or_else(|| DEFAULT_OSV_BASE.to_string());
         Self::with_base(http, base)
     }
 

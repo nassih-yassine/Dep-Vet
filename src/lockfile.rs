@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
+use std::io::Read as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -216,6 +217,13 @@ pub struct LockContents {
     pub sources: BTreeMap<(String, String), String>,
 }
 
+/// One lockfile read shared by flat auditing and graph consumers.
+#[derive(Debug)]
+pub struct ParsedLock {
+    pub contents: LockContents,
+    pub graph: Option<crate::graph::DependencyGraph>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Npm,
@@ -309,6 +317,11 @@ pub fn detect_existing(path: &Path) -> Result<Format, LockError> {
         Ok(metadata) if metadata.is_dir() => {
             return Err(LockError::IsDirectory(path.display().to_string()));
         }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(LockError::NotRegular {
+                path: path.display().to_string(),
+            });
+        }
         Ok(_) => {}
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
             return Err(LockError::Missing(path.display().to_string()));
@@ -382,6 +395,15 @@ pub fn parse(format: Format, body: &str) -> Result<LockContents, LockError> {
     Ok(parsed)
 }
 
+/// Parse both the flat package list and, when supported, the dependency graph
+/// through one entry point. `graph::tree_from_lock` consumes this instead of
+/// carrying a second set of lockfile readers.
+pub fn parse_detailed(format: Format, body: &str) -> Result<ParsedLock, LockError> {
+    let contents = parse(format, body)?;
+    let graph = crate::graph::parse_graph_only(&format, body).map_err(LockError::Malformed)?;
+    Ok(ParsedLock { contents, graph })
+}
+
 /// A cheap marker that the body is this format at all. A valid empty lockfile
 /// has it; a text file with the right name does not.
 fn has_format_marker(format: Format, body: &str) -> bool {
@@ -424,6 +446,8 @@ pub enum LockError {
     Missing(String),
     #[error("{0} is a directory, not a lockfile")]
     IsDirectory(String),
+    #[error("{path} is not a regular file")]
+    NotRegular { path: String },
     #[error(
         "{0} is the project manifest, not a lockfile; run `dep-vet audit {0}` to vet its declared dependencies, or generate a lockfile with your package manager"
     )]
@@ -454,20 +478,39 @@ pub fn read(path: &Path) -> Result<LockContents, LockError> {
 /// (the dependency graph) does not have to read and parse it again.
 pub fn read_with_body(path: &Path) -> Result<(LockContents, String), LockError> {
     let format = detect_existing(path)?;
-    let metadata = std::fs::metadata(path).map_err(|source| LockError::Io {
-        path: path.display().to_string(),
+    let display = path.display().to_string();
+    let file = std::fs::File::open(path).map_err(|source| LockError::Io {
+        path: display.clone(),
         source,
     })?;
+    let metadata = file.metadata().map_err(|source| LockError::Io {
+        path: display.clone(),
+        source,
+    })?;
+    if !metadata.is_file() {
+        return Err(LockError::NotRegular { path: display });
+    }
     if metadata.len() > MAX_LOCKFILE_BYTES {
         return Err(LockError::TooLarge {
-            path: path.display().to_string(),
+            path: display,
             limit: MAX_LOCKFILE_BYTES,
         });
     }
-    let body = std::fs::read_to_string(path).map_err(|source| LockError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_LOCKFILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| LockError::Io {
+            path: display.clone(),
+            source,
+        })?;
+    if bytes.len() as u64 > MAX_LOCKFILE_BYTES {
+        return Err(LockError::TooLarge {
+            path: display,
+            limit: MAX_LOCKFILE_BYTES,
+        });
+    }
+    let body = String::from_utf8(bytes)
+        .map_err(|_| LockError::Malformed("lockfile is not valid UTF-8".to_string()))?;
     let contents = parse(format, &body)?;
     Ok((contents, body))
 }
@@ -682,7 +725,11 @@ pub fn at_ref(lockfile: &Path, git_ref: &str) -> Result<LockContents, LockError>
         .map_err(|_| LockError::NotInRepository(lockfile.display().to_string()))?;
 
     let object = format!("{git_ref}:{}", git_path(relative));
-    let blob = git(directory, &["show", "--end-of-options", &object])?;
+    let blob = git_with_limit(
+        directory,
+        &["show", "--end-of-options", &object],
+        MAX_LOCKFILE_BYTES,
+    )?;
     parse(format, &blob).map_err(|error| match error {
         LockError::Io { source, .. } => LockError::Io {
             path: object,
@@ -769,6 +816,82 @@ fn git(directory: &Path, args: &[&str]) -> Result<String, LockError> {
         .map_err(|error| LockError::Git(format!("git printed non-UTF-8 output: {error}")))
 }
 
+/// Read a git command's stdout with a byte cap. Unlike `Command::output()`,
+/// a huge blob at a historical ref cannot make dep-vet allocate unbounded
+/// memory; the child is killed once it passes the cap.
+fn git_with_limit(directory: &Path, args: &[&str], limit: u64) -> Result<String, LockError> {
+    use std::process::Stdio;
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .current_dir(directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for variable in GIT_ENV_TO_CLEAR {
+        command.env_remove(variable);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| LockError::Git(format!("could not run git: {error}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| LockError::Git("could not read git stdout".to_string()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| LockError::Git("could not read git stderr".to_string()))?;
+    let stdout_handle = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.take(limit.saturating_add(1)).read_to_end(&mut bytes);
+        bytes
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let mut reader = stderr;
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    if kept.len() < 64 * 1024 {
+                        let take = count.min(64 * 1024 - kept.len());
+                        kept.extend_from_slice(&buffer[..take]);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&kept).into_owned()
+    });
+    let stdout = stdout_handle.join().unwrap_or_default();
+    if stdout.len() as u64 > limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stderr_handle.join();
+        return Err(LockError::TooLarge {
+            path: args.last().copied().unwrap_or("git output").to_string(),
+            limit,
+        });
+    }
+    let status = child
+        .wait()
+        .map_err(|error| LockError::Git(format!("git wait failed: {error}")))?;
+    let stderr = stderr_handle.join().unwrap_or_default();
+    if !status.success() {
+        let message = stderr.trim().to_string();
+        if message.contains("not a git repository") {
+            return Err(LockError::NotInRepository(directory.display().to_string()));
+        }
+        return Err(LockError::Git(if message.is_empty() {
+            format!("git {} exited with {}", args.join(" "), status)
+        } else {
+            message
+        }));
+    }
+    String::from_utf8(stdout)
+        .map_err(|error| LockError::Git(format!("git printed non-UTF-8 output: {error}")))
+}
+
 #[cfg(test)]
 mod path_tests {
     use super::{at_ref, git_path};
@@ -843,6 +966,48 @@ mod path_tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("refusing ref"), "{error}");
+    }
+
+    #[test]
+    fn git_show_with_a_small_limit_refuses_an_oversized_blob() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init", "-q"]);
+        let body = format!(
+            r#"{{"lockfileVersion":3,"packages":{{"":{{"name":"app"}},"node_modules/a":{{"version":"1.0.0"}}}},"padding":"{}"}}"#,
+            "x".repeat(2048)
+        );
+        std::fs::write(root.join("package-lock.json"), &body).unwrap();
+        git(root, &["add", "."]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.email=test@example.test",
+                "-c",
+                "user.name=test",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        );
+        let error = super::git_with_limit(
+            root,
+            &["show", "--end-of-options", "HEAD:package-lock.json"],
+            128,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, super::LockError::TooLarge { limit: 128, .. }),
+            "expected a bounded TooLarge error, got {error:?}"
+        );
+        let body = super::git_with_limit(
+            root,
+            &["show", "--end-of-options", "HEAD:package-lock.json"],
+            4096,
+        )
+        .unwrap();
+        assert!(body.contains("node_modules/a"));
     }
 
     #[test]
@@ -943,13 +1108,11 @@ fn parse_bun(body: &str) -> Result<LockContents, LockError> {
 
 /// bun.lock is JSON with comments and trailing commas.
 pub(crate) fn strip_jsonc(input: &str) -> String {
-    let bytes = input.as_bytes();
     let mut without_comments = String::with_capacity(input.len());
-    let mut index = 0;
+    let mut chars = input.chars().peekable();
     let mut in_string = false;
     let mut escaped = false;
-    while index < bytes.len() {
-        let ch = bytes[index] as char;
+    while let Some(ch) = chars.next() {
         if in_string {
             without_comments.push(ch);
             if escaped {
@@ -959,32 +1122,33 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
             } else if ch == '"' {
                 in_string = false;
             }
-            index += 1;
             continue;
         }
         match ch {
             '"' => {
                 in_string = true;
                 without_comments.push(ch);
-                index += 1;
             }
-            '/' if bytes.get(index + 1) == Some(&b'/') => {
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        without_comments.push('\n');
+                        break;
+                    }
                 }
             }
-            '/' if bytes.get(index + 1) == Some(&b'*') => {
-                index += 2;
-                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
-                {
-                    index += 1;
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut previous = '\0';
+                for next in chars.by_ref() {
+                    if previous == '*' && next == '/' {
+                        break;
+                    }
+                    previous = next;
                 }
-                index = (index + 2).min(bytes.len());
             }
-            _ => {
-                without_comments.push(ch);
-                index += 1;
-            }
+            _ => without_comments.push(ch),
         }
     }
 
@@ -1141,10 +1305,14 @@ fn split_pnpm_key(key: &str) -> Option<(String, String)> {
     if let Some((name, version)) = key.rsplit_once('@')
         && !name.is_empty()
         && starts_like_version(version)
+        && (name.starts_with('@') && name.matches('/').count() == 1
+            || !name.starts_with('@') && !name.contains('/'))
     {
         return Some((name.to_string(), version.to_string()));
     }
-    let (name, version) = key.rsplit_once('/')?;
+    let (name, raw_version) = key.rsplit_once('/')?;
+    // pnpm v5 appends peer suffixes with `_` to the version; v6/v9 use `(...)`.
+    let version = raw_version.split('_').next().unwrap_or(raw_version);
     (starts_like_version(version)).then(|| (name.to_string(), version.to_string()))
 }
 
@@ -1229,15 +1397,46 @@ fn parse_yarn(body: &str) -> LockContents {
         if selector == "__metadata" {
             continue;
         }
-        match selector.rsplit_once('@') {
-            Some((name, _range)) if !name.is_empty() => {
+        match yarn_package_name(&selector) {
+            Some(name) => {
                 packages.push(LockedPackage::new(name, version).with_hashes(hashes));
             }
-            _ => skipped.push((selector, "unreadable yarn selector".to_string())),
+            None => skipped.push((selector, "unreadable yarn selector".to_string())),
         }
     }
 
     finish_with_notes(packages, skipped, notes)
+}
+
+/// Split a Yarn descriptor into its declared name and range.
+fn split_yarn_descriptor(raw: &str) -> Option<(String, String)> {
+    let raw = raw.trim().trim_matches('"');
+    if let Some(rest) = raw.strip_prefix('@') {
+        let slash = rest.find('/')?;
+        let after = &rest[slash + 1..];
+        let at = after.find('@')?;
+        let name = &raw[..1 + slash + 1 + at];
+        let range = &after[at + 1..];
+        return (!name.is_empty() && !range.is_empty())
+            .then(|| (name.to_string(), range.to_string()));
+    }
+    let at = raw.find('@')?;
+    let name = &raw[..at];
+    let range = &raw[at + 1..];
+    (!name.is_empty() && !range.is_empty()).then(|| (name.to_string(), range.to_string()))
+}
+
+/// The registry package name in a Yarn descriptor. Yarn `npm:` aliases
+/// (`@alias/pkg@npm:@real/pkg@^1`) resolve to the installed package, not the
+/// alias key; `patch:` keeps the patched package name.
+pub(crate) fn yarn_package_name(selector: &str) -> Option<String> {
+    let (alias, range) = split_yarn_descriptor(selector)?;
+    if let Some(target) = range.strip_prefix("npm:")
+        && let Some((real, _)) = split_yarn_descriptor(target)
+    {
+        return Some(real);
+    }
+    Some(alias)
 }
 
 /// Bundler writes `GEM` specs as `    name (version)` with nested dependencies
@@ -2486,6 +2685,19 @@ source = { registry = "https://pypi.org/simple" }
         ));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn non_regular_lockfiles_are_rejected_before_reading() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("package-lock.json");
+        std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+        let error = detect_existing(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("regular file"),
+            "expected a regular-file error, got {error}"
+        );
+    }
+
     #[test]
     fn bun_reads_its_jsonc_lockfile() {
         let body = r#"{
@@ -2517,6 +2729,24 @@ source = { registry = "https://pypi.org/simple" }
     }
 
     #[test]
+    fn jsonc_stripping_preserves_non_ascii_inside_and_outside_comments() {
+        let body = "{\n  // café comment\n  \"name\": \"café\",\n  \"emoji\": \"😀\",\n  /* 中文 */\n  \"url\": \"https://example.test/a//b\",\n}";
+        let cleaned = strip_jsonc(body);
+        assert!(
+            cleaned.contains("\"name\": \"café\""),
+            "non-ASCII string corrupted: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("\"emoji\": \"😀\""),
+            "non-ASCII emoji corrupted: {cleaned}"
+        );
+        assert!(cleaned.contains("https://example.test/a//b"));
+        assert!(!cleaned.contains("café comment"));
+        assert!(!cleaned.contains("中文"));
+        assert!(!cleaned.contains(", }"));
+    }
+
+    #[test]
     fn bun_rejects_broken_json() {
         assert!(matches!(
             parse(Format::Bun, "{ nope"),
@@ -2534,15 +2764,19 @@ packages:
   'peer-pkg@2.0.0(react@18.0.0)': {}
   '/legacy@1.0.0': {}
   '/old-style/0.9.0': {}
+  '/legacy-peer/1.2.3_peer@2.0.0': {}
+  '/@scope/peer-pkg/1.2.3_peer@2.0.0': {}
   'file:../local': {}
 "#;
         let contents = parse(Format::Pnpm, body).unwrap();
         assert_eq!(
             contents.packages,
             vec![
+                package("@scope/peer-pkg", "1.2.3"),
                 package("@scope/pkg", "1.2.3"),
                 package("is-number", "7.0.0"),
                 package("legacy", "1.0.0"),
+                package("legacy-peer", "1.2.3"),
                 package("old-style", "0.9.0"),
                 package("peer-pkg", "2.0.0"),
             ]
@@ -2608,6 +2842,24 @@ __metadata:
             "__metadata is not a package: {:?}",
             contents.skipped
         );
+    }
+
+    #[test]
+    fn yarn_reads_patched_entries_as_the_underlying_package() {
+        let body = r#"
+"fsevents@patch:fsevents@npm%3A2.3.3#~/.yarn/patches/fsevents.patch":
+  version: 2.3.3
+  resolution: "fsevents@patch:fsevents@npm%3A2.3.3#~/.yarn/patches/fsevents.patch"
+
+"@scope/pkg@patch:@scope/pkg@npm%3A1.0.0#~/.yarn/patches/pkg.patch":
+  version: 1.0.0
+"#;
+        let contents = parse(Format::Yarn, body).unwrap();
+        assert_eq!(
+            contents.packages,
+            vec![package("@scope/pkg", "1.0.0"), package("fsevents", "2.3.3")]
+        );
+        assert!(contents.skipped.is_empty(), "{:?}", contents.skipped);
     }
 
     #[test]
@@ -3805,5 +4057,21 @@ sdks:
         let contents = parse(Format::PubspecLock, "packages: {}\n").unwrap();
         assert!(contents.packages.is_empty());
         assert!(contents.skipped.is_empty());
+    }
+    #[test]
+    fn yarn_aliases_resolve_to_the_installed_package() {
+        assert_eq!(
+            yarn_package_name("@typescript-eslint/parser-v2@npm:@typescript-eslint/parser@^2.26.0")
+                .as_deref(),
+            Some("@typescript-eslint/parser")
+        );
+        assert_eq!(
+            yarn_package_name("alias@npm:real@^1.0.0").as_deref(),
+            Some("real")
+        );
+        assert_eq!(
+            yarn_package_name("pkg@patch:pkg@npm%3A1.2.3").as_deref(),
+            Some("pkg")
+        );
     }
 }

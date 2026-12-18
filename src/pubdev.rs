@@ -36,8 +36,9 @@ pub struct PubDevClient {
 
 impl PubDevClient {
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let base =
-            std::env::var("DEPVET_PUB_BASE").unwrap_or_else(|_| DEFAULT_PUB_BASE.to_string());
+        let base = crate::settings::get()
+            .var("DEPVET_PUB_BASE")
+            .unwrap_or_else(|| DEFAULT_PUB_BASE.to_string());
         Self::with_base(http, base)
     }
 

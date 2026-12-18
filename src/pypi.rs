@@ -16,9 +16,9 @@ const DEFAULT_PYPI_BASE: &str = "https://pypi.org";
 /// The public PyPI the confusion probe asks. `DEPVET_PUBLIC_PYPI_BASE` exists
 /// for tests and mirrors, behind the same gate as every other override.
 fn public_pypi_base() -> String {
-    let gate = std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1");
-    match std::env::var("DEPVET_PUBLIC_PYPI_BASE") {
-        Ok(value) if gate && !value.is_empty() => value,
+    let gate = crate::settings::get().allow_insecure_bases;
+    match crate::settings::get().var("DEPVET_PUBLIC_PYPI_BASE") {
+        Some(value) if gate && !value.is_empty() => value,
         _ => DEFAULT_PYPI_BASE.to_string(),
     }
 }
@@ -48,8 +48,9 @@ pub struct PypiClient {
 
 impl PypiClient {
     pub fn from_env(http: Arc<HttpClient>) -> Self {
-        let base =
-            std::env::var("DEPVET_PYPI_BASE").unwrap_or_else(|_| DEFAULT_PYPI_BASE.to_string());
+        let base = crate::settings::get()
+            .var("DEPVET_PYPI_BASE")
+            .unwrap_or_else(|| DEFAULT_PYPI_BASE.to_string());
         Self::with_base(http, base)
     }
 

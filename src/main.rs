@@ -144,26 +144,13 @@ fn run() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return usage_exit(error),
     };
-    if cli.dev_registry {
-        // The flag is the explicit opt-in; the HTTP layer reads the same gate.
-        // SAFETY: set before any worker or client is created.
-        unsafe {
-            std::env::set_var("DEPVET_ALLOW_INSECURE_BASES", "1");
-        }
-    }
-    if cli.ascii {
-        // Progress and other library-rendered human lines read the same switch.
-        // SAFETY: set before any worker is created.
-        unsafe {
-            std::env::set_var("DEPVET_ASCII", "1");
-        }
-    }
-    if cli.offline {
-        // Every HttpClient reads the same switch, including the hook child.
-        // SAFETY: set before any worker or client is created.
-        unsafe {
-            std::env::set_var("DEPVET_OFFLINE", "1");
-        }
+    let mut settings = dep_vet::settings::Settings::from_env();
+    settings.apply_cli(&cli);
+    if !dep_vet::settings::install(settings) {
+        eprintln!(
+            "dep-vet: process settings were already initialized; refusing to ignore the requested policy (exit {TOOL_ERROR})."
+        );
+        return ExitCode::from(TOOL_ERROR);
     }
     // The hook runtime runs on every shell tool call. It must read stdin and
     // emit a decision even when a config or override check would fail,
@@ -345,7 +332,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
     // Only the commands that fan out read the environment; an explicit
     // `--jobs` is still validated everywhere, because the user typed it.
     let requested = if cli.runs_audits() {
-        std::env::var("DEPVET_JOBS").ok()
+        dep_vet::settings::get().var("DEPVET_JOBS")
     } else {
         None
     };
@@ -363,10 +350,14 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
     let mut pypi_simple: Vec<String> = Vec::new();
     // pip's index replaces PyPI, the same way `pip install` uses it. Only read
     // when no DEPVET_PYPI_BASE override exists.
-    if dep_vet::pip_config::enabled() && std::env::var_os("DEPVET_PYPI_BASE").is_none() {
+    if dep_vet::pip_config::enabled()
+        && dep_vet::settings::get()
+            .var_os("DEPVET_PYPI_BASE")
+            .is_none()
+    {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let discovery =
-            dep_vet::pip_config::discover(|key| std::env::var(key).ok(), home.as_deref())
+            dep_vet::pip_config::discover(|key| dep_vet::settings::get().var(key), home.as_deref())
                 .map_err(|error| anyhow::anyhow!(error))?;
         let default = "https://pypi.org/simple";
         let bases: Vec<String> = dep_vet::pip_config::indexes(&discovery, default)
@@ -387,7 +378,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
                 .collect();
             dep_vet::registries::validate(
                 &probes,
-                std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1"),
+                dep_vet::settings::get().allow_insecure_bases,
                 true,
             )
             .map_err(|error| anyhow::anyhow!("pip config: {error}"))?;
@@ -401,7 +392,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
         let cwd = std::env::current_dir().ok();
         let (user_npmrc, project_npmrc) =
             dep_vet::npmrc::discover_split(home.as_deref(), cwd.as_deref(), |key| {
-                std::env::var(key).ok()
+                dep_vet::settings::get().var(key)
             });
         // The project's routes are honoured but never trusted: they cannot
         // expand the environment, reach a private address, or switch the
@@ -424,7 +415,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             };
             dep_vet::registries::validate(
                 std::slice::from_ref(&probe),
-                std::env::var("DEPVET_ALLOW_INSECURE_BASES").is_ok_and(|value| value == "1"),
+                dep_vet::settings::get().allow_insecure_bases,
                 true,
             )
             .map_err(|error| anyhow::anyhow!("npmrc: {error}"))?;
@@ -487,7 +478,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             // A lockfile in the current project is the same trusted-name list
             // the lock command uses; without one, the seed list stands alone.
             let local = local_candidates(cli);
-            let mut report = auditor.audit_npm(&spec, &local, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Npm, &spec, &local, now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
@@ -694,56 +685,56 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
 
         Command::Composer { package, json } => {
             let spec = PackageSpec::parse_composer(package)?;
-            let mut report = auditor.audit_composer(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Composer, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Maven { package, json } => {
             let spec = PackageSpec::parse_maven(package)?;
-            let mut report = auditor.audit_maven(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Maven, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Nuget { package, json } => {
             let spec = PackageSpec::parse_nuget(package)?;
-            let mut report = auditor.audit_nuget(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::NuGet, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Pub { package, json } => {
             let spec = PackageSpec::parse_pub(package)?;
-            let mut report = auditor.audit_pub(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Pub, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Gem { package, json } => {
             let spec = PackageSpec::parse_gem(package)?;
-            let mut report = auditor.audit_gem(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::RubyGems, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Jsr { package, json } => {
             let spec = PackageSpec::parse_jsr(package)?;
-            let mut report = auditor.audit_jsr(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Jsr, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Go { package, json } => {
             let spec = PackageSpec::parse_go(package)?;
-            let mut report = auditor.audit_go(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Go, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
 
         Command::Crates { package, json } => {
             let spec = PackageSpec::parse_crates(package)?;
-            let mut report = auditor.audit_crates(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::CratesIo, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }
@@ -751,7 +742,7 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
         Command::Pypi { package, json } => {
             let spec = PackageSpec::parse_pypi(package)?;
             // PyPI has no lockfile parser yet, so only the seed list applies.
-            let mut report = auditor.audit_pypi(&spec, now_seconds(), None)?;
+            let mut report = auditor.audit(Ecosystem::Pypi, &spec, &[], now_seconds(), None)?;
             allowlist.apply(&mut report);
             emit_package(cli, *json, &report)
         }

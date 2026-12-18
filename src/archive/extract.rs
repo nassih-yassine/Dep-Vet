@@ -21,32 +21,29 @@ pub enum ArchiveError {
 /// a genuine read failure after tar has wrapped it.
 const DECOMPRESSED_CAP: &str = "dep-vet: decompressed size cap exceeded";
 
-struct CountingReader<R> {
+struct CountingReader<'a, R> {
     inner: R,
-    seen: u64,
+    used: &'a std::cell::Cell<u64>,
     limit: u64,
 }
 
-impl<R> CountingReader<R> {
-    fn new(inner: R, limit: u64) -> Self {
-        Self {
-            inner,
-            seen: 0,
-            limit,
-        }
+impl<'a, R> CountingReader<'a, R> {
+    fn new(inner: R, used: &'a std::cell::Cell<u64>, limit: u64) -> Self {
+        Self { inner, used, limit }
     }
 }
 
-impl<R: Read> Read for CountingReader<R> {
+impl<R: Read> Read for CountingReader<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let read = self.inner.read(buffer)?;
-        self.seen += read as u64;
-        if self.seen > self.limit {
+        let used = self.used.get().saturating_add(read as u64);
+        if used > self.limit {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 DECOMPRESSED_CAP,
             ));
         }
+        self.used.set(used);
         Ok(read)
     }
 }
@@ -91,8 +88,12 @@ pub struct Extracted {
     pub data_archive_missing: bool,
     /// The total uncompressed budget ran out before the archive ended.
     pub total_over_cap: bool,
-    /// Bytes read out of compressed entries so far, including skipped ones.
-    /// Bounded by `Limits.max_decompressed` for every archive kind.
+    /// Bytes charged against the decompression budget for this extraction.
+    /// For gzip/tar and gem archives this is the shared decoder budget,
+    /// including tar framing and entries skipped after reading. For zip it is
+    /// bytes read from files plus declared sizes of oversized entries; entries
+    /// skipped before reading are not counted. Bounded by
+    /// `Limits.max_decompressed` on every successful extraction.
     pub decompressed_bytes: u64,
     /// Any of the above happened. Kept for callers that only ask "truncated?".
     pub truncated: bool,
@@ -119,9 +120,11 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
         return Err(ArchiveError::TooLarge(limits));
     }
     let mut out = Extracted::default();
+    let used = std::cell::Cell::new(0u64);
     match kind {
         ArchiveKind::TarGz => {
-            let decoder = CountingReader::new(MultiGzDecoder::new(bytes), limits.max_decompressed);
+            let decoder =
+                CountingReader::new(MultiGzDecoder::new(bytes), &used, limits.max_decompressed);
             read_tar(decoder, limits, &mut out)?;
         }
         ArchiveKind::Zip => read_zip(bytes, limits, &mut out)?,
@@ -156,6 +159,7 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
                     read_tar(
                         CountingReader::new(
                             MultiGzDecoder::new(Cursor::new(inner)),
+                            &used,
                             limits.max_decompressed,
                         ),
                         limits,
@@ -170,6 +174,7 @@ pub fn extract(kind: ArchiveKind, bytes: &[u8], limits: Limits) -> Result<Extrac
             }
         }
     }
+    out.decompressed_bytes = out.decompressed_bytes.max(used.get());
     Ok(out)
 }
 
@@ -704,6 +709,52 @@ mod tests {
         assert!(out.entries_over_cap, "the entry cap must be disclosed");
         assert!(out.truncated, "a cap stop is a partial scan");
         assert!(out.data_archive_missing, "data.tar.gz was never reached");
+    }
+
+    #[test]
+    fn decompressed_bytes_stays_within_limit_and_counts_skipped() {
+        let big = vec![b'a'; 6 * 1024 * 1024];
+        let bytes = tar_gz(
+            &[("bin/blob", &[0, 1, 2]), ("big.js", big.as_slice())],
+            None,
+        );
+        let limits = Limits::default();
+        let out = extract(ArchiveKind::TarGz, &bytes, limits).unwrap();
+        assert!(out.truncated);
+        assert!(out.decompressed_bytes > 0);
+        assert!(out.decompressed_bytes <= limits.max_decompressed);
+        assert!(
+            out.oversize_files.iter().any(|path| path == "big.js"),
+            "{:?}",
+            out.oversize_files
+        );
+    }
+
+    #[test]
+    fn gem_data_archives_share_one_decompression_budget() {
+        let payload = vec![b'x'; 80 * 1024];
+        let inner = tar_gz(&[("../evil.js", &payload)], None);
+        let mut builder = tar::Builder::new(Vec::new());
+        for _ in 0..2 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(inner.len() as u64);
+            header.set_mode(0o644);
+            header.set_path("data.tar.gz").unwrap();
+            header.set_cksum();
+            builder.append(&header, inner.as_slice()).unwrap();
+        }
+        let outer = builder.into_inner().unwrap();
+        let limits = Limits {
+            max_decompressed: 128 * 1024,
+            ..Limits::default()
+        };
+        let started = std::time::Instant::now();
+        let result = extract(ArchiveKind::Gem, &outer, limits);
+        assert!(
+            matches!(result, Err(ArchiveError::DecompressedTooLarge(limit)) if limit == 128 * 1024),
+            "the second data archive must consume the shared budget: {result:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]
