@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Hardened input boundaries.** Hook stdin now checks the byte cap before
+  UTF-8 decoding and treats invalid UTF-8 as could-not-check (deny under
+  `--strict`, explicit note otherwise). Single-quoted backslashes no longer hide
+  installs; Composer GitLab/Bitbucket repository paths are anchored; MCP
+  configs check every URL and bracketed IPv6 loopback; git hook install and
+  uninstall refuse symlinks, foreign hooks, and foreign `core.hooksPath`.
+  Lockfile reads reject non-regular files and cap reads; deep node_modules
+  graphs, long workflow lines, and multi-member gem decompression are bounded.
+  JSONC stripping preserves UTF-8, and `at_ref` bounds `git show` output.
+- **Shared parsing and configuration.** The shell tokenizer is shared by
+  intent, MCP scanning, and hooks. A shared detailed lockfile entry point feeds
+  flat audits and graph consumers. Environment configuration is read through
+  one `Settings` snapshot installed by `main`; the removed unsafe `set_var`
+  global flags are passed explicitly to hook children. Ecosystem audits now
+  share one registry-trait path driven by `Profile`.
+
 ## 1.9.0 — 2026-12-16
 
 - **Package-manager cooldowns from `init`.** `dep-vet init --cooldown-days N`
