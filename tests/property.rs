@@ -14,6 +14,7 @@ use dep_vet::cache::{CacheEntry, read_bundle, read_bundle_verified, write_bundle
 use dep_vet::lockfile::{self, Format};
 use dep_vet::model::Ecosystem;
 use dep_vet::netpolicy::{Overrides, validate_with};
+use dep_vet::version::compare_versions;
 use dep_vet::workspace;
 
 const FORMATS: &[Format] = &[
@@ -75,6 +76,24 @@ proptest! {
             prop_assert!(url.username().is_empty());
             prop_assert!(url.password().is_none());
             prop_assert!(url.host_str().is_some_and(|host| !host.is_empty()));
+        }
+    }
+
+    #[test]
+    fn version_comparisons_are_a_total_order(
+        a in any::<String>(),
+        b in any::<String>(),
+        c in any::<String>(),
+    ) {
+        prop_assert_eq!(compare_versions(&a, &a), std::cmp::Ordering::Equal);
+        prop_assert_eq!(
+            compare_versions(&a, &b),
+            compare_versions(&b, &a).reverse()
+        );
+        let ab = compare_versions(&a, &b);
+        let bc = compare_versions(&b, &c);
+        if ab != std::cmp::Ordering::Greater && bc != std::cmp::Ordering::Greater {
+            prop_assert_ne!(compare_versions(&a, &c), std::cmp::Ordering::Greater);
         }
     }
 }

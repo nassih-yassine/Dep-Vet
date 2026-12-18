@@ -705,9 +705,47 @@ fn nuget_from_lock(body: &str) -> Result<DependencyGraph, String> {
 }
 
 fn yarn_from_lock(body: &str) -> Result<DependencyGraph, String> {
+    fn descriptor(raw: &str) -> Option<(String, String)> {
+        let raw = raw.trim().trim_matches('"');
+        if let Some(rest) = raw.strip_prefix('@') {
+            let slash = rest.find('/')?;
+            let after = &rest[slash + 1..];
+            let at = after.find('@')?;
+            let name = &raw[..1 + slash + 1 + at];
+            let range = &after[at + 1..];
+            return (!name.is_empty() && !range.is_empty())
+                .then(|| (name.to_string(), range.to_string()));
+        }
+        let at = raw.find('@')?;
+        let name = &raw[..at];
+        let range = &raw[at + 1..];
+        (!name.is_empty() && !range.is_empty()).then(|| (name.to_string(), range.to_string()))
+    }
+    fn dependency(raw: &str) -> Option<(String, String)> {
+        let raw = raw.trim();
+        let colon = raw.find(':');
+        let space = raw.find(char::is_whitespace);
+        if colon.is_some() && (space.is_none() || colon < space) {
+            let (name, rest) = raw.split_once(':')?;
+            let name = name.trim().trim_matches('"');
+            let range = rest.trim().trim_matches('"');
+            return (!name.is_empty() && !range.is_empty())
+                .then(|| (name.to_string(), range.to_string()));
+        }
+        let mut parts = raw.splitn(2, char::is_whitespace);
+        let name = parts.next()?.trim_matches('"');
+        let range = parts.next()?.trim().trim_matches('"');
+        (!name.is_empty() && !range.is_empty()).then(|| (name.to_string(), range.to_string()))
+    }
+    struct Entry {
+        selectors: Vec<(String, String)>,
+        name: String,
+        version: String,
+        dependencies: Vec<(String, String)>,
+    }
+
     let lines: Vec<&str> = body.lines().collect();
-    let mut nodes = Vec::new();
-    let mut edges = Vec::new();
+    let mut entries = Vec::new();
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index];
@@ -722,14 +760,13 @@ fn yarn_from_lock(body: &str) -> Result<DependencyGraph, String> {
             index += 1;
             continue;
         };
-        let selector = header
+        let selectors_raw: Vec<String> = header
             .split(',')
-            .next()
-            .unwrap_or(header)
-            .trim()
-            .trim_matches('"');
+            .map(|selector| selector.trim().trim_matches('"').to_string())
+            .collect();
+        let selector = selectors_raw.first().cloned().unwrap_or_default();
         let mut version = None;
-        let mut dependencies: Vec<String> = Vec::new();
+        let mut dependencies: Vec<(String, String)> = Vec::new();
         let mut cursor = index + 1;
         let mut in_dependencies = false;
         while cursor < lines.len() && lines[cursor].starts_with([' ', '\t']) {
@@ -746,8 +783,8 @@ fn yarn_from_lock(body: &str) -> Result<DependencyGraph, String> {
             } else if field.starts_with("dependencies:") {
                 in_dependencies = true;
             } else if in_dependencies && indent >= 4 {
-                if let Some((name, _)) = field.split_once(' ') {
-                    dependencies.push(name.trim_matches('"').to_string());
+                if let Some(dep) = dependency(field) {
+                    dependencies.push(dep);
                 }
             } else if indent <= 2 {
                 in_dependencies = false;
@@ -773,41 +810,53 @@ fn yarn_from_lock(body: &str) -> Result<DependencyGraph, String> {
         {
             continue;
         }
-        let Some((name, _)) = selector.rsplit_once('@') else {
+        let Some((name, _)) = descriptor(&selector) else {
             continue;
         };
-        if name.is_empty() {
-            continue;
-        }
-        nodes.push(node(name, &version));
-        for dependency in dependencies {
-            edges.push(DependencyEdge {
-                from: format!("{name}@{version}"),
-                to: format!("{dependency}@unknown"),
-                name: dependency,
-                kind: EdgeKind::Normal,
-            });
-        }
-    }
-    if nodes.is_empty() {
-        return Err("yarn.lock has no readable entries".to_string());
-    }
-    // Edges without a version are re-pointed at the single matching node.
-    let by_name: std::collections::HashMap<String, String> = nodes
-        .iter()
-        .map(|node| (node.name.clone(), node.version.clone()))
-        .collect();
-    let mut resolved = Vec::new();
-    for edge in edges {
-        let Some(version) = by_name.get(&edge.name) else {
-            continue;
-        };
-        resolved.push(DependencyEdge {
-            to: format!("{}@{version}", edge.name),
-            ..edge
+        entries.push(Entry {
+            selectors: selectors_raw
+                .iter()
+                .filter_map(|raw| descriptor(raw))
+                .collect(),
+            name,
+            version,
+            dependencies,
         });
     }
-    Ok(graph_from(nodes, resolved))
+    if entries.is_empty() {
+        return Err("yarn.lock has no readable entries".to_string());
+    }
+    let mut nodes = Vec::new();
+    let mut selector_map: std::collections::HashMap<(String, String), (String, String)> =
+        std::collections::HashMap::new();
+    for entry in &entries {
+        nodes.push(node(&entry.name, &entry.version));
+        for (name, range) in &entry.selectors {
+            selector_map.insert(
+                (name.clone(), range.clone()),
+                (entry.name.clone(), entry.version.clone()),
+            );
+        }
+    }
+    let mut edges = Vec::new();
+    let mut unresolved = Vec::new();
+    for entry in &entries {
+        let from = format!("{}@{}", entry.name, entry.version);
+        for (name, range) in &entry.dependencies {
+            match selector_map.get(&(name.clone(), range.clone())) {
+                Some((to_name, to_version)) => edges.push(DependencyEdge {
+                    from: from.clone(),
+                    to: format!("{to_name}@{to_version}"),
+                    name: name.clone(),
+                    kind: EdgeKind::Normal,
+                }),
+                None => unresolved.push(format!("{from}:{name}@{range}")),
+            }
+        }
+    }
+    let mut graph = graph_from(nodes, edges);
+    graph.unresolved = unresolved;
+    Ok(graph)
 }
 
 fn gemfile_from_lock(body: &str) -> Result<DependencyGraph, String> {
@@ -1706,6 +1755,36 @@ version = "3.0.0"
         assert!(graph.edges.iter().any(|edge| {
             edge.name == "devtool" && edge.kind == EdgeKind::Dev && edge.to == "devtool@3.0.0"
         }));
+    }
+
+    #[test]
+    fn yarn_edges_follow_the_matching_range_when_multiple_versions_exist() {
+        let body = r#"
+a@^1.0.0:
+  version "1.0.0"
+  dependencies:
+    b "1.0.0"
+
+a@^2.0.0:
+  version "2.0.0"
+  dependencies:
+    b "2.0.0"
+
+b@1.0.0:
+  version "1.0.0"
+
+b@2.0.0:
+  version "2.0.0"
+"#;
+        let graph = yarn_from_lock(body).unwrap();
+        let edges: Vec<(&str, &str)> = graph
+            .edges
+            .iter()
+            .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+            .collect();
+        assert!(edges.contains(&("a@1.0.0", "b@1.0.0")), "{edges:?}");
+        assert!(edges.contains(&("a@2.0.0", "b@2.0.0")), "{edges:?}");
+        assert!(!edges.contains(&("a@1.0.0", "b@2.0.0")), "{edges:?}");
     }
 
     /// npm records a workspace as a `link` entry pointing at the directory

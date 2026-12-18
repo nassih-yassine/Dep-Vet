@@ -1111,10 +1111,12 @@ fn unknown_fetch_host(url: &url::Url) -> Option<String> {
 }
 
 fn is_loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost")
-        || host == "127.0.0.1"
-        || host == "::1"
         || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 fn looks_secret_key(key: &str) -> bool {
@@ -1932,6 +1934,28 @@ mod tests {
             .map(server_of)
             .collect();
         assert_eq!(insecure, vec!["remote"]);
+    }
+
+    #[test]
+    fn ipv6_loopback_is_allowed() {
+        for url in ["http://[::1]:3000/sse", "http://[0:0:0:0:0:0:0:1]:3000/sse"] {
+            let body = serde_json::json!({"mcpServers":{"local":{"url":url}}}).to_string();
+            let (_, findings) = scan_json(&body);
+            assert!(
+                !findings
+                    .iter()
+                    .any(|finding| finding.id == "mcp-insecure-url"),
+                "{url} is loopback: {findings:#?}"
+            );
+        }
+        let body = r#"{"mcpServers":{"public":{"url":"http://[2001:db8::1]:3000/sse"}}}"#;
+        let (_, findings) = scan_json(body);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.id == "mcp-insecure-url"),
+            "{findings:#?}"
+        );
     }
 
     #[test]

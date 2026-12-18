@@ -1141,10 +1141,14 @@ fn split_pnpm_key(key: &str) -> Option<(String, String)> {
     if let Some((name, version)) = key.rsplit_once('@')
         && !name.is_empty()
         && starts_like_version(version)
+        && (name.starts_with('@') && name.matches('/').count() == 1
+            || !name.starts_with('@') && !name.contains('/'))
     {
         return Some((name.to_string(), version.to_string()));
     }
-    let (name, version) = key.rsplit_once('/')?;
+    let (name, raw_version) = key.rsplit_once('/')?;
+    // pnpm v5 appends peer suffixes with `_` to the version; v6/v9 use `(...)`.
+    let version = raw_version.split('_').next().unwrap_or(raw_version);
     (starts_like_version(version)).then(|| (name.to_string(), version.to_string()))
 }
 
@@ -1229,15 +1233,31 @@ fn parse_yarn(body: &str) -> LockContents {
         if selector == "__metadata" {
             continue;
         }
-        match selector.rsplit_once('@') {
-            Some((name, _range)) if !name.is_empty() => {
+        match yarn_descriptor_name(&selector) {
+            Some(name) => {
                 packages.push(LockedPackage::new(name, version).with_hashes(hashes));
             }
-            _ => skipped.push((selector, "unreadable yarn selector".to_string())),
+            None => skipped.push((selector, "unreadable yarn selector".to_string())),
         }
     }
 
     finish_with_notes(packages, skipped, notes)
+}
+
+/// The package name in a Yarn descriptor, including scoped names and Berry
+/// `patch:` ranges (`pkg@patch:pkg@npm%3A1.2.3`).
+fn yarn_descriptor_name(selector: &str) -> Option<String> {
+    let selector = selector.trim().trim_matches('"');
+    if let Some(rest) = selector.strip_prefix('@') {
+        let slash = rest.find('/')?;
+        let after = &rest[slash + 1..];
+        let at = after.find('@')?;
+        let name = &selector[..1 + slash + 1 + at];
+        return (!name.is_empty()).then(|| name.to_string());
+    }
+    let at = selector.find('@')?;
+    let name = &selector[..at];
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// Bundler writes `GEM` specs as `    name (version)` with nested dependencies
@@ -2534,15 +2554,19 @@ packages:
   'peer-pkg@2.0.0(react@18.0.0)': {}
   '/legacy@1.0.0': {}
   '/old-style/0.9.0': {}
+  '/legacy-peer/1.2.3_peer@2.0.0': {}
+  '/@scope/peer-pkg/1.2.3_peer@2.0.0': {}
   'file:../local': {}
 "#;
         let contents = parse(Format::Pnpm, body).unwrap();
         assert_eq!(
             contents.packages,
             vec![
+                package("@scope/peer-pkg", "1.2.3"),
                 package("@scope/pkg", "1.2.3"),
                 package("is-number", "7.0.0"),
                 package("legacy", "1.0.0"),
+                package("legacy-peer", "1.2.3"),
                 package("old-style", "0.9.0"),
                 package("peer-pkg", "2.0.0"),
             ]
@@ -2608,6 +2632,24 @@ __metadata:
             "__metadata is not a package: {:?}",
             contents.skipped
         );
+    }
+
+    #[test]
+    fn yarn_reads_patched_entries_as_the_underlying_package() {
+        let body = r#"
+"fsevents@patch:fsevents@npm%3A2.3.3#~/.yarn/patches/fsevents.patch":
+  version: 2.3.3
+  resolution: "fsevents@patch:fsevents@npm%3A2.3.3#~/.yarn/patches/fsevents.patch"
+
+"@scope/pkg@patch:@scope/pkg@npm%3A1.0.0#~/.yarn/patches/pkg.patch":
+  version: 1.0.0
+"#;
+        let contents = parse(Format::Yarn, body).unwrap();
+        assert_eq!(
+            contents.packages,
+            vec![package("@scope/pkg", "1.0.0"), package("fsevents", "2.3.3")]
+        );
+        assert!(contents.skipped.is_empty(), "{:?}", contents.skipped);
     }
 
     #[test]

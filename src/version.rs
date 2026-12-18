@@ -32,15 +32,11 @@ struct VersionKey {
     epoch: u64,
     segments: Vec<u64>,
     prerelease: Option<String>,
+    build: Option<String>,
 }
 
 pub fn compare_versions(left: &str, right: &str) -> Ordering {
-    let left = left.trim();
-    let right = right.trim();
-    match (semver::Version::parse(left), semver::Version::parse(right)) {
-        (Ok(left), Ok(right)) => left.cmp(&right),
-        _ => compare_keys(&version_key(left), &version_key(right)),
-    }
+    compare_keys(&version_key(left), &version_key(right))
 }
 
 fn version_key(version: &str) -> VersionKey {
@@ -65,6 +61,10 @@ fn version_key(version: &str) -> VersionKey {
         rest = tail;
     }
 
+    let (rest, build) = match rest.split_once('+') {
+        Some((before, build)) => (before, Some(build.to_ascii_lowercase())),
+        None => (rest, None),
+    };
     let prerelease = if rest.is_empty() {
         None
     } else {
@@ -78,6 +78,7 @@ fn version_key(version: &str) -> VersionKey {
         epoch,
         segments,
         prerelease,
+        build,
     }
 }
 
@@ -101,12 +102,16 @@ fn compare_keys(left: &VersionKey, right: &VersionKey) -> Ordering {
         }
     }
     match (&left.prerelease, &right.prerelease) {
-        (None, None) => Ordering::Equal,
+        (None, None) => {}
         // A release outranks its own prerelease: 2.0.0 > 2.0.0-rc.1.
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(left), Some(right)) => compare_prerelease(left, right),
+        (None, Some(_)) => return Ordering::Greater,
+        (Some(_), None) => return Ordering::Less,
+        (Some(left), Some(right)) => match compare_prerelease(left, right) {
+            Ordering::Equal => {}
+            other => return other,
+        },
     }
+    left.build.cmp(&right.build)
 }
 
 /// Compare prerelease markers token by token: numeric runs numerically
@@ -180,6 +185,31 @@ mod tests {
         assert_eq!(leading_number("  v2.0 "), Some(2));
         assert_eq!(leading_number("abc"), None);
         assert_eq!(leading_number(""), None);
+    }
+
+    #[test]
+    fn compare_versions_is_a_total_order_across_semver_and_fallback() {
+        let versions = ["1.0.0+build", "1.0.0", "1.0"];
+        for a in versions {
+            for b in versions {
+                assert_eq!(
+                    compare_versions(a, b),
+                    compare_versions(b, a).reverse(),
+                    "antisymmetry for {a} vs {b}"
+                );
+                for c in versions {
+                    if compare_versions(a, b) != Ordering::Greater
+                        && compare_versions(b, c) != Ordering::Greater
+                    {
+                        assert_ne!(
+                            compare_versions(a, c),
+                            Ordering::Greater,
+                            "transitivity for {a} <= {b} <= {c}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
