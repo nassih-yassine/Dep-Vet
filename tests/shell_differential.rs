@@ -20,6 +20,9 @@ impl Rng {
 }
 
 fn quote_word(rng: &mut Rng, raw: &str) -> String {
+    if raw.is_empty() {
+        return "''".to_string();
+    }
     match rng.below(4) {
         0 if raw.chars().all(|c| c.is_ascii_alphanumeric()) => raw.to_string(),
         1 => format!("'{}'", raw.replace('\'', "'\"'\"'")),
@@ -65,7 +68,10 @@ fn skip_assignments(words: &[String]) -> &[String] {
 fn parse_sh_records(output: &str) -> Vec<Vec<String>> {
     let mut records: Vec<(usize, Vec<String>)> = Vec::new();
     let mut current: Option<(usize, Vec<String>)> = None;
-    for field in output.split('\x1f').filter(|field| !field.is_empty()) {
+    for (position, field) in output.split('\x1f').enumerate() {
+        if position == 0 && field.is_empty() {
+            continue;
+        }
         if let Some(index) = field.strip_prefix('@').and_then(|value| value.parse().ok()) {
             if let Some(record) = current.take() {
                 records.push(record);
@@ -115,7 +121,7 @@ fn compare(script: &str) {
 #[test]
 fn tokenizer_matches_real_sh_on_generated_syntax_corpus() {
     let raws = [
-        "alpha", "beta", "a\\b", "x-y", "d.e", "123", "a;b", "a b", "#hash", "a'b",
+        "alpha", "beta", "a\\b", "x-y", "d.e", "123", "a;b", "a b", "#hash", "a'b", "",
     ];
     let operators = [";", "\n", "&&", "||", "|"];
     let mut rng = Rng(0x5eed_cafe_f00d);

@@ -111,11 +111,17 @@ fn compare_keys(left: &VersionKey, right: &VersionKey) -> Ordering {
             other => return other,
         },
     }
-    left.build.cmp(&right.build)
+    match (&left.build, &right.build) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(left), Some(right)) => compare_prerelease(left, right),
+    }
 }
 
 /// Compare prerelease markers token by token: numeric runs numerically
-/// (`rc10 > rc3`), text lexically, and a number outranks text.
+/// (`rc10 > rc3`), text lexically, and numeric identifiers sort below text
+/// identifiers as SemVer requires (`alpha > 1`).
 fn compare_prerelease(left: &str, right: &str) -> Ordering {
     #[derive(PartialEq, Eq)]
     enum Part {
@@ -164,8 +170,8 @@ fn compare_prerelease(left: &str, right: &str) -> Ordering {
                 Ordering::Equal => {}
                 other => return other,
             },
-            (Part::Number(_), Part::Text(_)) => return Ordering::Greater,
-            (Part::Text(_), Part::Number(_)) => return Ordering::Less,
+            (Part::Number(_), Part::Text(_)) => return Ordering::Less,
+            (Part::Text(_), Part::Number(_)) => return Ordering::Greater,
         }
     }
     left.len().cmp(&right.len())
@@ -225,5 +231,7 @@ mod tests {
         assert_eq!(compare_versions("1!2.0", "2.0"), Ordering::Greater);
         assert_eq!(compare_versions("2.0.0rc10", "2.0.0rc3"), Ordering::Greater);
         assert_eq!(compare_versions("1.2", "1.2.0"), Ordering::Equal);
+        assert_eq!(compare_versions("1.0.0-1", "1.0.0-alpha"), Ordering::Less);
+        assert_eq!(compare_versions("1.0+10", "1.0+2"), Ordering::Greater);
     }
 }

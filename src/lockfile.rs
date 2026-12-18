@@ -1397,7 +1397,7 @@ fn parse_yarn(body: &str) -> LockContents {
         if selector == "__metadata" {
             continue;
         }
-        match yarn_descriptor_name(&selector) {
+        match yarn_package_name(&selector) {
             Some(name) => {
                 packages.push(LockedPackage::new(name, version).with_hashes(hashes));
             }
@@ -1408,20 +1408,35 @@ fn parse_yarn(body: &str) -> LockContents {
     finish_with_notes(packages, skipped, notes)
 }
 
-/// The package name in a Yarn descriptor, including scoped names and Berry
-/// `patch:` ranges (`pkg@patch:pkg@npm%3A1.2.3`).
-fn yarn_descriptor_name(selector: &str) -> Option<String> {
-    let selector = selector.trim().trim_matches('"');
-    if let Some(rest) = selector.strip_prefix('@') {
+/// Split a Yarn descriptor into its declared name and range.
+fn split_yarn_descriptor(raw: &str) -> Option<(String, String)> {
+    let raw = raw.trim().trim_matches('"');
+    if let Some(rest) = raw.strip_prefix('@') {
         let slash = rest.find('/')?;
         let after = &rest[slash + 1..];
         let at = after.find('@')?;
-        let name = &selector[..1 + slash + 1 + at];
-        return (!name.is_empty()).then(|| name.to_string());
+        let name = &raw[..1 + slash + 1 + at];
+        let range = &after[at + 1..];
+        return (!name.is_empty() && !range.is_empty())
+            .then(|| (name.to_string(), range.to_string()));
     }
-    let at = selector.find('@')?;
-    let name = &selector[..at];
-    (!name.is_empty()).then(|| name.to_string())
+    let at = raw.find('@')?;
+    let name = &raw[..at];
+    let range = &raw[at + 1..];
+    (!name.is_empty() && !range.is_empty()).then(|| (name.to_string(), range.to_string()))
+}
+
+/// The registry package name in a Yarn descriptor. Yarn `npm:` aliases
+/// (`@alias/pkg@npm:@real/pkg@^1`) resolve to the installed package, not the
+/// alias key; `patch:` keeps the patched package name.
+pub(crate) fn yarn_package_name(selector: &str) -> Option<String> {
+    let (alias, range) = split_yarn_descriptor(selector)?;
+    if let Some(target) = range.strip_prefix("npm:")
+        && let Some((real, _)) = split_yarn_descriptor(target)
+    {
+        return Some(real);
+    }
+    Some(alias)
 }
 
 /// Bundler writes `GEM` specs as `    name (version)` with nested dependencies
@@ -4042,5 +4057,21 @@ sdks:
         let contents = parse(Format::PubspecLock, "packages: {}\n").unwrap();
         assert!(contents.packages.is_empty());
         assert!(contents.skipped.is_empty());
+    }
+    #[test]
+    fn yarn_aliases_resolve_to_the_installed_package() {
+        assert_eq!(
+            yarn_package_name("@typescript-eslint/parser-v2@npm:@typescript-eslint/parser@^2.26.0")
+                .as_deref(),
+            Some("@typescript-eslint/parser")
+        );
+        assert_eq!(
+            yarn_package_name("alias@npm:real@^1.0.0").as_deref(),
+            Some("real")
+        );
+        assert_eq!(
+            yarn_package_name("pkg@patch:pkg@npm%3A1.2.3").as_deref(),
+            Some("pkg")
+        );
     }
 }

@@ -20,17 +20,38 @@ pub struct Settings {
     pub allow_insecure_bases: bool,
 }
 
+fn get_key<'a>(values: &'a HashMap<OsString, OsString>, key: &str) -> Option<&'a OsString> {
+    #[cfg(windows)]
+    {
+        values
+            .iter()
+            .find(|(name, _)| name.to_string_lossy().eq_ignore_ascii_case(key))
+            .map(|(_, value)| value)
+    }
+    #[cfg(not(windows))]
+    {
+        values.get(OsStr::new(key))
+    }
+}
+
+fn set_key(values: &mut HashMap<OsString, OsString>, key: &str, value: OsString) {
+    #[cfg(windows)]
+    {
+        values.retain(|name, _| !name.to_string_lossy().eq_ignore_ascii_case(key));
+    }
+    values.insert(OsString::from(key), value);
+}
+
 impl Settings {
     pub fn from_env() -> Self {
         let values: HashMap<OsString, OsString> = std::env::vars_os().collect();
         let value = |key: &str| -> Option<String> {
-            values
-                .get(OsStr::new(key))
+            get_key(&values, key)
                 .and_then(|value| value.to_str())
                 .map(str::to_string)
         };
         let flag = |key: &str| value(key).is_some_and(|text| text == "1");
-        let offline = match values.get(OsStr::new("DEPVET_OFFLINE")) {
+        let offline = match get_key(&values, "DEPVET_OFFLINE") {
             Some(raw) => !raw.to_str().is_some_and(|text| {
                 matches!(
                     text.to_ascii_lowercase().as_str(),
@@ -53,39 +74,42 @@ impl Settings {
     pub fn apply_cli(&mut self, cli: &Cli) {
         if cli.offline {
             self.offline = true;
-            self.values.insert("DEPVET_OFFLINE".into(), "1".into());
+            set_key(&mut self.values, "DEPVET_OFFLINE", "1".into());
         }
         if cli.ascii {
             self.ascii = true;
-            self.values.insert("DEPVET_ASCII".into(), "1".into());
+            set_key(&mut self.values, "DEPVET_ASCII", "1".into());
         }
         if cli.dev_registry {
             self.allow_insecure_bases = true;
-            self.values
-                .insert("DEPVET_ALLOW_INSECURE_BASES".into(), "1".into());
+            set_key(&mut self.values, "DEPVET_ALLOW_INSECURE_BASES", "1".into());
         }
     }
 
     pub fn var(&self, key: &str) -> Option<String> {
-        self.values
-            .get(OsStr::new(key))
+        get_key(&self.values, key)
             .and_then(|value| value.to_str())
             .map(str::to_string)
     }
 
     pub fn var_os(&self, key: &str) -> Option<OsString> {
-        self.values.get(OsStr::new(key)).cloned()
+        get_key(&self.values, key).cloned()
     }
 
     pub fn has(&self, key: &str) -> bool {
-        self.values.contains_key(OsStr::new(key))
+        get_key(&self.values, key).is_some()
     }
 
     pub fn string_map(&self) -> HashMap<String, String> {
         self.values
             .iter()
             .filter_map(|(key, value)| {
-                Some((key.to_str()?.to_string(), value.to_str()?.to_string()))
+                let key = key.to_str()?;
+                #[cfg(windows)]
+                let key = key.to_ascii_uppercase();
+                #[cfg(not(windows))]
+                let key = key.to_string();
+                Some((key, value.to_str()?.to_string()))
             })
             .collect()
     }
@@ -95,8 +119,10 @@ impl Settings {
     }
 }
 
-pub fn install(settings: Settings) {
-    let _ = SETTINGS.set(settings);
+/// Install the process settings once. Returns false when an earlier
+/// environment-derived or installed value already fixed the process policy.
+pub fn install(settings: Settings) -> bool {
+    SETTINGS.set(settings).is_ok()
 }
 
 pub fn get() -> &'static Settings {
@@ -126,5 +152,21 @@ mod tests {
             .insert("DEPVET_OFFLINE".into(), "false".into());
         let parsed = Settings::from_env();
         assert_eq!(parsed.var("DEPVET_NOT_SET_ANYWHERE"), None);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_environment_lookups_ignore_case() {
+        let mut values = HashMap::new();
+        values.insert("DepVet_Offline".into(), "1".into());
+        let settings = Settings {
+            values,
+            offline: false,
+            ascii: false,
+            allow_insecure_bases: false,
+        };
+        assert!(settings.has("DEPVET_OFFLINE"));
+        assert_eq!(settings.var("depvet_offline").as_deref(), Some("1"));
+        let map = settings.string_map();
+        assert!(map.contains_key("DEPVET_OFFLINE"), "{map:?}");
     }
 }

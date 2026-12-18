@@ -125,29 +125,30 @@ pub fn mcp_config_scan(body: &str) {
 }
 
 pub fn hook_stdin(selector: u8, strict: bool, bytes: &[u8]) {
-    let body = match crate::hook::decode_stdin(bytes, 4096) {
-        Ok(body) => body,
-        Err(_) => {
-            let _ = crate::hook::decide(3, None, strict);
-            return;
-        }
+    let decoded = crate::hook::decode_stdin(bytes, crate::hook::MAX_STDIN_BYTES);
+    let command = match &decoded {
+        Ok(body) => match selector % 3 {
+            0 | 1 => crate::hook::read_command(body),
+            _ => crate::hook::read_cursor_command(body),
+        },
+        Err(_) => None,
     };
-    let command = match selector % 3 {
-        0 => crate::hook::read_command(&body),
-        1 => crate::hook::read_command(&body),
-        _ => crate::hook::read_cursor_command(&body),
+    let code = if decoded.is_ok() && command.is_some() {
+        0
+    } else {
+        3
     };
-    let code = if command.is_some() { 0 } else { 3 };
     let decision = crate::hook::decide(code, None, strict);
+    let unchecked = Some(crate::hook::unchecked_reason(None, code));
     match selector % 3 {
         0 => {
             let _ = crate::hook::render(&decision);
         }
         1 => {
-            let _ = crate::hook::render_codex(&decision, Some("unchecked".to_string()));
+            let _ = crate::hook::render_codex(&decision, unchecked);
         }
         _ => {
-            let _ = crate::hook::render_cursor(&decision, Some("unchecked".to_string()));
+            let _ = crate::hook::render_cursor(&decision, unchecked);
         }
     }
 }

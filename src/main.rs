@@ -146,7 +146,12 @@ fn run() -> ExitCode {
     };
     let mut settings = dep_vet::settings::Settings::from_env();
     settings.apply_cli(&cli);
-    dep_vet::settings::install(settings);
+    if !dep_vet::settings::install(settings) {
+        eprintln!(
+            "dep-vet: process settings were already initialized; refusing to ignore the requested policy (exit {TOOL_ERROR})."
+        );
+        return ExitCode::from(TOOL_ERROR);
+    }
     // The hook runtime runs on every shell tool call. It must read stdin and
     // emit a decision even when a config or override check would fail,
     // otherwise the agent sees a tool failure with no verdict. install and

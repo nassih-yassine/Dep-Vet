@@ -147,10 +147,18 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
                             kind,
                         });
                     }
-                    _ => unresolved.push(format!(
-                        "{}:{name}",
-                        if from.is_empty() { "(root)" } else { from }
-                    )),
+                    _ => {
+                        let bounded = bases.len() >= MAX_NODE_MODULES_DEPTH;
+                        unresolved.push(format!(
+                            "{}:{name}{}",
+                            if from.is_empty() { "(root)" } else { from },
+                            if bounded {
+                                " (resolution search bounded at 128 levels)"
+                            } else {
+                                ""
+                            }
+                        ));
+                    }
                 }
             }
         }
@@ -834,7 +842,10 @@ fn yarn_from_lock(body: &str) -> Result<DependencyGraph, String> {
         {
             continue;
         }
-        let Some((name, _)) = descriptor(&selector) else {
+        let Some((_declared, _)) = descriptor(&selector) else {
+            continue;
+        };
+        let Some(name) = crate::lockfile::yarn_package_name(&selector) else {
             continue;
         };
         entries.push(Entry {
@@ -867,11 +878,14 @@ fn yarn_from_lock(body: &str) -> Result<DependencyGraph, String> {
     for entry in &entries {
         let from = format!("{}@{}", entry.name, entry.version);
         for (name, range) in &entry.dependencies {
-            match selector_map.get(&(name.clone(), range.clone())) {
+            let lookup = selector_map
+                .get(&(name.clone(), range.clone()))
+                .or_else(|| selector_map.get(&(name.clone(), format!("npm:{range}"))));
+            match lookup {
                 Some((to_name, to_version)) => edges.push(DependencyEdge {
                     from: from.clone(),
                     to: format!("{to_name}@{to_version}"),
-                    name: name.clone(),
+                    name: to_name.clone(),
                     kind: EdgeKind::Normal,
                 }),
                 None => unresolved.push(format!("{from}:{name}@{range}")),
@@ -1862,5 +1876,17 @@ b@2.0.0:
         assert!(!rendered.contains("not in the lockfile"), "{rendered}");
         assert!(rendered.contains("x@2.0.0"), "{rendered}");
         assert!(rendered.contains("left-pad@1.3.0"), "{rendered}");
+    }
+    #[test]
+    fn yarn_bare_ranges_match_npm_protocol_selectors() {
+        let body = "\"a@npm:1.0.0\":\n  version: 1.0.0\n  dependencies:\n    b: ^1.0.0\n\n\"b@npm:^1.0.0\":\n  version: 1.1.0\n";
+        let graph = yarn_from_lock(body).unwrap();
+        assert!(graph.unresolved.is_empty(), "{:?}", graph.unresolved);
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| { edge.from == "a@1.0.0" && edge.to == "b@1.1.0" && edge.name == "b" })
+        );
     }
 }

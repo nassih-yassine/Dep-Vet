@@ -38,10 +38,24 @@ class DetectionCorpusTest(unittest.TestCase):
         ]
         summary = corpus.summarize(results, "benign")
         self.assertEqual(summary["overall"]["total"], 4)
-        self.assertEqual(summary["overall"]["flagged"], 2)
+        self.assertEqual(summary["overall"]["flagged"], 1)
+        self.assertEqual(summary["overall"]["could_not_check"], 1)
         self.assertEqual(summary["overall"]["timeouts"], 1)
         self.assertEqual(summary["by_ecosystem"]["npm"]["exits"], {"0": 1, "1": 0, "2": 1, "3": 0})
-        self.assertEqual(summary["by_ecosystem"]["pypi"]["flagged"], 1)
+        self.assertEqual(summary["by_ecosystem"]["pypi"]["flagged"], 0)
+        self.assertEqual(summary["by_ecosystem"]["pypi"]["could_not_check"], 1)
+
+    def test_run_case_inserts_option_terminator(self):
+        import unittest.mock
+        captured = {}
+        def fake_run(command, **kwargs):
+            captured["command"] = command
+            class Result:
+                returncode = 0
+            return Result()
+        with unittest.mock.patch.object(corpus.subprocess, "run", fake_run):
+            row = corpus.run_case("dep-vet", {"ecosystem": "npm", "name": "--flag", "version": "1.0.0"}, "/tmp", 5)
+        self.assertEqual(captured["command"][2:], ["npm", "--", "--flag@1.0.0"])
 
     def test_verify_malicious_rejects_short_file(self):
         with tempfile.TemporaryDirectory() as directory:

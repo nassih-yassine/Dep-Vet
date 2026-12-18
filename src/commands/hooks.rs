@@ -258,14 +258,20 @@ fn git_root() -> anyhow::Result<std::path::PathBuf> {
     ))
 }
 
-fn git_hooks_path(root: &std::path::Path) -> anyhow::Result<Option<String>> {
+fn git_hooks_path(root: &std::path::Path, local: bool) -> anyhow::Result<Option<String>> {
+    let args: &[&str] = if local {
+        &["config", "--local", "--get", "core.hooksPath"]
+    } else {
+        &["config", "--get", "core.hooksPath"]
+    };
     let output = std::process::Command::new("git")
         .current_dir(root)
-        .args(["config", "--get", "core.hooksPath"])
+        .args(args)
         .output()?;
     if output.status.success() {
-        let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        return Ok((!value.is_empty()).then_some(value));
+        let raw = String::from_utf8_lossy(&output.stdout);
+        let value = raw.trim_end_matches(['\r', '\n']);
+        return Ok((!value.is_empty()).then(|| value.to_string()));
     }
     Ok(None)
 }
@@ -320,7 +326,7 @@ fn install_git(write: bool) -> anyhow::Result<u8> {
             }
         }
     }
-    if let Some(current) = git_hooks_path(&root)?
+    if let Some(current) = git_hooks_path(&root, false)?
         && current != ".githooks"
     {
         anyhow::bail!("core.hooksPath is already set to '{current}'; refusing to overwrite it");
@@ -342,10 +348,10 @@ fn install_git(write: bool) -> anyhow::Result<u8> {
         }
     }
     if write {
-        if git_hooks_path(&root)?.as_deref() != Some(".githooks") {
+        if git_hooks_path(&root, true)?.as_deref() != Some(".githooks") {
             let status = std::process::Command::new("git")
                 .current_dir(&root)
-                .args(["config", "core.hooksPath", ".githooks"])
+                .args(["config", "--local", "core.hooksPath", ".githooks"])
                 .status()?;
             if !status.success() {
                 anyhow::bail!("git config core.hooksPath failed");
@@ -393,7 +399,7 @@ fn uninstall_git(write: bool) -> anyhow::Result<u8> {
             std::fs::remove_file(&path)?;
         }
     }
-    let hooks_path = git_hooks_path(&root)?;
+    let hooks_path = git_hooks_path(&root, true)?;
     let owns_hooks_path = hooks_path.as_deref() == Some(".githooks");
     if foreign_remaining || !owns_hooks_path {
         if write && hooks_path.is_some() {
@@ -404,7 +410,7 @@ fn uninstall_git(write: bool) -> anyhow::Result<u8> {
     if write {
         let _ = std::process::Command::new("git")
             .current_dir(&root)
-            .args(["config", "--unset", "core.hooksPath"])
+            .args(["config", "--local", "--unset", "core.hooksPath"])
             .status();
     } else {
         let _ = crate::commands::output::write_stdout(

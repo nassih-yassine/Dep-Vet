@@ -6,6 +6,7 @@ import concurrent.futures
 import pathlib
 import subprocess
 import sys
+import json
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -22,11 +23,17 @@ def fetch_names(registry, limit):
             f"{registry}/packages?sort=downloads&order=desc&per_page=100&page={number}"
         )
         request = urllib.request.Request(url, headers=UA)
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return __import__("json").load(response)
-        except Exception:
-            return []
+        last_error = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return json.load(response)
+            except Exception as error:
+                last_error = error
+                if attempt < 2:
+                    import time
+                    time.sleep(1 + attempt)
+        raise RuntimeError(f"ranking page {number} failed: {last_error}")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
         for batch in pool.map(page, range(1, pages + 1)):
@@ -57,7 +64,11 @@ def main(argv):
         return
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    names = fetch_names(args.registry, args.limit)
+    try:
+        names = fetch_names(args.registry, args.limit)
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     (out / f"ranking-{args.limit}.txt").write_text("\n".join(names) + "\n")
     for rank in [int(value) for value in args.ranks.split(",")]:
         seed = out / f"seed-{rank}.txt"
@@ -75,7 +86,9 @@ def main(argv):
             check=False,
         )
         print(f"rank={rank} fetched={len(names)} {result.stdout.strip()} {result.stderr.strip()}")
+        if result.returncode != 0:
+            return result.returncode
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    raise SystemExit(main(sys.argv[1:]))

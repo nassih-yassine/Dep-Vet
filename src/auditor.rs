@@ -212,6 +212,148 @@ impl Auditor {
         Ok(self.finish_report(report))
     }
 
+    /// Compatibility wrapper for callers of the original npm-only API.
+    #[deprecated(note = "use Auditor::audit(Ecosystem::Npm, ...)")]
+    pub fn audit_npm(
+        &self,
+        spec: &PackageSpec,
+        local: &[String],
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, RegistryError> {
+        self.audit(Ecosystem::Npm, spec, local, now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::Npm(error) => error,
+                _ => unreachable!("npm audit returned another ecosystem error"),
+            })
+    }
+
+    #[deprecated(note = "use Auditor::audit(Ecosystem::Composer, ...)")]
+    pub fn audit_composer(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, ComposerError> {
+        self.audit(Ecosystem::Composer, spec, &[], now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::Composer(error) => error,
+                _ => unreachable!("composer audit returned another ecosystem error"),
+            })
+    }
+
+    #[deprecated(note = "use Auditor::audit(Ecosystem::Pub, ...)")]
+    pub fn audit_pub(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, PubDevError> {
+        self.audit(Ecosystem::Pub, spec, &[], now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::Pub(error) => error,
+                _ => unreachable!("pub audit returned another ecosystem error"),
+            })
+    }
+
+    #[deprecated(note = "use Auditor::audit(Ecosystem::Maven, ...)")]
+    pub fn audit_maven(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, MavenError> {
+        self.audit(Ecosystem::Maven, spec, &[], now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::Maven(error) => error,
+                _ => unreachable!("maven audit returned another ecosystem error"),
+            })
+    }
+
+    #[deprecated(note = "use Auditor::audit(Ecosystem::NuGet, ...)")]
+    pub fn audit_nuget(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, NugetError> {
+        self.audit(Ecosystem::NuGet, spec, &[], now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::NuGet(error) => error,
+                _ => unreachable!("nuget audit returned another ecosystem error"),
+            })
+    }
+
+    #[deprecated(note = "use Auditor::audit(Ecosystem::RubyGems, ...)")]
+    pub fn audit_gem(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, GemError> {
+        self.audit(Ecosystem::RubyGems, spec, &[], now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::RubyGems(error) => error,
+                _ => unreachable!("gem audit returned another ecosystem error"),
+            })
+    }
+
+    #[deprecated(note = "use Auditor::audit(Ecosystem::Jsr, ...)")]
+    pub fn audit_jsr(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, JsrError> {
+        self.audit(Ecosystem::Jsr, spec, &[], now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::Jsr(error) => error,
+                _ => unreachable!("jsr audit returned another ecosystem error"),
+            })
+    }
+
+    #[deprecated(note = "use Auditor::audit(Ecosystem::Go, ...)")]
+    pub fn audit_go(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, GoError> {
+        self.audit(Ecosystem::Go, spec, &[], now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::Go(error) => error,
+                _ => unreachable!("go audit returned another ecosystem error"),
+            })
+    }
+
+    #[deprecated(note = "use Auditor::audit(Ecosystem::CratesIo, ...)")]
+    pub fn audit_crates(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, CratesError> {
+        self.audit(Ecosystem::CratesIo, spec, &[], now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::Crates(error) => error,
+                _ => unreachable!("crates audit returned another ecosystem error"),
+            })
+    }
+
+    #[deprecated(note = "use Auditor::audit(Ecosystem::Pypi, ...)")]
+    pub fn audit_pypi(
+        &self,
+        spec: &PackageSpec,
+        now: i64,
+        pre: Option<Pre<'_>>,
+    ) -> Result<PackageReport, PypiError> {
+        self.audit(Ecosystem::Pypi, spec, &[], now, pre)
+            .map_err(|error| match error {
+                RegistryFetchError::Pypi(error) => error,
+                _ => unreachable!("pypi audit returned another ecosystem error"),
+            })
+    }
+
     /// Advisory lists for a whole tree, in package order. JSR has no advisory
     /// source; a failed batch yields `None` for every package in it.
     pub fn advisories_for(

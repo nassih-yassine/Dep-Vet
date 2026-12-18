@@ -515,9 +515,13 @@ fn scan_servers(path: &str, raw: BTreeMap<String, serde_json::Value>) -> (usize,
         if let Some(url) = &server.url {
             strings.push(("url".to_string(), url.as_str()));
         }
+        let downloads_code = server
+            .command
+            .as_deref()
+            .is_some_and(|command| fetches_code(command, &server.args));
 
         if let Some(command) = &server.command {
-            if fetches_code(command, &server.args) {
+            if downloads_code {
                 findings.push(finding(
                     "mcp-remote-launch",
                     Severity::Warn,
@@ -581,7 +585,7 @@ fn scan_servers(path: &str, raw: BTreeMap<String, serde_json::Value>) -> (usize,
         }
 
         if !server.args.is_empty()
-            && let Some(flag) = argument_secret(&server.args.join(" "))
+            && let Some(flag) = argument_secret_tokens(&server.args)
         {
             findings.push(finding(
                 "mcp-plaintext-secret",
@@ -662,9 +666,7 @@ fn scan_servers(path: &str, raw: BTreeMap<String, serde_json::Value>) -> (usize,
                         URL_REFERENCE,
                         &redact_url(&url),
                     ));
-                } else if fetches_code(server.command.as_deref().unwrap_or_default(), &server.args)
-                    && let Some(host) = unknown_fetch_host(&url)
-                {
+                } else if downloads_code && let Some(host) = unknown_fetch_host(&url) {
                     findings.push(finding(
                         "mcp-unknown-host",
                         Severity::Warn,
@@ -758,14 +760,13 @@ const SECRET_QUERY: &[&str] = &[
 
 /// A literal secret passed as an argument: `--token abc`, `--api-key=abc`, or
 /// an inline `Authorization: Bearer ...`.
-fn argument_secret(value: &str) -> Option<String> {
-    let lower = value.to_ascii_lowercase();
-    if (lower.contains("authorization:") || lower.contains("authorization="))
-        && lower.contains("bearer")
+fn argument_secret_tokens(tokens: &[String]) -> Option<String> {
+    let joined = tokens.join(" ").to_ascii_lowercase();
+    if (joined.contains("authorization:") || joined.contains("authorization="))
+        && joined.contains("bearer")
     {
         return Some("authorization".to_string());
     }
-    let tokens = shell_words(value);
     for (index, token) in tokens.iter().enumerate() {
         let (flag, inline) = match token.split_once('=') {
             Some((flag, inline)) => (flag, Some(inline)),
@@ -801,6 +802,10 @@ fn argument_secret(value: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn argument_secret(value: &str) -> Option<String> {
+    argument_secret_tokens(&shell_words(value))
 }
 
 /// Split a command line into words, honouring single and double quotes so a
@@ -2620,5 +2625,19 @@ env = { GITHUB_TOKEN = "s3cr3t-value" }
             Err(McpConfigError::Decode { .. })
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn literal_mcp_argument_secrets_are_not_parsed_as_shell_comments() {
+        let (_, findings) = scan_config_text(
+            "mcp.json",
+            r##"{"mcpServers":{"s":{"command":"server","args":["--password","#abc123"]}}}"##,
+        )
+        .unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.id == "mcp-plaintext-secret"),
+            "{findings:?}"
+        );
     }
 }

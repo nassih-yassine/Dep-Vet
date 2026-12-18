@@ -24,7 +24,11 @@ fn main() {
     }
     let ecosystem = &args[1];
     let seed_text = std::fs::read_to_string(&args[2]).expect("read seed");
-    let seed: Vec<&str> = seed_text.lines().filter(|line| !line.is_empty()).collect();
+    let seed: Vec<&str> = seed_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
     let malicious: Vec<_> = rows(&args[3])
         .into_iter()
         .filter(|(eco, _)| eco == ecosystem)

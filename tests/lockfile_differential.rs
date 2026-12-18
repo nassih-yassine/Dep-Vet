@@ -17,14 +17,14 @@ fn fetched_lockfile_corpus_builds_graphs() {
     let mut checked = 0;
     for ecosystem in ["npm", "pnpm", "yarn"] {
         let directory = root.join(ecosystem);
-        let Ok(entries) = std::fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        let entries = std::fs::read_dir(&directory)
+            .unwrap_or_else(|error| panic!("read {}: {error}", directory.display()));
+        for entry in entries {
+            let entry = entry
+                .unwrap_or_else(|error| panic!("read entry in {}: {error}", directory.display()));
             let lock = entry.path().join("lockfile");
-            let Ok(body) = std::fs::read_to_string(&lock) else {
-                continue;
-            };
+            let body = std::fs::read_to_string(&lock)
+                .unwrap_or_else(|error| panic!("read {}: {error}", lock.display()));
             let format = match ecosystem {
                 "npm" => dep_vet::lockfile::Format::Npm,
                 "pnpm" => dep_vet::lockfile::Format::Pnpm,

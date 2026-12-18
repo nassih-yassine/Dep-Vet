@@ -71,7 +71,14 @@ fn read_word(chars: &[char], index: &mut usize) -> String {
                 continue;
             }
             if escaped {
-                word.push(ch);
+                match ch {
+                    '$' | '`' | '"' | '\\' => word.push(ch),
+                    '\n' => {}
+                    other => {
+                        word.push('\\');
+                        word.push(other);
+                    }
+                }
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
@@ -262,42 +269,34 @@ fn split_commands(input: &str) -> Vec<String> {
                 }
             }
             '<' | '>' => {
+                let start = index;
                 if ch == '<' && chars.get(index + 1) == Some(&'<') {
                     if chars.get(index + 2) == Some(&'<') {
                         index += 3;
-                        while index < chars.len() && chars[index].is_whitespace() {
+                        while index < chars.len() && matches!(chars[index], ' ' | '\t') {
                             index += 1;
                         }
                         let _ = read_word(&chars, &mut index);
+                        current.extend(chars[start..index].iter());
                         continue;
-                    }
-                    while current
-                        .chars()
-                        .last()
-                        .is_some_and(|last| last.is_ascii_digit())
-                    {
-                        current.pop();
                     }
                     index += 2;
                     let strip_tabs = chars.get(index) == Some(&'-');
                     if strip_tabs {
                         index += 1;
                     }
-                    while index < chars.len() && chars[index].is_whitespace() {
+                    while index < chars.len() && matches!(chars[index], ' ' | '\t') {
                         index += 1;
                     }
+                    let had_delimiter = index < chars.len()
+                        && !chars[index].is_whitespace()
+                        && chars[index] != '\n';
                     let delimiter = read_word(&chars, &mut index);
-                    if !delimiter.is_empty() {
+                    if had_delimiter {
                         heredocs.push((delimiter, strip_tabs));
                     }
+                    current.extend(chars[start..index].iter());
                     continue;
-                }
-                while current
-                    .chars()
-                    .last()
-                    .is_some_and(|last| last.is_ascii_digit())
-                {
-                    current.pop();
                 }
                 index += 1;
                 while index < chars.len() && matches!(chars[index], '<' | '>' | '&') {
@@ -307,6 +306,7 @@ fn split_commands(input: &str) -> Vec<String> {
                     index += 1;
                 }
                 let _ = read_word(&chars, &mut index);
+                current.extend(chars[start..index].iter());
             }
             _ => {
                 current.push(ch);
@@ -327,6 +327,7 @@ pub fn words(input: &str) -> Vec<String> {
     let mut started = false;
     let mut quote: Option<char> = None;
     let mut escaped = false;
+    let mut quoted_token = false;
     let mut index = 0;
     while index < chars.len() {
         let ch = chars[index];
@@ -338,11 +339,19 @@ pub fn words(input: &str) -> Vec<String> {
                     current.push(ch);
                 }
                 started = true;
+                quoted_token = true;
                 index += 1;
                 continue;
             }
             if escaped {
-                current.push(ch);
+                match ch {
+                    '$' | '`' | '"' | '\\' => current.push(ch),
+                    '\n' => {}
+                    other => {
+                        current.push('\\');
+                        current.push(other);
+                    }
+                }
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
@@ -352,6 +361,7 @@ pub fn words(input: &str) -> Vec<String> {
                 current.push(ch);
             }
             started = true;
+            quoted_token = true;
             index += 1;
             continue;
         }
@@ -361,6 +371,7 @@ pub fn words(input: &str) -> Vec<String> {
             }
             escaped = false;
             started = true;
+            quoted_token = true;
             index += 1;
             continue;
         }
@@ -370,6 +381,7 @@ pub fn words(input: &str) -> Vec<String> {
                 continue;
             }
             escaped = true;
+            quoted_token = true;
             index += 1;
             continue;
         }
@@ -377,6 +389,7 @@ pub fn words(input: &str) -> Vec<String> {
             '\'' | '"' => {
                 quote = Some(ch);
                 started = true;
+                quoted_token = true;
                 index += 1;
             }
             '`' => {
@@ -396,6 +409,7 @@ pub fn words(input: &str) -> Vec<String> {
                     }
                 }
                 started = true;
+                quoted_token = true;
             }
             '$' if chars.get(index + 1) == Some(&'(') => {
                 let start = index;
@@ -419,6 +433,7 @@ pub fn words(input: &str) -> Vec<String> {
                 }
                 current.extend(chars.iter().take(index).skip(start));
                 started = true;
+                quoted_token = true;
             }
             '#' if !started => {
                 index += 1;
@@ -427,17 +442,16 @@ pub fn words(input: &str) -> Vec<String> {
                 }
             }
             '<' | '>' => {
-                while current
-                    .chars()
-                    .last()
-                    .is_some_and(|last| last.is_ascii_digit())
-                {
-                    current.pop();
-                }
-                if started && !current.is_empty() {
+                let descriptor = !quoted_token
+                    && !current.is_empty()
+                    && current.chars().all(|character| character.is_ascii_digit());
+                if descriptor {
+                    current.clear();
+                } else if started && !current.is_empty() {
                     out.push(std::mem::take(&mut current));
                 }
                 started = false;
+                quoted_token = false;
                 index += 1;
                 while index < chars.len() && matches!(chars[index], '<' | '>' | '&') {
                     index += 1;
@@ -452,6 +466,7 @@ pub fn words(input: &str) -> Vec<String> {
                     out.push(std::mem::take(&mut current));
                     started = false;
                 }
+                quoted_token = false;
                 index += 1;
             }
             _ if ch.is_whitespace() => {
@@ -459,6 +474,7 @@ pub fn words(input: &str) -> Vec<String> {
                     out.push(std::mem::take(&mut current));
                     started = false;
                 }
+                quoted_token = false;
                 index += 1;
             }
             _ => {
@@ -477,18 +493,16 @@ pub fn words(input: &str) -> Vec<String> {
 /// Bodies of `$(...)`, backticks, and `( ... )` constructs, outermost first.
 pub fn subshell_bodies(input: &str) -> Vec<String> {
     let chars: Vec<char> = input.chars().collect();
-    let mut bodies = Vec::new();
+    let mut raw_bodies: Vec<(usize, String)> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
     let mut index = 0;
     let mut quote: Option<char> = None;
     let mut escaped = false;
+    let mut at_word_start = true;
     while index < chars.len() {
         let ch = chars[index];
-        if let Some(open) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' && open != '\'' {
-                escaped = true;
-            } else if ch == open {
+        if quote == Some('\'') {
+            if ch == '\'' {
                 quote = None;
             }
             index += 1;
@@ -496,56 +510,122 @@ pub fn subshell_bodies(input: &str) -> Vec<String> {
         }
         if escaped {
             escaped = false;
+            at_word_start = false;
             index += 1;
             continue;
         }
         if ch == '\\' {
             escaped = true;
+            at_word_start = false;
             index += 1;
             continue;
         }
-        if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-            index += 1;
-            continue;
-        }
-        if ch == '#' {
-            while index < chars.len() && chars[index] != '\n' {
+        if quote == Some('"') {
+            if ch == '"' {
+                quote = None;
+                at_word_start = false;
                 index += 1;
-            }
-            continue;
-        }
-        if ch == '$'
-            && chars.get(index + 1) == Some(&'(')
-            && let Some(end) = closing_paren(&chars, index + 2)
-        {
-            bodies.push(chars[index + 2..end].iter().collect());
-            index = end + 1;
-            continue;
-        }
-        if ch == '`' {
-            let start = index + 1;
-            let mut cursor = start;
-            while cursor < chars.len() && chars[cursor] != '`' {
-                if chars[cursor] == '\\' {
-                    cursor += 1;
-                }
-                cursor += 1;
-            }
-            if cursor < chars.len() {
-                bodies.push(chars[start..cursor].iter().collect());
-                index = cursor + 1;
                 continue;
             }
-        }
-        if ch == '('
-            && let Some(end) = closing_paren(&chars, index + 1)
-        {
-            bodies.push(chars[index + 1..end].iter().collect());
-            index = end + 1;
+            if ch == '$' && chars.get(index + 1) == Some(&'(') {
+                if let Some(end) = closing_paren(&chars, index + 2) {
+                    raw_bodies.push((index + 1, chars[index + 2..end].iter().collect()));
+                    index = end + 1;
+                    at_word_start = false;
+                    continue;
+                }
+                index += 2;
+                continue;
+            }
+            if ch == '`' {
+                let start = index + 1;
+                let mut cursor = start;
+                while cursor < chars.len() && chars[cursor] != '`' {
+                    if chars[cursor] == '\\' {
+                        cursor += 1;
+                    }
+                    cursor += 1;
+                }
+                if cursor < chars.len() {
+                    raw_bodies.push((index, chars[start..cursor].iter().collect()));
+                    index = cursor + 1;
+                    at_word_start = false;
+                    continue;
+                }
+            }
+            index += 1;
             continue;
         }
-        index += 1;
+        match ch {
+            '\'' => {
+                quote = Some('\'');
+                at_word_start = false;
+                index += 1;
+            }
+            '"' => {
+                quote = Some('"');
+                at_word_start = false;
+                index += 1;
+            }
+            '#' if at_word_start => {
+                while index < chars.len() && chars[index] != '\n' {
+                    index += 1;
+                }
+            }
+            '$' if chars.get(index + 1) == Some(&'(') => {
+                stack.push(index + 1);
+                at_word_start = false;
+                index += 2;
+            }
+            '`' => {
+                let start = index + 1;
+                let mut cursor = start;
+                while cursor < chars.len() && chars[cursor] != '`' {
+                    if chars[cursor] == '\\' {
+                        cursor += 1;
+                    }
+                    cursor += 1;
+                }
+                if cursor < chars.len() {
+                    raw_bodies.push((index, chars[start..cursor].iter().collect()));
+                    index = cursor + 1;
+                    at_word_start = false;
+                } else {
+                    index += 1;
+                }
+            }
+            '(' => {
+                stack.push(index);
+                at_word_start = false;
+                index += 1;
+            }
+            ')' => {
+                if let Some(open) = stack.pop() {
+                    raw_bodies.push((open, chars[open + 1..index].iter().collect()));
+                }
+                at_word_start = false;
+                index += 1;
+            }
+            _ if ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '<' | '>') => {
+                at_word_start = true;
+                index += 1;
+            }
+            _ => {
+                at_word_start = false;
+                index += 1;
+            }
+        }
+    }
+    raw_bodies.sort_by_key(|(position, _)| *position);
+    let mut bodies = Vec::new();
+    let mut covered_until: Option<usize> = None;
+    for (position, body) in raw_bodies {
+        let end = position + body.chars().count() + 2;
+        if covered_until.is_some_and(|until| position < until) {
+            continue;
+        }
+        bodies.push(body);
+        covered_until = Some(end);
     }
     bodies
 }
@@ -628,5 +708,54 @@ mod tests {
             "{:?}",
             subshell_bodies("echo $(npm i evil)")
         );
+    }
+    #[test]
+    fn double_quoted_backslashes_and_redirect_descriptors_follow_posix() {
+        assert_eq!(
+            words(r#"echo "a\qb" "x\"y""#),
+            vec!["echo", "a\\qb", "x\"y"]
+        );
+        assert_eq!(words("npm i pkg2>log"), vec!["npm", "i", "pkg2"]);
+        assert_eq!(words("cat 2>log"), vec!["cat"]);
+        assert_eq!(words("cat 2<<<data"), vec!["cat"]);
+        assert_eq!(words("echo \"2\">log"), vec!["echo", "2"]);
+        assert_eq!(parse("echo hello >out")[0].source, "echo hello >out");
+        assert_eq!(words("echo hello >out"), vec!["echo", "hello"]);
+    }
+
+    #[test]
+    fn quoted_empty_heredoc_delimiter_and_substitutions_are_seen() {
+        let commands = parse("cat <<''\nnpm i evil\n\nnpm i safe");
+        assert!(
+            commands
+                .iter()
+                .all(|command| !command.words.iter().any(|word| word == "evil")),
+            "{commands:?}"
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|command| command.words.iter().any(|word| word == "safe")),
+            "{commands:?}"
+        );
+        assert!(
+            subshell_bodies("echo \"$(npm i evil)\"")
+                .iter()
+                .any(|body| body.contains("npm i evil"))
+        );
+        assert!(
+            subshell_bodies("echo ref#tag $(npm i evil)")
+                .iter()
+                .any(|body| body.contains("npm i evil"))
+        );
+    }
+
+    #[test]
+    fn unmatched_openers_do_not_rescan_quadratically() {
+        let input = "(')'".repeat(20_000);
+        let started = std::time::Instant::now();
+        let bodies = subshell_bodies(&input);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(bodies.is_empty(), "{bodies:?}");
     }
 }

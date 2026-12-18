@@ -1986,37 +1986,47 @@ fn hook_times_out_and_allows() {
     assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
 }
 
-/// An install the parser cannot see must be noted, not treated as "no
-/// packages". Subshells and a path-qualified binary were both silent.
+/// Installs inside shell groups are audited, while path-qualified binaries
+/// keep their disclosure note.
 #[test]
-fn guard_notes_a_subshell_install() {
-    let registry = registry_with(&[], None);
-    for (command, needle) in [
-        ("$(npm i evil)", "subshell"),
-        ("`npm i evil`", "subshell"),
-        ("(npm i evil)", "subshell"),
-        ("/usr/bin/npm i evil", "path-qualified"),
-    ] {
+fn guard_audits_subshell_installs_and_notes_path_qualified() {
+    let package = PackageFixture::clean("evil");
+    let registry = registry_with(&[package], None);
+    for command in ["$(npm i evil)", "`npm i evil`", "(npm i evil)"] {
         let output = registry
             .command()
             .args(["guard", "--check", "--json", "--", command])
             .assert()
-            .code(3)
+            .code(0)
             .get_output()
             .stdout
             .clone();
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        let notes: Vec<&str> = value["notes"]
-            .as_array()
-            .map(|notes| notes.iter().filter_map(serde_json::Value::as_str).collect())
-            .unwrap_or_default();
-        assert!(
-            notes.iter().any(|note| note.contains(needle)),
-            "{command}: expected a '{needle}' note, got {notes:?}"
-        );
+        let packages = value["packages"].as_array().unwrap();
+        assert_eq!(packages.len(), 1, "{command}: {value}");
+        assert_eq!(packages[0]["name"], "evil", "{command}: {value}");
     }
 
     let output = registry
+        .command()
+        .args(["guard", "--check", "--json", "--", "/usr/bin/npm i evil"])
+        .assert()
+        .code(3)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap_or_default().contains("path-qualified")),
+        "{value}"
+    );
+
+    let empty = registry_with(&[], None);
+    let output = empty
         .command()
         .args(["hook", "claude", "--strict"])
         .write_stdin(hook_input("$(npm i evil)"))
@@ -14376,4 +14386,55 @@ fn offline_missing_advisory_gap_reaches_guard_outdated_workspace_and_mcp() {
     drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[test]
+fn hook_install_git_preserves_hooks_path_whitespace_and_sets_local_config() {
+    let repo = Repo::new();
+    repo.git(&["config", "core.hooksPath", ".githooks "]);
+    let refused = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !refused.status.success(),
+        "foreign path with trailing space must be refused"
+    );
+    let raw = std::process::Command::new("git")
+        .current_dir(repo.path())
+        .args(["config", "--get", "core.hooksPath"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&raw.stdout), ".githooks \n");
+
+    let repo = Repo::new();
+    let global = tempfile::tempdir().unwrap();
+    let config = global.path().join("gitconfig");
+    std::process::Command::new("git")
+        .args([
+            "config",
+            "--file",
+            config.to_str().unwrap(),
+            "core.hooksPath",
+            ".githooks",
+        ])
+        .status()
+        .unwrap();
+    let installed = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"))
+        .current_dir(repo.path())
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .args(["hook", "install", "git", "--write"])
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert_eq!(
+        git_config(
+            repo.path(),
+            &["config", "--local", "--get", "core.hooksPath"]
+        )
+        .as_deref(),
+        Some(".githooks"),
+        "an inherited global hooksPath must still get a repository-local setting"
+    );
 }

@@ -395,6 +395,14 @@ pub fn inventory(
         }
     }
 
+    let mut notes = contents.notes.clone();
+    if let Some(graph) = graph {
+        for entry in &graph.unresolved {
+            notes.push(format!("unresolved dependency: {entry}"));
+        }
+    }
+    notes.sort();
+    notes.dedup();
     Inventory {
         components,
         edges: edges.into_iter().collect(),
@@ -407,7 +415,7 @@ pub fn inventory(
             })
         }),
         skipped: contents.skipped.clone(),
-        notes: contents.notes.clone(),
+        notes,
     }
 }
 
@@ -1158,5 +1166,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let inventory = inventory_for(crate::lockfile::Format::PubspecLock, body, &contents, None);
         assert!(inventory.edges.is_empty());
         assert!(inventory.roots.is_empty());
+    }
+    #[test]
+    fn unresolved_graph_edges_are_carried_into_sbom_notes() {
+        let contents = empty_contents(vec![crate::lockfile::LockedPackage::new("a", "1.0.0")]);
+        let mut graph = crate::graph::npm_from_package_lock(
+            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"a":"1","missing":"1"}},"node_modules/a":{"version":"1.0.0"}}}"#,
+        )
+        .unwrap();
+        graph.unresolved = vec!["(root):missing".to_string()];
+        let inventory = inventory(
+            Ecosystem::Npm,
+            &contents,
+            Some(&graph),
+            None,
+            &HashMap::new(),
+        );
+        assert!(
+            inventory
+                .notes
+                .iter()
+                .any(|note| note.contains("unresolved dependency: (root):missing")),
+            "{:?}",
+            inventory.notes
+        );
     }
 }

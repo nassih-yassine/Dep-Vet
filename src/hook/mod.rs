@@ -337,4 +337,11 @@ mod tests {
         assert!(reason.contains("Use express instead."), "{reason}");
         assert!(reason.contains("Do not retry. Ask the user."), "{reason}");
     }
+    #[test]
+    fn decode_stdin_accepts_the_exact_limit_and_rejects_one_more_byte() {
+        let at_limit = "a".repeat(MAX_STDIN_BYTES as usize);
+        assert!(decode_stdin(at_limit.as_bytes(), MAX_STDIN_BYTES).is_ok());
+        let over = "a".repeat(MAX_STDIN_BYTES as usize + 1);
+        assert!(decode_stdin(over.as_bytes(), MAX_STDIN_BYTES).is_err());
+    }
 }

@@ -34,14 +34,6 @@ pub struct ParseOutcome {
     pub notes: Vec<String>,
 }
 
-/// Segment a command on `&&`, `||`, `;`, `|`, and newlines, outside quotes.
-fn segments(command: &str) -> Vec<String> {
-    crate::shell::parse(command)
-        .into_iter()
-        .map(|command| command.source)
-        .collect()
-}
-
 /// Split a segment into shell words, removing quotes and backslash escapes.
 fn words(segment: &str) -> Vec<String> {
     crate::shell::words(segment)
@@ -462,21 +454,6 @@ fn program_name(token: &str) -> &str {
     name
 }
 
-/// Subshells are parsed as one segment, so the install inside `$(…)`,
-/// `` `…` ``, or `( … )` never becomes an intent. Note it instead of reading
-/// the command as "nothing to install".
-fn note_unparsed_subshells(command: &str, outcome: &mut ParseOutcome) {
-    for body in crate::shell::subshell_bodies(command) {
-        if !is_install_like(&body) {
-            continue;
-        }
-        let note = format!("subshell: install not parsed: {}", body.trim());
-        if !outcome.notes.contains(&note) {
-            outcome.notes.push(note);
-        }
-    }
-}
-
 fn is_install_like(segment: &str) -> bool {
     let tokens = words(segment);
     let manager = tokens
@@ -806,11 +783,27 @@ fn parse_depth(command: &str, depth: u8) -> ParseOutcome {
         ));
     }
     let command = command.replace("\\\n", " ").replace("\r\n", "\n");
-    note_unparsed_subshells(&command, &mut outcome);
-    for segment in segments(&command) {
-        handle_segment(&segment, depth, &mut outcome);
-    }
+    let parsed = crate::shell::parse(&command);
+    visit_commands(&parsed, depth, &mut outcome);
     outcome
+}
+
+fn visit_commands(commands: &[crate::shell::Command], depth: u8, outcome: &mut ParseOutcome) {
+    for command in commands {
+        handle_segment(&command.source, depth, outcome);
+        if depth < MAX_DEPTH {
+            visit_commands(&command.nested, depth + 1, outcome);
+        } else {
+            for nested in &command.nested {
+                if is_install_like(&nested.source) {
+                    let note = format!("subshell: install not parsed: {}", nested.source.trim());
+                    if !outcome.notes.contains(&note) {
+                        outcome.notes.push(note);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

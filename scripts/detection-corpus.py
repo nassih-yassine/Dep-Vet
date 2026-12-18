@@ -345,7 +345,7 @@ def refresh_malicious(path, tar_path, commit, upstream_path):
         rows,
         preamble=(
             f"Malicious corpus from ossf/malicious-packages at {commit}.",
-            f"Refresh with: python3 scripts/detection-corpus.py refresh-malicious --tar {tar_path}",
+            f"Refresh with: python3 scripts/detection-corpus.py refresh-malicious --tar {tar_path} --commit {commit}",
         ),
     )
     upstream_path.write_text(f"ossf/malicious-packages {commit}\n", encoding="utf-8")
@@ -384,6 +384,7 @@ def run_case(binary, row, cache_dir, timeout):
         str(binary),
         "--no-color",
         CLI_SUBCOMMAND[ecosystem],
+        "--",
         package_arg(row),
     ]
     started = time.monotonic()
@@ -421,7 +422,7 @@ def summarize(results, kind):
         ecosystem = result["ecosystem"]
         entry = by_ecosystem.setdefault(
             ecosystem,
-            {"total": 0, "flagged": 0, "timeouts": 0, "exits": {"0": 0, "1": 0, "2": 0, "3": 0}},
+            {"total": 0, "flagged": 0, "could_not_check": 0, "timeouts": 0, "exits": {"0": 0, "1": 0, "2": 0, "3": 0}},
         )
         entry["total"] += 1
         if result["outcome"] == "timeout":
@@ -429,11 +430,16 @@ def summarize(results, kind):
             continue
         code = result["exit"]
         entry["exits"][str(code)] = entry["exits"].get(str(code), 0) + 1
-        if code >= 1:
+        if code in (1, 2):
             entry["flagged"] += 1
+        elif code == 3:
+            entry["could_not_check"] += 1
     overall = {
         "total": len(results),
         "flagged": sum(entry["flagged"] for entry in by_ecosystem.values()),
+        "could_not_check": sum(
+            entry["could_not_check"] for entry in by_ecosystem.values()
+        ),
         "timeouts": sum(entry["timeouts"] for entry in by_ecosystem.values()),
     }
     overall["rate"] = (
@@ -524,10 +530,12 @@ def self_test():
         },
     ]
     summary = summarize(poison, "malicious")
-    assert summary["overall"]["flagged"] == 2, summary
+    assert summary["overall"]["flagged"] == 1, summary
+    assert summary["overall"]["could_not_check"] == 1, summary
     assert summary["overall"]["timeouts"] == 1
     assert summary["by_ecosystem"]["npm"]["flagged"] == 1
-    assert summary["by_ecosystem"]["pypi"]["flagged"] == 1
+    assert summary["by_ecosystem"]["pypi"]["flagged"] == 0
+    assert summary["by_ecosystem"]["pypi"]["could_not_check"] == 1
     print("self-test ok")
 
 
