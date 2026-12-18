@@ -13,6 +13,53 @@ fn dep_vet() -> Command {
     command
 }
 
+fn run_with_deadline(
+    command: &mut std::process::Command,
+    limit: std::time::Duration,
+) -> std::process::Output {
+    let mut child = command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn dep-vet");
+    let mut stdout_pipe = child.stdout.take().expect("child stdout");
+    let mut stderr_pipe = child.stderr.take().expect("child stderr");
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout_pipe, &mut buffer);
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stderr_pipe, &mut buffer);
+        buffer
+    });
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait().expect("poll dep-vet") {
+            Some(status) => {
+                return std::process::Output {
+                    status,
+                    stdout: stdout_reader.join().unwrap_or_default(),
+                    stderr: stderr_reader.join().unwrap_or_default(),
+                };
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let stdout = stdout_reader.join().unwrap_or_default();
+                let stderr = stderr_reader.join().unwrap_or_default();
+                panic!(
+                    "dep-vet did not finish within {limit:?}: stdout={} stderr={}",
+                    String::from_utf8_lossy(&stdout),
+                    String::from_utf8_lossy(&stderr)
+                );
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+}
+
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1638,6 +1685,89 @@ fn hook_uninstall_git_keeps_foreign_hooks_and_only_removes_managed_ones() {
     assert_eq!(
         git_config(repo.path(), &["config", "--get", "core.hooksPath"]),
         None
+    );
+}
+
+#[test]
+fn deep_node_modules_path_does_not_hang() {
+    let repo = Repo::new();
+    let mut path = "node_modules/a".to_string();
+    for _ in 1..20_000 {
+        path.push_str("/node_modules/a");
+    }
+    let body = serde_json::json!({
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"name": "app", "version": "1.0.0"},
+            path.clone(): {"version": "1.0.0", "dependencies": {"missing": "^1.0.0"}}
+        }
+    })
+    .to_string();
+    repo.write("package-lock.json", &body);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"));
+    command
+        .current_dir(repo.path())
+        .args(["tree", "package-lock.json", "--json"]);
+    let output = run_with_deadline(&mut command, std::time::Duration::from_secs(1));
+    assert!(
+        output.status.success() || output.status.code() == Some(3),
+        "unexpected status: {:?} stderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("missing"),
+        "unresolved dependency should stay visible"
+    );
+}
+
+#[test]
+fn long_workflow_line_is_scanned_within_deadline() {
+    let repo = Repo::new();
+    let line = format!("github.event.{}", "github.event.".repeat(10_000)) + "body";
+    let body = format!(
+        "name: x\non: issue_comment\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo {line}\n"
+    );
+    repo.write("workflow.yml", &body);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"));
+    command
+        .current_dir(repo.path())
+        .args(["workflows", "workflow.yml"]);
+    let output = run_with_deadline(&mut command, std::time::Duration::from_secs(1));
+    assert!(
+        output.status.success() || output.status.code() == Some(2),
+        "unexpected status {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("event data is interpolated")
+            || String::from_utf8_lossy(&output.stdout).contains("github.event.*.body"),
+        "the long line still contains an event field and must be flagged: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_regular_lockfile_returns_3_within_deadline() {
+    let repo = Repo::new();
+    let status = std::process::Command::new("mkfifo")
+        .arg(repo.path().join("package-lock.json"))
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success());
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"));
+    command
+        .current_dir(repo.path())
+        .args(["audit", "package-lock.json"]);
+    let output = run_with_deadline(&mut command, std::time::Duration::from_millis(500));
+    assert_eq!(output.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("regular file"),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

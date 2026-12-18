@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
+use std::io::Read as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -309,6 +310,11 @@ pub fn detect_existing(path: &Path) -> Result<Format, LockError> {
         Ok(metadata) if metadata.is_dir() => {
             return Err(LockError::IsDirectory(path.display().to_string()));
         }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(LockError::NotRegular {
+                path: path.display().to_string(),
+            });
+        }
         Ok(_) => {}
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
             return Err(LockError::Missing(path.display().to_string()));
@@ -424,6 +430,8 @@ pub enum LockError {
     Missing(String),
     #[error("{0} is a directory, not a lockfile")]
     IsDirectory(String),
+    #[error("{path} is not a regular file")]
+    NotRegular { path: String },
     #[error(
         "{0} is the project manifest, not a lockfile; run `dep-vet audit {0}` to vet its declared dependencies, or generate a lockfile with your package manager"
     )]
@@ -454,20 +462,39 @@ pub fn read(path: &Path) -> Result<LockContents, LockError> {
 /// (the dependency graph) does not have to read and parse it again.
 pub fn read_with_body(path: &Path) -> Result<(LockContents, String), LockError> {
     let format = detect_existing(path)?;
-    let metadata = std::fs::metadata(path).map_err(|source| LockError::Io {
-        path: path.display().to_string(),
+    let display = path.display().to_string();
+    let file = std::fs::File::open(path).map_err(|source| LockError::Io {
+        path: display.clone(),
         source,
     })?;
+    let metadata = file.metadata().map_err(|source| LockError::Io {
+        path: display.clone(),
+        source,
+    })?;
+    if !metadata.is_file() {
+        return Err(LockError::NotRegular { path: display });
+    }
     if metadata.len() > MAX_LOCKFILE_BYTES {
         return Err(LockError::TooLarge {
-            path: path.display().to_string(),
+            path: display,
             limit: MAX_LOCKFILE_BYTES,
         });
     }
-    let body = std::fs::read_to_string(path).map_err(|source| LockError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_LOCKFILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| LockError::Io {
+            path: display.clone(),
+            source,
+        })?;
+    if bytes.len() as u64 > MAX_LOCKFILE_BYTES {
+        return Err(LockError::TooLarge {
+            path: display,
+            limit: MAX_LOCKFILE_BYTES,
+        });
+    }
+    let body = String::from_utf8(bytes)
+        .map_err(|_| LockError::Malformed("lockfile is not valid UTF-8".to_string()))?;
     let contents = parse(format, &body)?;
     Ok((contents, body))
 }
@@ -2504,6 +2531,19 @@ source = { registry = "https://pypi.org/simple" }
             parse(Format::Uv, "version = nope"),
             Err(LockError::Malformed(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_regular_lockfiles_are_rejected_before_reading() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("package-lock.json");
+        std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+        let error = detect_existing(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("regular file"),
+            "expected a regular-file error, got {error}"
+        );
     }
 
     #[test]

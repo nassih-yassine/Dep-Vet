@@ -124,6 +124,7 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
         if !from.is_empty() && !nodes.contains_key(from) {
             continue;
         }
+        let bases = resolution_bases(from);
         for (field, kind) in [
             ("dependencies", EdgeKind::Normal),
             ("devDependencies", EdgeKind::Dev),
@@ -134,7 +135,7 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
                 continue;
             };
             for name in dependencies.keys() {
-                match resolve(packages, from, name, &links) {
+                match resolve(packages, &bases, name, &links) {
                     Some(to) if nodes.contains_key(&to) => {
                         if from.is_empty() {
                             roots.push(to.clone());
@@ -190,15 +191,33 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
 }
 
 /// Node resolution: a dependency starts next to its dependent, then walks up
-/// through `node_modules` to the root.
+/// through `node_modules` to the root. The depth cap keeps a hostile nested
+/// path from turning every dependency lookup into a quadratic scan.
+const MAX_NODE_MODULES_DEPTH: usize = 128;
+
+fn resolution_bases(from: &str) -> Vec<&str> {
+    let mut bases = Vec::new();
+    let mut base = from;
+    loop {
+        bases.push(base);
+        if base.is_empty() || bases.len() >= MAX_NODE_MODULES_DEPTH {
+            break;
+        }
+        base = match base.rfind("/node_modules/") {
+            Some(index) => &base[..index],
+            None => "",
+        };
+    }
+    bases
+}
+
 fn resolve(
     packages: &serde_json::Map<String, serde_json::Value>,
-    from: &str,
+    bases: &[&str],
     name: &str,
     links: &HashMap<String, String>,
 ) -> Option<String> {
-    let mut base = from;
-    loop {
+    for base in bases {
         let candidate = if base.is_empty() {
             format!("node_modules/{name}")
         } else {
@@ -212,14 +231,8 @@ fn resolve(
                     .unwrap_or_else(|| candidate.clone()),
             );
         }
-        if base.is_empty() {
-            return None;
-        }
-        base = match base.rfind("/node_modules/") {
-            Some(index) => &base[..index],
-            None => "",
-        };
     }
+    None
 }
 
 /// The lockfile path a link points at. npm writes a repository-relative path

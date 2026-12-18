@@ -897,10 +897,10 @@ const EVENT_FIELDS: &[&str] = &[
 fn event_field(text: &str) -> Option<(&'static str, usize)> {
     let folded = text.to_ascii_lowercase();
     EVENT_FIELDS.iter().find_map(|pattern| {
-        field_matches(&folded, pattern)
-            .into_iter()
-            .find(|(index, len)| !boolean_function_exempt(&folded, *index, *len))
-            .map(|(index, _)| (*pattern, index))
+        first_field_match(&folded, pattern, |index, len| {
+            !boolean_function_exempt(&folded, index, len)
+        })
+        .map(|(index, _)| (*pattern, index))
     })
 }
 
@@ -948,12 +948,15 @@ fn boolean_function_exempt(text: &str, index: usize, len: usize) -> bool {
     false
 }
 
-fn field_matches(text: &str, pattern: &str) -> Vec<(usize, usize)> {
+fn first_field_match(
+    text: &str,
+    pattern: &str,
+    mut accept: impl FnMut(usize, usize) -> bool,
+) -> Option<(usize, usize)> {
     if !pattern.contains('*') {
         return text
             .match_indices(pattern)
-            .map(|(index, _)| (index, pattern.len()))
-            .collect();
+            .find_map(|(index, found)| accept(index, found.len()).then_some((index, found.len())));
     }
     let prefix = pattern
         .split('*')
@@ -961,10 +964,9 @@ fn field_matches(text: &str, pattern: &str) -> Vec<(usize, usize)> {
         .unwrap_or_default()
         .trim_end_matches('.');
     if prefix.is_empty() {
-        return Vec::new();
+        return None;
     }
     let pattern_segments: Vec<&str> = pattern.split('.').collect();
-    let mut matches = Vec::new();
     let mut start = 0;
     while let Some(offset) = text[start..].find(prefix) {
         let index = start + offset;
@@ -980,12 +982,12 @@ fn field_matches(text: &str, pattern: &str) -> Vec<(usize, usize)> {
             .split('.')
             .filter(|segment| !segment.is_empty())
             .collect();
-        if glob_segments(&pattern_segments, &segments) {
-            matches.push((index, raw.len()));
+        if glob_segments(&pattern_segments, &segments) && accept(index, raw.len()) {
+            return Some((index, raw.len()));
         }
         start = index + prefix.len().max(1);
     }
-    matches
+    None
 }
 
 fn glob_segments(pattern: &[&str], value: &[&str]) -> bool {
