@@ -989,8 +989,17 @@ fn gemfile_from_lock(body: &str) -> Result<DependencyGraph, String> {
 /// Render a readable tree. Cycles (possible through peer edges) are cut with a
 /// visited set, and both depth and line count are bounded.
 pub fn render_tree(graph: &DependencyGraph, lockfile: &str) -> String {
+    render_tree_with_depth(graph, lockfile, Some(MAX_TREE_DEPTH + 1))
+}
+
+/// Render the tree limited to `max_depth` dependency levels (1 = direct
+/// dependencies only; `None` = the full tree).
+pub fn render_tree_with_depth(
+    graph: &DependencyGraph,
+    lockfile: &str,
+    max_depth: Option<usize>,
+) -> String {
     const MAX_LINES: usize = 2_000;
-    const MAX_DEPTH: usize = 20;
 
     let by_path: HashMap<&str, &DependencyNode> = graph
         .nodes
@@ -1024,7 +1033,7 @@ pub fn render_tree(graph: &DependencyGraph, lockfile: &str) -> String {
             &mut out,
             &mut lines,
             MAX_LINES,
-            MAX_DEPTH,
+            max_depth,
         );
     }
     if lines >= MAX_LINES {
@@ -1048,6 +1057,9 @@ pub fn render_tree(graph: &DependencyGraph, lockfile: &str) -> String {
     out
 }
 
+/// Maximum depth used by callers that still ask for the full graph.
+const MAX_TREE_DEPTH: usize = 20;
+
 #[allow(clippy::too_many_arguments)]
 fn walk(
     path: &str,
@@ -1060,9 +1072,9 @@ fn walk(
     out: &mut String,
     lines: &mut usize,
     max_lines: usize,
-    max_depth: usize,
+    max_depth: Option<usize>,
 ) {
-    if *lines >= max_lines || depth > max_depth {
+    if *lines >= max_lines || max_depth.is_some_and(|limit| depth >= limit) {
         return;
     }
     let Some(node) = nodes.get(path) else {

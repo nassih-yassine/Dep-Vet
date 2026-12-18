@@ -3502,6 +3502,21 @@ fn tree_prints_a_human_graph_without_network() {
         .assert()
         .code(0)
         .stdout(predicate::str::contains("a@1.0.0"))
+        .stdout(predicate::str::contains("b@1.0.0").not());
+    dep_vet()
+        .args(["tree", lock.to_str().unwrap(), "--depth", "2"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("b@1.0.0"));
+    dep_vet()
+        .args(["tree", lock.to_str().unwrap(), "--level", "all"])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("b@1.0.0"));
+    dep_vet()
+        .args(["tree", lock.to_str().unwrap(), "--all"])
+        .assert()
+        .code(0)
         .stdout(predicate::str::contains("b@1.0.0"));
 }
 
@@ -3533,7 +3548,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     .unwrap();
 
     dep_vet()
-        .args(["tree", lock.to_str().unwrap()])
+        .args(["tree", lock.to_str().unwrap(), "--all"])
         .assert()
         .code(0)
         .stdout(predicate::str::contains("app@0.1.0"))
