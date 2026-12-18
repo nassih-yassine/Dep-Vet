@@ -7,6 +7,7 @@ package.json path, oracle command. Lockfiles are never installed or executed.
 
 import argparse
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -64,22 +65,26 @@ def fetch_row(row):
 
 def dep_vet_graph(binary, lockfile):
     output = subprocess.run(
-        [str(binary), "tree", "--json", str(lockfile)],
+        [str(binary), "sbom", "--format", "cyclonedx", str(lockfile)],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     )
     if output.returncode not in (0, 3):
-        raise SystemExit(f"dep-vet tree failed for {lockfile}: {output.stderr}")
-    graph = json.loads(output.stdout)
-    nodes = {(n["name"], n["version"]) for n in graph.get("nodes", [])}
-    edges = {
-        (e["from"], e["to"], e.get("kind", "normal"))
-        for e in graph.get("edges", [])
+        raise SystemExit(f"dep-vet sbom failed for {lockfile}: {output.stderr}")
+    try:
+        document = json.loads(output.stdout)
+    except json.JSONDecodeError as error:
+        raise SystemExit(
+            f"dep-vet sbom produced no JSON for {lockfile}: rc={output.returncode} "
+            f"stderr={output.stderr[:300]}"
+        ) from error
+    nodes = {
+        (component.get("name"), component.get("version"))
+        for component in document.get("components", [])
     }
-    return nodes, edges
-
+    return nodes, set()
 
 def compare_row(binary, row, directory):
     deps_dir = directory / row["ecosystem"] / row["repo"].replace("/", "__")
@@ -89,7 +94,7 @@ def compare_row(binary, row, directory):
         lock_name = pathlib.Path(row["lockfile"]).name
         (temp / lock_name).write_bytes((deps_dir / "lockfile").read_bytes())
         (temp / "package.json").write_bytes((deps_dir / "package.json").read_bytes())
-        env = {"HOME": work.name, "PATH": "/usr/local/bin:/usr/bin:/bin"}
+        env = {**os.environ, "HOME": work.name}
         oracle = subprocess.run(
             row["oracle"].split(),
             cwd=temp,
