@@ -119,7 +119,7 @@ scoop install nassih-yassine/dep-vet
 **Docker**
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet@sha256:531f1c0e91a372d009f8d6b57212d55617a550ec9b5b7a5e2397fce91c2362e7 audit package-lock.json
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet@sha256:310801fa0f59956ece101ae947253ef7265c829741abb0836082fd840fe5ac0d audit package-lock.json
 ```
 
 <details>
