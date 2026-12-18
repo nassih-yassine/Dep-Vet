@@ -3548,6 +3548,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     .unwrap();
 
     dep_vet()
+        .args(["tree", lock.to_str().unwrap()])
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("app@0.1.0"))
+        .stdout(predicate::str::contains("left@1.0.0"))
+        .stdout(predicate::str::contains("shared@3.0.0").not());
+    dep_vet()
         .args(["tree", lock.to_str().unwrap(), "--all"])
         .assert()
         .code(0)

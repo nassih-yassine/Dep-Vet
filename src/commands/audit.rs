@@ -528,6 +528,7 @@ pub fn audit_manifest_report(
             .filter(|node| node.direct)
             .map(|node| node.id.clone())
             .collect(),
+        project_roots: Vec::new(),
         unresolved: Vec::new(),
     };
     dep_vet::graph::attach_dependency_paths(&graph, &mut reports);

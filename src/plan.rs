@@ -1020,6 +1020,7 @@ pub fn render(report: &PlanReport) -> String {
             })
             .collect(),
         roots: root_id.into_iter().collect(),
+        project_roots: Vec::new(),
         unresolved: report
             .unresolved
             .iter()

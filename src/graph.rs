@@ -40,6 +40,10 @@ pub struct DependencyGraph {
     pub edges: Vec<DependencyEdge>,
     /// Paths of the root package's direct dependencies.
     pub roots: Vec<String>,
+    /// Source-less workspace packages present as nodes (Cargo.lock).
+    /// They are displayed as the project root, not as a dependency level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_roots: Vec<String>,
     /// `from:name` pairs named in the lockfile but absent from it.
     pub unresolved: Vec<String>,
 }
@@ -194,6 +198,7 @@ pub fn npm_from_package_lock(body: &str) -> Result<DependencyGraph, String> {
         nodes: nodes.into_values().collect(),
         edges,
         roots,
+        project_roots: Vec::new(),
         unresolved,
     })
 }
@@ -300,6 +305,7 @@ pub fn cargo_from_lock(body: &str) -> Result<DependencyGraph, String> {
     let mut versions: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
     let mut roots = Vec::new();
+    let mut project_roots = Vec::new();
     for package in &document.package {
         let path = format!("{}@{}", package.name, package.version);
         by_key.insert(
@@ -312,6 +318,7 @@ pub fn cargo_from_lock(body: &str) -> Result<DependencyGraph, String> {
             .push(package.version.clone());
         if package.source.is_none() {
             roots.push(path.clone());
+            project_roots.push(path.clone());
         }
         nodes.push(DependencyNode {
             name: package.name.clone(),
@@ -374,6 +381,7 @@ pub fn cargo_from_lock(body: &str) -> Result<DependencyGraph, String> {
         nodes,
         edges,
         roots,
+        project_roots,
         unresolved,
     })
 }
@@ -429,6 +437,7 @@ fn graph_from(nodes: Vec<DependencyNode>, edges: Vec<DependencyEdge>) -> Depende
         nodes,
         edges,
         roots,
+        project_roots: Vec::new(),
         unresolved: Vec::new(),
     }
 }
@@ -1019,14 +1028,21 @@ pub fn render_tree_with_depth(
         graph.nodes.len(),
         graph.nodes.iter().filter(|node| node.direct).count()
     );
+    let project_roots: std::collections::HashSet<&str> =
+        graph.project_roots.iter().map(String::as_str).collect();
     let mut lines = 0;
     let mut stack: Vec<String> = Vec::new();
     for (index, root) in graph.roots.iter().enumerate() {
+        let depth = if project_roots.contains(root.as_str()) {
+            0
+        } else {
+            1
+        };
         walk(
             root,
             "",
             index + 1 == graph.roots.len(),
-            0,
+            depth,
             &by_path,
             &children,
             &mut stack,
@@ -1074,7 +1090,7 @@ fn walk(
     max_lines: usize,
     max_depth: Option<usize>,
 ) {
-    if *lines >= max_lines || max_depth.is_some_and(|limit| depth >= limit) {
+    if *lines >= max_lines || max_depth.is_some_and(|limit| depth > limit) {
         return;
     }
     let Some(node) = nodes.get(path) else {
@@ -1421,6 +1437,7 @@ mod tests {
                 },
             ],
             roots: vec!["node_modules/a".into()],
+            project_roots: Vec::new(),
             unresolved: vec![],
         };
         let paths = paths_to(&graph, "node_modules/c", 3, 20);
@@ -1593,6 +1610,7 @@ version = "2.0.0"
             roots: (0..10)
                 .map(|index| format!("node_modules/p{index}"))
                 .collect(),
+            project_roots: Vec::new(),
             unresolved: vec![],
         };
         let started = std::time::Instant::now();
@@ -1641,6 +1659,7 @@ version = "2.0.0"
                 },
             ],
             roots: vec!["node_modules/a".into()],
+            project_roots: Vec::new(),
             unresolved: vec![],
         };
         let rendered = render_tree(&graph, "package-lock.json");
