@@ -1678,7 +1678,10 @@ fn hook_install_git_refuses_symlinked_githooks_directory_even_on_dry_run() {
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), repo.path().join(".githooks")).unwrap();
         let output = run_git_hook(repo.path(), &["hook", "install", "git"]);
-        assert!(!output.status.success(), "symlinked .githooks must be refused");
+        assert!(
+            !output.status.success(),
+            "symlinked .githooks must be refused"
+        );
     }
 }
 
