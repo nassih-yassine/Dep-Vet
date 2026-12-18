@@ -8,6 +8,8 @@ on:
       - "npm/**"
       - "scripts/build-npm-packages.py"
       - "scripts/test_build_npm_packages.py"
+      - "scripts/cli-matrix.py"
+      - "scripts/test_cli_matrix.py"
       - ".github/workflows/npm-package.yml"
 
 permissions:

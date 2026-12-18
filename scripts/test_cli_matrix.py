@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import pathlib
+import sys
 import tempfile
 import time
 import unittest
@@ -13,7 +14,13 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("cli_matrix", ROOT / "scripts" / "cli-matrix.py")
 matrix = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = matrix
 SPEC.loader.exec_module(matrix)
+
+
+class LoaderTests(unittest.TestCase):
+    def test_loaded_module_is_registered_in_sys_modules(self):
+        self.assertIs(sys.modules.get("cli_matrix"), matrix)
 
 
 class CoverageTests(unittest.TestCase):
