@@ -806,31 +806,7 @@ fn argument_secret(value: &str) -> Option<String> {
 /// Split a command line into words, honouring single and double quotes so a
 /// quoted header or token stays one value.
 fn shell_words(value: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    for character in value.chars() {
-        match quote {
-            Some(open) => {
-                if character == open {
-                    quote = None;
-                } else {
-                    current.push(character);
-                }
-            }
-            None if character == '"' || character == '\'' => quote = Some(character),
-            None if character.is_whitespace() => {
-                if !current.is_empty() {
-                    out.push(std::mem::take(&mut current));
-                }
-            }
-            None => current.push(character),
-        }
-    }
-    if !current.is_empty() {
-        out.push(current);
-    }
-    out
+    crate::shell::words(value)
 }
 
 fn query_secret(url: &url::Url) -> Option<String> {

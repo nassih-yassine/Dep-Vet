@@ -36,163 +36,15 @@ pub struct ParseOutcome {
 
 /// Segment a command on `&&`, `||`, `;`, `|`, and newlines, outside quotes.
 fn segments(command: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut chars = command.chars().peekable();
-    while let Some(character) = chars.next() {
-        if let Some(open) = quote {
-            if open == '\'' {
-                current.push(character);
-                if character == '\'' {
-                    quote = None;
-                }
-                continue;
-            }
-            if escaped {
-                current.push(character);
-                escaped = false;
-                continue;
-            }
-            if character == '\\' {
-                escaped = true;
-                continue;
-            }
-            current.push(character);
-            if character == open {
-                quote = None;
-            }
-            continue;
-        }
-        if escaped {
-            current.push(character);
-            escaped = false;
-            continue;
-        }
-        if character == '\\' {
-            escaped = true;
-            continue;
-        }
-        match character {
-            '\'' | '"' => {
-                quote = Some(character);
-                current.push(character);
-            }
-            '#' if current.is_empty()
-                || current.chars().last().is_some_and(char::is_whitespace) =>
-            {
-                out.push(std::mem::take(&mut current));
-                for next in chars.by_ref() {
-                    if next == '\n' {
-                        break;
-                    }
-                }
-            }
-            '&' if chars.peek() == Some(&'&') => {
-                chars.next();
-                out.push(std::mem::take(&mut current));
-            }
-            '&' => out.push(std::mem::take(&mut current)),
-            '|' => {
-                if chars.peek() == Some(&'|') {
-                    chars.next();
-                }
-                out.push(std::mem::take(&mut current));
-            }
-            ';' | '\n' => out.push(std::mem::take(&mut current)),
-            '>' | '<' => {
-                // Drop the fd prefix and the redirection target.
-                while current.chars().last().is_some_and(|c| c.is_ascii_digit()) {
-                    current.pop();
-                }
-                while chars.peek().is_some_and(|next| next.is_whitespace()) {
-                    chars.next();
-                }
-                while let Some(next) = chars.peek().copied() {
-                    if next.is_whitespace() || matches!(next, '&' | '|' | ';' | '<' | '>') {
-                        break;
-                    }
-                    chars.next();
-                }
-            }
-            _ => current.push(character),
-        }
-    }
-    out.push(current);
-    out.into_iter()
-        .map(|segment| segment.trim().to_string())
-        .filter(|segment| !segment.is_empty())
+    crate::shell::parse(command)
+        .into_iter()
+        .map(|command| command.source)
         .collect()
 }
 
-/// Split a segment into shell-ish words, removing quotes and backslash escapes.
+/// Split a segment into shell words, removing quotes and backslash escapes.
 fn words(segment: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut started = false;
-    for character in segment.chars() {
-        if let Some(open) = quote {
-            if open == '\'' {
-                if character == '\'' {
-                    quote = None;
-                } else {
-                    current.push(character);
-                }
-                started = true;
-                continue;
-            }
-            if escaped {
-                current.push(character);
-                escaped = false;
-                started = true;
-                continue;
-            }
-            if character == '\\' {
-                escaped = true;
-                continue;
-            }
-            if character == open {
-                quote = None;
-            } else {
-                current.push(character);
-            }
-            started = true;
-            continue;
-        }
-        if escaped {
-            current.push(character);
-            escaped = false;
-            started = true;
-            continue;
-        }
-        if character == '\\' {
-            escaped = true;
-            continue;
-        }
-        match character {
-            '\'' | '"' => {
-                quote = Some(character);
-                started = true;
-            }
-            character if character.is_whitespace() => {
-                if started {
-                    out.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            _ => {
-                current.push(character);
-                started = true;
-            }
-        }
-    }
-    if started {
-        out.push(current);
-    }
-    out
+    crate::shell::words(segment)
 }
 
 fn spec(ecosystem: Ecosystem, raw: &str) -> Result<PackageSpec, String> {
@@ -614,7 +466,7 @@ fn program_name(token: &str) -> &str {
 /// `` `…` ``, or `( … )` never becomes an intent. Note it instead of reading
 /// the command as "nothing to install".
 fn note_unparsed_subshells(command: &str, outcome: &mut ParseOutcome) {
-    for body in subshell_bodies(command) {
+    for body in crate::shell::subshell_bodies(command) {
         if !is_install_like(&body) {
             continue;
         }
@@ -634,59 +486,6 @@ fn is_install_like(segment: &str) -> bool {
         .iter()
         .any(|token| VERBS.contains(&token.trim_matches(')')));
     manager && verb
-}
-
-/// Bodies of `$(…)`, backtick, and `( … )` constructs, outermost first.
-fn subshell_bodies(command: &str) -> Vec<String> {
-    let mut bodies = Vec::new();
-    let bytes = command.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'$' if bytes.get(index + 1) == Some(&b'(') => {
-                if let Some(end) = closing_paren(command, index + 2) {
-                    bodies.push(command[index + 2..end].to_string());
-                    index = end + 1;
-                    continue;
-                }
-            }
-            b'`' => {
-                if let Some(offset) = command[index + 1..].find('`') {
-                    let end = index + 1 + offset;
-                    bodies.push(command[index + 1..end].to_string());
-                    index = end + 1;
-                    continue;
-                }
-            }
-            b'(' => {
-                if let Some(end) = closing_paren(command, index + 1) {
-                    bodies.push(command[index + 1..end].to_string());
-                    index = end + 1;
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    bodies
-}
-
-fn closing_paren(command: &str, from: usize) -> Option<usize> {
-    let mut depth = 1;
-    for (offset, byte) in command[from..].bytes().enumerate() {
-        match byte {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(from + offset);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 fn handle_segment(segment: &str, depth: u8, outcome: &mut ParseOutcome) {
