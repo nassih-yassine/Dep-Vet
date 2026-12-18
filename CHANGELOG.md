@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.10.0 — 2026-12-18
 
+- **Faster audits.** Downloads, advisory, and Scorecard lookups now overlap
+  instead of running back to back, and npm provenance HEAD responses are
+  cached, so repeated audits skip the metadata check.
 - **Bounded `tree` depth.** `dep-vet tree` now defaults to one dependency level
   (`--depth 1`, with `--level` as an alias); `--depth all` or `--all` prints the
   full graph. Cargo's project root is counted as context rather than a level,
@@ -14,7 +17,12 @@
   uninstall refuse symlinks, foreign hooks, and foreign `core.hooksPath`.
   Lockfile reads reject non-regular files and cap reads; deep node_modules
   graphs, long workflow lines, and multi-member gem decompression are bounded.
-  JSONC stripping preserves UTF-8, and `at_ref` bounds `git show` output.
+  JSONC stripping preserves UTF-8, and `at_ref` bounds `git show` output. Yarn
+  `npm:` aliases resolve to the installed package, shell parsing preserves
+  double-quoted backslashes and command substitutions, Windows environment
+  lookups are case-insensitive, and hook installs preserve `core.hooksPath`
+  whitespace and repository-local ownership. Corpus scripts report failed
+  fetches and evaluator errors instead of treating them as clean results.
 - **Shared parsing and configuration.** The shell tokenizer is shared by
   intent, MCP scanning, and hooks. A shared detailed lockfile entry point feeds
   flat audits and graph consumers. Environment configuration is read through

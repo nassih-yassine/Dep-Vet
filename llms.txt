@@ -12,12 +12,12 @@ It never installs or executes the package under review.
 ## Install
 
 - One-line installers (macOS/Linux shell, Windows PowerShell) and prebuilt
-  archives: https://github.com/nassih-yassine/Dep-Vet/releases/tag/v1.9.0
-- npm (no Rust toolchain): `npx @nassihyas/dep-vet@1.9.0 <ecosystem> <name>@<version>`
+  archives: https://github.com/nassih-yassine/Dep-Vet/releases/tag/v1.10.0
+- npm (no Rust toolchain): `npx @nassihyas/dep-vet@1.10.0 <ecosystem> <name>@<version>`
   or `npm install --global @nassihyas/dep-vet`
 - Cargo: `cargo install dep-vet --locked` (requires Rust 1.91+ and a working C
   toolchain; OpenSSL is not required)
-- Docker: `docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:v1.9.0 audit package-lock.json`
+- Docker: `docker run --rm -v "$PWD:/work" -w /work ghcr.io/nassih-yassine/dep-vet:v1.10.0 audit package-lock.json`
 - GitHub Actions: copy `examples/github-action.yml` or use the Marketplace
   action once published.
 
@@ -66,9 +66,9 @@ and over-age advisories exit `3`.
   `/plugin install dep-vet@dep-vet`
 - Agent Skill: `gh skill install nassih-yassine/Dep-Vet` (or use `skills/dep-vet/SKILL.md`)
 - MCP server:
-  - Claude Code: `claude mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.9.0 mcp`
-  - Codex: `codex mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.9.0 mcp`
-  - OpenCode: `opencode mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.9.0 mcp`
+  - Claude Code: `claude mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.10.0 mcp`
+  - Codex: `codex mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.10.0 mcp`
+  - OpenCode: `opencode mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.10.0 mcp`
   - Cursor and generic clients: copy `examples/mcp.json`
 - Project instructions: paste `examples/agents/AGENTS.md` into `AGENTS.md` or
   `CLAUDE.md`.

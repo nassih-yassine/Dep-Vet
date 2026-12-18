@@ -22,7 +22,7 @@ Dep-Vet is a local CLI that checks the package about to be trusted — typosquat
 
 | I want to | Start with |
 |---|---|
-| Try it without installing | `npx @nassihyas/dep-vet@1.9.0 npm express@5.3.0` |
+| Try it without installing | `npx @nassihyas/dep-vet@1.10.0 npm express@5.3.0` |
 | Install it | [one-line installer, npm, Cargo, Docker](#install) |
 | Use it from an agent | `dep-vet mcp` · [client setup](#agents-and-mcp) |
 | Add it to CI | [reusable workflow](#cicd-integration-github-actions) |
@@ -47,18 +47,18 @@ Dep-Vet is not Mozilla's `cargo-vet` or the npm `vetdeps` package.
 
 ## Install
 
-User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.9.0.
+User-local, no admin rights, no Rust toolchain needed. Examples assume dep-vet 1.10.0.
 
-macOS/Linux (pinned to `v1.9.0`):
+macOS/Linux (pinned to `v1.10.0`):
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.9.0/dep-vet-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.10.0/dep-vet-installer.sh | sh
 ```
 
-Windows (PowerShell, pinned to `v1.9.0`):
+Windows (PowerShell, pinned to `v1.10.0`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.9.0/dep-vet-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nassih-yassine/Dep-Vet/releases/download/v1.10.0/dep-vet-installer.ps1 | iex"
 ```
 
 Verify the install:
@@ -68,18 +68,18 @@ dep-vet --version
 ```
 
 ```text
-dep-vet 1.9.0
+dep-vet 1.10.0
 ```
 
 For a downloaded release archive, verify its `.sha256` checksum and SLSA
 attestation before extracting (`gh attestation verify ... --source-ref
-refs/tags/v1.9.0`); the exact commands are in
+refs/tags/v1.10.0`); the exact commands are in
 [SECURITY.md](SECURITY.md#verifying-what-you-download).
 
 No install at all — needs Node only:
 
 ```sh
-npx @nassihyas/dep-vet@1.9.0 npm express@5.3.0
+npx @nassihyas/dep-vet@1.10.0 npm express@5.3.0
 ```
 
 The HTTP response body cap is 64 MB; a larger packument is a tool error (exit 3), not a truncated parse.
@@ -90,13 +90,13 @@ The HTTP response body cap is 64 MB; a larger packument is a tool error (exit 3)
 **npm**
 
 ```sh
-npm install --global @nassihyas/dep-vet@1.9.0
+npm install --global @nassihyas/dep-vet@1.10.0
 ```
 
 **Cargo**
 
 ```sh
-cargo install dep-vet --version 1.9.0 --locked
+cargo install dep-vet --version 1.10.0 --locked
 ```
 
 **Homebrew**
@@ -244,10 +244,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.9.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.10.0
     with:
       lockfile: package-lock.json
-      ref: v1.9.0
+      ref: v1.10.0
 ```
 
 One sticky comment per PR; fails on exit 2/3, warnings pass with findings visible. Details: [CI/CD Integration](#cicd-integration-github-actions).
@@ -771,10 +771,10 @@ permissions:
   pull-requests: write
 jobs:
   dep-vet:
-    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.9.0
+    uses: nassih-yassine/Dep-Vet/.github/workflows/dep-vet.yml@v1.10.0
     with:
       lockfile: package-lock.json
-      ref: v1.9.0
+      ref: v1.10.0
 ```
 
 The action also evaluates `.depvet.toml` from the **base** revision, so a pull
@@ -826,7 +826,7 @@ let the action derive it from a pull request base or push before SHA:
 - uses: actions/checkout@v6
   with:
     fetch-depth: 0
-- uses: nassih-yassine/Dep-Vet@v1.9.0
+- uses: nassih-yassine/Dep-Vet@v1.10.0
   with:
     command: lock
     target: package-lock.json
@@ -882,9 +882,9 @@ narrow: a miss is not proof of safety.
 |---|---|
 | Claude Code plugin (includes the skill and MCP server) | `/plugin marketplace add nassih-yassine/Dep-Vet` then `/plugin install dep-vet@dep-vet` |
 | Agent Skill | `gh skill install nassih-yassine/Dep-Vet` (or copy `skills/dep-vet/SKILL.md`) |
-| Claude Code MCP | `claude mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.9.0 mcp` |
-| Codex MCP | `codex mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.9.0 mcp` |
-| OpenCode MCP | `opencode mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.9.0 mcp` |
+| Claude Code MCP | `claude mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.10.0 mcp` |
+| Codex MCP | `codex mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.10.0 mcp` |
+| OpenCode MCP | `opencode mcp add dep-vet -- npx -y @nassihyas/dep-vet@1.10.0 mcp` |
 | Cursor / generic MCP | copy [`examples/mcp.json`](examples/mcp.json) |
 | Project instructions | paste [`examples/agents/AGENTS.md`](examples/agents/AGENTS.md) into `AGENTS.md` or `CLAUDE.md` |
 | Agent-readable summary | [`llms.txt`](llms.txt) |
