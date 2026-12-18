@@ -29,6 +29,10 @@
   one `Settings` snapshot installed by `main`; the removed unsafe `set_var`
   global flags are passed explicitly to hook children. Ecosystem audits now
   share one registry-trait path driven by `Profile`.
+- **Smaller README, focused reference pages.** Command details, configuration,
+  troubleshooting, and contributor notes moved to `COMMANDS.md`,
+  `CONFIGURATION.md`, `TROUBLESHOOTING.md`, and `CONTRIBUTING.md`; the README
+  keeps install, quick start, and exit codes up front.
 
 ## 1.9.0 — 2026-12-16
 

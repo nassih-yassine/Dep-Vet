@@ -28,6 +28,8 @@ Dep-Vet is a local CLI that checks the package about to be trusted — typosquat
 | Add it to CI | [reusable workflow](#cicd-integration-github-actions) |
 | Audit a whole lockfile | `dep-vet audit package-lock.json` |
 
+**Reference:** [Commands](COMMANDS.md) · [Configuration](CONFIGURATION.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Contributing](CONTRIBUTING.md) · [Comparison](COMPARISON.md) · [Security](SECURITY.md)
+
 One Rust binary. No account, no API key, no telemetry, no score out of 100. The
 checks never install or execute the package under review; only `fix --apply`
 runs your package manager, and it prints each command before running it.
@@ -286,7 +288,7 @@ running by the time an audit exists.
 
 Ten ecosystems, four exit codes, one static binary. Per-ecosystem gaps are below
 in [Supported ecosystems](#supported-ecosystems); the full rule list is
-[What gets checked](#what-gets-checked).
+[What gets checked](COMMANDS.md#what-gets-checked).
 
 ---
 
@@ -312,27 +314,13 @@ in [Supported ecosystems](#supported-ecosystems); the full rule list is
 | Command | Does | Try |
 |---|---|---|
 | `npm` · `pypi` · `crates` · `go` · `jsr` · `gem` · `nuget` · `maven` · `composer` · `pub` | Vet one package before adding it | `dep-vet npm express@5.3.0` |
-| `audit` | Audit every package installed by a lockfile, declared in `package.json`, or under a workspace directory | `dep-vet audit package-lock.json` · `dep-vet audit package.json` · `dep-vet audit .` |
-| `lock` | Audit every dependency a lockfile change adds | `dep-vet lock package-lock.json --base origin/main` |
-| `watch` | Re-audit a lockfile every time it changes on disk | `dep-vet watch package-lock.json` |
-| `inspect` | Inspect a release archive without installing it | `dep-vet inspect npm lodash@4.17.20` |
-| `diff` | Compare two releases of the same package by archive contents | `dep-vet diff npm lodash@4.17.20 lodash@4.17.21` |
-| `fix` | Print the update each finding needs, and optionally run it | `dep-vet fix package-lock.json --apply` |
-| `plan` | Resolve a dependency tree without installing it | `dep-vet plan npm express@5` |
-| `tree` | Show the dependency graph a lockfile already resolved | `dep-vet tree package-lock.json` |
-| `guard` | Vet the packages an install command would fetch | `dep-vet guard --check -- npm i express` |
-| `hook` | AI agent and git hooks (Claude, Cursor, Codex, OpenCode) | `dep-vet hook install cursor --write` |
-| `workflows` | Scan GitHub Actions workflows for supply-chain risks | `dep-vet workflows .github/workflows` |
-| `mcp-config` | Scan MCP server configs without starting the servers | `dep-vet mcp-config --user` |
-| `instructions` | Scan agent instruction files for hidden or injected text | `dep-vet instructions AGENTS.md` |
-| `outdated` | List lockfile packages behind their latest release | `dep-vet outdated package-lock.json --check` |
-| `sbom` | Write a CycloneDX or SPDX inventory from a lockfile | `dep-vet sbom package-lock.json --format cyclonedx` |
-| `cache` | Inspect, export, import, or clear the on-disk HTTP cache | `dep-vet cache info` · `dep-vet cache export cache.bundle.gz` |
-| `init` | Adopt dep-vet here: config, CI caller, agent instructions, and optional package-manager cooldown configs | `dep-vet init` · `dep-vet init --cooldown-days 7` |
-| `update` | Report the latest release and how to update this install | `dep-vet update` |
-| `completions` | Print a shell completion script to stdout | `dep-vet completions bash` |
-| `man` | Print the manual: readable text on a terminal, roff when piped | `dep-vet man` |
-| `mcp` | Serve the Model Context Protocol over stdio | `dep-vet mcp` |
+| `audit` | Audit every package in a lockfile, manifest, or workspace | `dep-vet audit package-lock.json` |
+| `lock` | Audit only dependencies a lockfile change adds | `dep-vet lock package-lock.json --base origin/main` |
+| `plan` · `tree` | Resolve a tree, or print the one a lockfile already resolved | `dep-vet tree package-lock.json` |
+| `inspect` · `diff` | Inspect or compare release archives without installing | `dep-vet inspect npm lodash@4.17.20` |
+| `fix` | Print (or `--apply`) the update each finding needs | `dep-vet fix package-lock.json --apply` |
+| `guard` · `hook` · `mcp` | Vet installs from agents and wire hooks or the MCP server | `dep-vet hook install cursor --write` |
+| `workflows` · `mcp-config` · `instructions` | Scan automation and agent configs | `dep-vet workflows .github/workflows` |
 
 An audit prints a table, then the detail for anything above INFO; `--verbose`
 shows every package:
@@ -348,6 +336,11 @@ package-lock.json (every installed package)
   lodash@4.17.15           HIGH     5         4.18.0
 ```
 
+The full [command reference](COMMANDS.md) covers every command, the four
+workflows, the [signal list](COMMANDS.md#what-gets-checked),
+[automation scans](COMMANDS.md#scanning-the-automation-around-your-project),
+output formats, and [updating](COMMANDS.md#staying-current).
+
 ## Exit codes are part of the interface
 
 | Code | Meaning |
@@ -357,207 +350,13 @@ package-lock.json (every installed package)
 | `2` | high risk: a HIGH finding such as malware-shaped install behavior or a near-identical name |
 | `3` | the check could not run or could not finish (bad input, a registry request that failed, unreadable response, a lockfile package that could not be fetched) |
 
-If only the advisory service is unreachable, the report lists
-`advisories (source unavailable)` under `not checked` (the reason also lands in
-the JSON `notes`) and the default `--fail-on warn` exits `1`; `--fail-on high`
-lets that outage pass instead. `not checked` never reads as clean, and a
-report whose packages could not be checked says `INCOMPLETE` on its verdict
-line rather than `INFO`. `3` exists so CI can tell "this package is risky" from
-"the scanner broke or was called wrong". clap's own usage-error exit is `2`, which would read as "high
-risk", so parse failures are remapped to `3`; `--help` and `--version` still
-exit `0`.
-
-`--fail-on` moves the threshold that fails the run. The default, `warn`, is the
-table above. `--fail-on high` reports warnings but exits `0` unless a HIGH
-finding exists; `--fail-on info` fails on any finding, including an
-informational one (that exits `1`, never `2`). JSON and SARIF carry the same
-effective exit status under their own field names (`exit_code` and `exitCode`),
-so a script reading either cannot disagree with the process. The flag applies to `audit`, `lock`, and the single-package checks (`npm`,
-`pypi`, `crates`, `go`, `jsr`, `gem`, `nuget`, `maven`, `composer`, `pub`). Commands
-that own their exit code (`guard`, `hook`, `update`, `plan`, `tree`, `sbom`,
-`watch`, `inspect`, `diff`, `workflows`, `mcp-config`, `instructions`, `outdated`,
-`mcp`, `fix`, `cache`, `completions`, `man`) refuse it with exit `3` rather than
-ignoring it, including an explicit `--fail-on warn`; `guard` in particular keeps
-the hook contract. `outdated --check` exits `1` when something is behind and `3`
-when a package cannot be checked. `3` is never folded into `0`, `1`, or `2`.
-
-A reproducible run on a real project, with captured output and why one audit
-honestly exits `3`, lives in
-[`examples/nodegoat`](examples/nodegoat).
-
-## Four moments, four tools
-
-### Before adding one package
-
-```sh
-dep-vet npm express@5.3.0            # pypi, crates, go, jsr, gem, nuget, maven, composer, pub
-dep-vet npm crossenv --json
-```
-
-Reads registry metadata and OSV advisories for that exact version. In npm it
-also reads the packument's install hooks. When a `package-lock.json` is nearby,
-its names join the typosquat comparison; `--no-local` turns that off.
-
-### Before merging a change
-
-```sh
-dep-vet lock package-lock.json --base origin/main
-dep-vet audit package-lock.json
-dep-vet watch package-lock.json       # re-audit on every save
-```
-
-`lock` audits only packages a change adds (a version bump counts as new).
-`audit` audits the whole installed tree and reports the worst verdict. Supported
-inputs:
-
-| Input | Ecosystem | Incomplete when |
-|---|---|---|
-| `package-lock.json` v2/v3 | npm | v1 lockfile (upgrade with `npm install`) |
-| `bun.lock`, `pnpm-lock.yaml` (v5/v6/v9), `yarn.lock` (classic/Berry) | npm | unreadable entries |
-| `requirements*.txt`, `*-requirements.txt`, `Pipfile.lock`, `poetry.lock`, `uv.lock` | PyPI | unpinned lines, git/path/URL sources, `*` versions, private indexes |
-| `Cargo.lock` | crates.io | git dependencies |
-| `go.mod` | Go | unreadable require lines (`replace` is ignored) |
-| `Gemfile.lock` | RubyGems | `PATH`/`GIT` sections |
-| `packages.lock.json`, `packages.config` | NuGet | unresolved entries, project references |
-| `composer.lock` | Composer | path/git/URL sources, entries without a name or version |
-| `pubspec.lock` | Pub | `git`/`path`/`sdk` entries, private hosted registries |
-| `gradle.lockfile`, `buildscript-gradle.lockfile`, `settings-gradle.lockfile` | Maven | unlocked configurations |
-| `maven-tree.txt`, `dependency-tree.txt`, `mvn-dependency-tree.txt` | Maven | a malformed line or an empty tree |
-| `deno.lock` | npm + JSR | JSR advisories do not exist |
-
-For Maven, generate the input with Maven itself:
-
-```sh
-mvn dependency:tree -DoutputFile=maven-tree.txt
-dep-vet audit maven-tree.txt
-```
-
-The file and the copied log both parse. Versions are Maven's decisions, never a
-range; profiles and BOM imports are Maven's job. An unreadable line exits `3`.
-
-#### Workspaces and multiple lockfiles
-
-`dep-vet audit .` walks a directory tree and audits every supported lockfile
-separately, with per-file attribution in the human table and the JSON envelope
-(`kind: "workspace"`). It does not merge packages or verdicts across files: the
-overall exit code is the worst file's, and an incomplete file exits `3` even when
-a later lockfile is clean. That replaces a shell loop that overwrites the status
-with the last iteration.
-
-```sh
-dep-vet audit .            # every lockfile under the current directory
-dep-vet audit . --json     # per-file reports under files[]
-```
-
-Discovery skips symlinks and generated dependency/build trees (`node_modules`,
-`target`, `.git`, `.hg`, `.svn`, `vendor`, `.venv`, `venv`, `.tox`, `.gradle`,
-`__pycache__`) and is bounded at 1,000 lockfiles, 100,000 entries, and 64
-directory levels; unreadable directories or a truncated walk are reported as
-incomplete. Skipped directories whose bounded probe finds a supported lockfile
-are listed in `skipped_directories` (and human output) as not audited, sorted
-and capped at 20 with any overflow disclosed in `notes`; their presence never
-changes the exit code. `--include-vendored` walks `vendor` and `target` only —
-`.git`, `node_modules`, and the other generated trees stay skipped. Normal
-workspace entry, lockfile, and depth limits still apply to included
-vendor/target trees. Workspace
-audit supports human and JSON output; SARIF and baseline
-files apply to one lockfile, so pass that lockfile path instead. Output is
-written atomically and refuses to overwrite a discovered lockfile, to travel
-through a symlinked destination directory, or to replace a non-regular or
-read-only destination; new report files are created private and replacing an
-existing report keeps its permissions.
-
-A pnpm workspace keeps one `pnpm-lock.yaml` at the root, so one run covers every
-package; pass that file, not the per-package manifests. `dep-vet audit
-package.json` vets the ranges a manifest declares before a lockfile exists, but
-it is a preview: it resolves each range to the newest matching release, not the
-versions a lockfile pins. A monorepo with npm and Cargo audits both, and each
-report names its own lockfile. `--jobs` applies per file; workspace files run one
-after another.
-
-### Before installing a new tree
-
-```sh
-dep-vet plan npm express@5                 # resolve a range, print the tree
-dep-vet plan maven com.example:app@1.0.0   # POMs, parents, BOMs, mediation
-dep-vet plan maven ./pom.xml               # a local project's declared deps
-dep-vet plan maven ./pom.xml -P native -Dskip.tests=true   # profiles + properties
-dep-vet audit package.json                 # vet a manifest's declared deps + resolved tree
-dep-vet tree package-lock.json             # the graph npm already resolved
-```
-
-`dep-vet audit package.json` reads `dependencies`, `devDependencies`,
-`optionalDependencies`, and `peerDependencies`, resolves each declared range and
-its transitive tree through the same bounded npm planner as `plan`, then audits
-every resolved version. npm alias specs (`npm:real-package@1.0.0`) resolve and
-audit the real package, never the alias key; the report keeps the alias key on
-the package and dependency edge. It is a preview, not a lockfile verdict:
-ranges resolve to the newest matching release the registry publishes,
-unresolved specs (git, local, URL, workspace specs, malformed aliases, missing
-versions, or truncation) are reported as not checked, and an incomplete
-resolution still exits `3`.
-
-`plan` never installs or downloads a tarball. npm ranges are resolved from
-packuments; Maven is resolved from POMs, applying parent chains, properties,
-`dependencyManagement`, imported BOMs, exclusions, and nearest-definition
-mediation. Profiles are evaluated from `-P`, `-D` system properties, and the OS
-family; JDK activation is reported `not checked` rather than guessed. Version
-ranges and `LATEST`/`RELEASE` are reported as unresolved. Both resolvers are
-bounded and exit `3` on a required unresolved edge or truncation.
-
-`tree` is offline. It reads `package-lock.json` v2/v3, `Cargo.lock` v3/v4,
-`yarn.lock` classic, `composer.lock`, `poetry.lock`, `uv.lock`,
-`packages.lock.json`, and `Gemfile.lock`; the resolver never fetches anything.
-`go.mod` and `gradle.lockfile` record no edges, so they are refused rather than
-guessed. `--depth N` (alias `--level`) shows up to N dependency levels and
-defaults to 1; `--depth all` or `--all` shows the full graph. `tree`, `sbom`,
-and `watch` all default to the nearest supported lockfile (walking up from the
-current directory, npm first), so a Yarn, Cargo, or Python repository needs no
-path argument.
-
-### After the verdict: fixing what it finds
-
-```sh
-dep-vet fix package-lock.json              # print the update each finding needs
-dep-vet fix package-lock.json --apply      # run those commands, then re-audit
-dep-vet fix Cargo.lock --apply --major     # allow a major-version jump
-```
-
-`fix` chooses the lowest fixed version above the current one and hands the work
-to the ecosystem's own resolver (`npm install --package-lock-only`,
-`cargo update --precise`, `composer update`, and so on), so the lockfile stays
-valid instead of being rewritten by hand. Package-manager scripts stay off:
-npm/pnpm/Bun get `--ignore-scripts`, Composer gets `--no-scripts --no-plugins
---no-install`, Yarn Classic gets `--ignore-scripts`, and Yarn Berry gets
-`--mode=skip-build`. Yarn's dialect is read from `packageManager`, `yarnPath`,
-and `.yarnrc.yml`; if those disagree or are unreadable the package is left out
-of the plan with manual instructions, because a wrong dialect would run a
-project script. Classic uses `yarn upgrade`; Berry uses `yarn up`. Bun gets
-`--lockfile-only --exact`: it rewrites `package.json` to the exact pin and
-`bun.lock` without installing into `node_modules`. `go get` writes `go.mod` and
-downloads modules, and Yarn Berry runs the project install (`yarn up`), so
-those do more than touch a lockfile.
-
-`--apply` runs the plan in order, stops at the first failing command so the tree
-stays consistent, and then re-audits to prove the finding is gone. Transitive
-packages with no pinnable version and lockfiles without a lockfile-only update
-command are reported, never guessed at.
-
-### Before releasing, and inside agents
-
-```sh
-dep-vet inspect npm lodash@4.17.20            # download, verify, scan
-dep-vet diff npm lodash@4.17.20 lodash@4.17.21
-dep-vet workflows .github/workflows           # GitHub Actions rules
-dep-vet mcp-config --user                     # MCP server configs, never started
-dep-vet guard --check -- npm i express        # vet an install command
-```
-
-`inspect` verifies the archive's checksum, extracts it in memory, and scans
-source text without executing it. `diff` compares two releases by publisher,
-provenance, dependencies, integrity, and advisories. `guard` parses an install
-command and audits the packages it names. `workflows` and `mcp-config` scan the
-automation around your project.
+`not checked` never reads as clean, and a report whose packages could not be
+checked says `INCOMPLETE` on its verdict line rather than `INFO`. `3` exists so
+CI can tell "this package is risky" from "the scanner broke or was called
+wrong". `--fail-on` moves the threshold that fails; the default `warn` fails on
+`1` and `2`. JSON and SARIF carry the same effective exit status under
+`exit_code` and `exitCode`. Full behavior, the per-command `--fail-on` list,
+and common failures are in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ## Supported ecosystems
 
@@ -579,182 +378,16 @@ Scope and limits still apply. "Basic" means the registry does not expose the
 missing signals; the report lists them under `not checked` instead of treating
 absence as a pass.
 
-## What gets checked
-
-| Area | Signals |
-|---|---|
-| Known risk | OSV advisories for this exact version, merged by alias (PYSEC/GHSA/CVE), with fixes when published; `MAL-` records are a HIGH known-malicious finding with removal advice |
-| Exploitation | EPSS probability and percentile; CISA KEV listing as a separate WARN finding with ransomware context |
-| Execution | npm `preinstall`/`install`/`postinstall` hooks; PyPI sdist-only releases (build backend runs) |
-| Identity | Typosquat distance to popular names and to your local lockfile; publisher vs maintainer list; publisher history across every release the registry names; manifest name/version against the registry entry; remote or floating dependency specs |
-| History | First publish, this version's publish date, release bursts, dormancy, install-script changes, dependency additions, repository changes, provenance drops |
-| Source reputation | OpenSSF Scorecard overall score and five checks; license (SPDX-normalised); unmaintained releases as INFO |
-| Archive contents | Network + credential access, encoded payloads passed to `eval`, shell pipes, binaries, prompt-injection text and invisible characters (tag-block text is decoded) |
-| Automation | Unpinned actions and container images, `pull_request_target`/`issue_comment` checkouts, script injection, bot-condition gates, `write-all`, pipe-to-shell, secret echo and `toJSON(secrets)`, persisted credentials, artifact downloads, self-hosted PRs, `secrets: inherit`, `$GITHUB_ENV` writes, local actions after an untrusted checkout |
-| Agent configs | Network launchers, unpinned MCP packages, literal secrets (redacted), non-https URLs, unknown script hosts, prompt-injection text, unreadable servers; instruction files through `instructions` |
-
 ## Configure it for your project
 
-### Adopting on a repository that already has findings
-
-`--write-baseline` records what is there today; `--baseline` then treats those
-exact findings as known, so only new ones fail the run. A known finding stays in
-the report, marked `known from baseline:`, with its evidence intact.
+Start with `dep-vet init --write`, then edit `.depvet.toml`. Baselines, policy
+thresholds, inspect limits, cooldown settings, and private registries are
+documented in [CONFIGURATION.md](CONFIGURATION.md).
 
 ```sh
+dep-vet init --write
 dep-vet audit package-lock.json --write-baseline .depvet-baseline.json
-dep-vet audit package-lock.json --baseline .depvet-baseline.json   # exit 0
 ```
-
-The match is strict on purpose: same package, same version, same rule, and the
-same evidence digest. Bump a version or move an advisory URL and the finding
-comes back, because that is new information. Paths resolve next to the lockfile,
-so a repo can commit its baseline.
-
-`dep-vet` reads the nearest `.depvet.toml` walking up, or the config path
-passed to `--config`. Unknown keys and invalid values are exit `3`.
-
-```toml
-# Exceptions keep the evidence and stop affecting the exit code.
-[[allow]]
-package = "crossenv"
-finding = "typosquat"          # required: an unscoped allow is refused
-version = "4.17.21"            # optional; only this version is allowed
-expires = "2027-01-31"         # optional; after this day the finding returns
-reason = "internal fork, reviewed 2026-11"
-
-# Install thresholds. Every key is optional and off by default.
-[policy]
-min_age_days = 30
-min_release_age_days = 7      # warn while a version is newer than this
-min_weekly_downloads = 1000
-require_provenance = true
-max_advisory_severity = "high"
-allowed_licenses = ["MIT", "Apache-2.0", "BSD-3-Clause"]
-denied_licenses = ["GPL-3.0-only"]  # always HIGH
-severity = "warn"                   # info, warn, or high
-
-# Archive inspection limits.
-[inspect]
-max_download_mb = 25
-max_total_mb = 100
-max_entries = 10000
-max_file_mb = 5
-max_decompressed_mb = 200   # config may raise caps up to 256; see inspect
-disabled_rules = ["PY-IMPORT-001"]
-```
-
-A missing age, download figure, provenance signal, or license is reported as
-`not checked`, never as passing. Caps are validated at parse time; an oversized
-number is an error, not a wrapped limit.
-
-`min_release_age_days` is dep-vet's check: a release younger than N days is a
-finding, and `severity = "high"` turns it into exit `2` instead of the default
-warn. Security upgrades are never gated by it. A cooldown delays a brand-new
-release; it does not make an aged package safe, and it is not a substitute for
-the rest of the audit.
-
-`dep-vet init --cooldown-days N` emits the native setting for every package
-manager, converted to each tool's own unit, so the same N-day window applies at
-install time too. With `--write` it creates absent config files; existing
-package-manager files are never overwritten, even with `--force` — their snippet
-is printed to merge manually. `N` is 1-365 days (sub-day windows are not
-supported; the tools' day-granularity settings are the floor). The generated
-`.depvet.toml` gets the matching `min_release_age_days = N`.
-
-| Tool | Setting | File | Unit | 7-day value |
-|---|---|---|---|---|
-| npm | `min-release-age` | `.npmrc` | days | `min-release-age=7` |
-| pnpm | `minimumReleaseAge` | `pnpm-workspace.yaml` | minutes | `minimumReleaseAge: 10080` |
-| Yarn Berry | `npmMinimalAgeGate` | `.yarnrc.yml` | duration | `npmMinimalAgeGate: "7d"` |
-| Bun | `install.minimumReleaseAge` | `bunfig.toml` | seconds | `minimumReleaseAge = 604800` |
-| uv | `exclude-newer` | `uv.toml` or `[tool.uv]` in `pyproject.toml` | duration | `exclude-newer = "7 days"` |
-| pip | `--uploaded-prior-to` | `PIP_UPLOADED_PRIOR_TO` env | ISO-8601 `P<n>D` | `PIP_UPLOADED_PRIOR_TO=P7D` |
-| Renovate | `minimumReleaseAge` | `renovate.json` | duration | `"minimumReleaseAge": "7 days"` |
-| Dependabot | `cooldown.default-days` | `dependabot.yml` per `updates[]` entry | days | `default-days: 7` |
-
-pip and Dependabot are printed as snippets, never created as files (the env
-variable and per-ecosystem `updates[]` entries cannot be guessed safely), and
-`uv.toml` is skipped when `pyproject.toml` exists because a sibling `uv.toml`
-makes uv ignore `[tool.uv]`. Put the Dependabot snippet under
-`.github/dependabot.yml` in each `updates[]` entry.
-
-### Private registries
-
-Route a scope or a name prefix to a company registry in
-`~/.config/dep-vet/.depvet.toml`, or in a repository file passed with
-`--config` (a project file is not trusted to route on its own):
-
-```toml
-[[registries]]
-ecosystem = "npm"
-match = "@acme"                  # a scope, or a name prefix like "acme-"
-url = "https://npm.acme.internal"
-
-[[registries]]
-ecosystem = "pypi"
-match = "internal-"              # a name prefix
-url = "https://pypi.acme.internal/simple"
-```
-
-A PyPI entry points at the index root; dep-vet reads that project's PEP 691
-simple page (JSON), so verification works on the mirrors companies actually
-run instead of PyPI's JSON API. Versions, yank state, sdist-only and upload
-times come from that document; fields it cannot answer (maintainers, license,
-repository) are reported as `not checked`.
-
-`match` is matched against the package name; the first matching entry wins, and
-entries in the per-user file win over the repository's. A plain (non-scoped)
-pattern is a prefix only in the per-user file, where you wrote it: a repository
-file must name the package exactly, so a pull request cannot declare `lod` and
-silently route `lodash` to a host it controls. Scope patterns always match the
-whole scope. Credentials are never
-read from a repository file: put the same entry in
-`~/.config/dep-vet/registries.toml` and add
-
-```toml
-auth = "env:ACME_NPM_TOKEN"
-```
-
-Scope routes are also discovered, after the explicit entries above, from
-`~/.npmrc` and the project's `.npmrc` (`@acme:registry=...`). Tokens in an
-`.npmrc` are never read: keep `auth = "env:..."` in the per-user file. Only the
-user file may set a private `registry=` default (and only when
-`DEPVET_REGISTRY_BASE` is unset); a project `.npmrc` cannot, and it never
-expands `${VAR}`, so a repository cannot read the environment. The reusable CI
-workflow sets `DEPVET_NO_NPMRC=1`. Discovery can be turned off with
-`DEPVET_NO_NPMRC=1`.
-
-For Python, dep-vet also reads pip's own configuration (`PIP_INDEX_URL`,
-`PIP_EXTRA_INDEX_URL`, and `pip.conf`). A configured index replaces PyPI for
-every name, exactly as it does for `pip install`, and packages are read from
-that index's simple API. Extra indexes are tried in order when a name is
-missing from the primary. `DEPVET_PYPI_BASE` still wins, and
-`DEPVET_NO_PIP_CONFIG=1` turns discovery off.
-
-The token is sent as a bearer header to that host only. It never enters the
-cache, a report, or a redirect, and the public download API never sees a routed
-name. Unless the entry sets `probe_public = false`, dep-vet also asks the public
-registry once whether the name exists there, because that is the
-dependency-confusion check: a public copy at the same or a higher version is a
-HIGH finding, older-only versions are a WARN, and a failed probe is INFO, never
-silence. The probe is unauthenticated, always asks the public registry itself
-(never a mirror routing could point elsewhere), and its answer is never cached.
-The same rule applies to PyPI: the probe asks public PyPI, and
-`DEPVET_PUBLIC_PYPI_BASE` exists only as a gated test/mirror override.
-
-Trust is split by where a route came from. A project `.depvet.toml` is ignored
-for routing and for `[inspect] disabled_rules` unless it is passed with
-`--config`; only your own configuration (`~/.config/dep-vet/registries.toml`,
-`~/.config/dep-vet/.depvet.toml`, your `~/.npmrc`, or pip's own config) may
-route names, point at a private address, or switch the probe off. Mirror the entry into the user file when a company registry
-lives on an internal address.
-
-`https` is required; `http` only works under `DEPVET_ALLOW_INSECURE_BASES=1`
-for a local mirror. The reusable CI workflow uses the base revision's
-`.depvet.toml` and ignores `.npmrc`, so a pull request can neither add a route
-nor point one at its own host. Each routed request is still exit `3` when the
-host cannot be read: an unreachable private registry is not a clean package.
 
 ## CI/CD Integration (GitHub Actions)
 
@@ -832,47 +465,6 @@ let the action derive it from a pull request base or push before SHA:
     target: package-lock.json
     base: origin/${{ github.base_ref }}
 ```
-
-## Scanning the automation around your project
-
-Three scanners cover files that package registries never see:
-
-```sh
-dep-vet workflows .github/workflows   # GitHub Actions rules over workflow YAML
-dep-vet mcp-config --user             # Claude, Cursor, Windsurf, VS Code, Cline, Gemini, OpenCode, Codex
-dep-vet instructions                  # AGENTS.md, CLAUDE.md, GEMINI.md, .cursor/rules
-```
-
-The workflow scan is a text pass, not a YAML engine: it flags unpinned actions,
-`pull_request_target`/`issue_comment` checkouts, event data in shell scripts,
-bot-condition gates, `write-all`, pipe-to-shell installers, secret echoes and
-`toJSON(secrets)`, persisted credentials, `workflow_run` artifact downloads,
-self-hosted PRs, `secrets: inherit`, `$GITHUB_ENV` writes, unpinned
-container/service images, hardcoded container credentials, and local actions
-after an untrusted checkout (`--allow-unsafe-pr-checkout` accepts that last
-one). Every report carries its `not_checked` scope (anchors, includes, and
-expressions are not evaluated) and points at zizmor/actionlint for a deeper
-review. With no explicit path and no `.github/workflows` directory it exits `0`
-with "nothing to scan"; a missing explicit path still exits `3`.
-
-The MCP scan never starts a server. It reads JSON/JSONC/TOML configs - Gemini's
-`httpUrl`, OpenCode's array `command` with an environment map (disabled servers
-skipped), and Codex's `[mcp_servers.*]`, where `bearer_token_env_var` is a safe
-reference - and reports network launchers, unpinned packages, literal secrets
-(redacted), non-https URLs, unknown script hosts, text aimed at a model, and
-entries it cannot read. Its report states the same scope: servers are never
-started and environment variables are not resolved. The resolved command line is
-never printed because its arguments can carry secrets.
-
-The instruction scan applies the same injection, invisible-character, and
-secret rules to the files agents are told to trust. Hidden Unicode tag text is
-decoded and shown, hook commands in `.claude/settings.json` go through the
-intent parser (never run), and the report says plainly that the phrase list is
-narrow: a miss is not proof of safety.
-
-<p align="center">
-  <img alt="Dep-Vet scanning an MCP config: plaintext secret, network launcher, unpinned package" src="assets/demo-mcp.gif" width="760">
-</p>
 
 ## Agents and MCP
 
@@ -973,43 +565,6 @@ In OpenCode, configure it under `mcp.servers`:
 <p align="center">
   <img alt="OpenCode calling dep-vet's vet_command over MCP and blocking npm install crossenv" src="assets/demo-opencode.gif" width="760">
 </p>
-
-## Output formats
-
-```sh
-dep-vet npm express --json                  # one package
-dep-vet audit package-lock.json --json      # whole tree
-dep-vet audit package-lock.json --format sarif -o results.sarif
-dep-vet sbom package-lock.json --format cyclonedx
-dep-vet sbom package-lock.json --format spdx -o sbom.json
-dep-vet lock package-lock.json --base main --json
-```
-
-JSON findings include `severity` and `confidence`: how bad the finding would
-be, and how sure the rule is. Human output is the default; colors appear only on
-a terminal (`--no-color`/`NO_COLOR` off, `FORCE_COLOR` on, and
-`FORCE_COLOR=0` or `FORCE_COLOR=false` turning them off). `--ascii` (or
-`DEPVET_ASCII=1`) replaces box-drawing and status symbols with ASCII; a
-non-UTF-8 locale or `TERM=dumb` selects the same fallback. Long package labels
-are shortened in the tree table, and long evidence links wrap with an indented
-continuation. The SBOM is an
-inventory from lockfile data: licenses it cannot read stay `NOASSERTION`, and
-provenance is never invented. Every checksum the lockfile records is carried
-into it, components keep their dev/optional scope, and dependency relationships
-are emitted for every format whose graph dep-vet can read.
-
-## Staying current
-
-`dep-vet update` reports the latest release and the command for the channel this
-binary came from (Homebrew, Cargo, npm, Scoop, Docker, or a distro package).
-`--check` exits `1` when a newer release exists and `0` when current; a failed
-check is `3`, never `2`.
-
-```sh
-dep-vet update
-dep-vet update --check
-dep-vet update --json
-```
 
 ## How Dep-Vet compares
 
@@ -1135,6 +690,7 @@ No channel asks for blind trust. Each proves something narrower than "safe":
 | crates.io | `.crate` checksum from the index | none: crates.io does not sign artifacts |
 
 Full commands: [Verify what you downloaded](SECURITY.md#verifying-what-you-download).
+
 ## Scope and limits
 
 - **Not a replacement for `npm audit`, Dependabot, or a hosted service.** It
@@ -1167,82 +723,25 @@ Full commands: [Verify what you downloaded](SECURITY.md#verifying-what-you-downl
 
 ## Development
 
-```sh
-cargo test                              # unit + end-to-end suite
-cargo test signals::                    # one module
-cargo test --test cli fresh_package     # one end-to-end case
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
-```
-
-Tests never touch the public registry: `tests/cli.rs` starts a local HTTP server
-and points the binary at it through `DEPVET_*_BASE` variables, with the cache
-disabled except in cache tests.
-
-The standalone `fuzz/` crate is a separate Cargo workspace (not built by normal
-`cargo test`) and uses a narrow optional `fuzz-api` feature. With a nightly
-toolchain and `cargo-fuzz`, run a target from that directory:
-
-```sh
-cd fuzz
-cargo fuzz run lockfile_parse -- -max_total_time=600 -max_len=65536
-```
-
-See `fuzz/README.md` for all nine targets and the committed seed corpus. The
-weekly `fuzz` workflow is non-required and uploads crash artifacts on failure.
-
-Enable the tracked hooks once per clone:
-
-```sh
-git config core.hooksPath .githooks
-```
-
-`pre-commit` vets staged lockfiles (`lock --base HEAD`; full `audit` for a newly
-added file; blocks on exit 2/3). `pre-push` runs fmt, clippy, the full test
-suite, then the workflow and MCP self-scans.
-
-The CI `dogfood` job runs `dep-vet audit Cargo.lock`, scans every hand-written
-workflow, and scans the MCP configs on every push. The generated
-`release.yml` is printed to the step summary instead of failing the job.
-
-### Layout
-
-<details>
-<summary>File layout</summary>
+Build, test, fuzz, hook, and contribution details live in
+[CONTRIBUTING.md](CONTRIBUTING.md); the roadmap is in
+[CONTRIBUTING.md#roadmap](CONTRIBUTING.md#roadmap).
 
 | File | Owns |
 |---|---|
-| `src/cli.rs` | clap surface |
-| `src/model.rs` | specs, severity, findings, reports |
-| `src/signals/` | the pure rule set: metadata in, findings out |
-| `src/lockfile.rs` | lockfile parsing, git-ref diff, Maven tree text |
-| `src/plan.rs`, `src/maven_plan.rs` | npm and Maven tree resolution |
-| `src/registry.rs`, `src/pypi.rs`, `src/crates.rs` | npm, PyPI, crates.io clients |
-| `src/go.rs`, `src/jsr.rs`, `src/rubygems.rs`, `src/nuget.rs`, `src/maven.rs`, `src/composer.rs`, `src/pubdev.rs` | other ecosystem clients |
-| `src/osv.rs`, `src/exploit.rs` | advisories, EPSS, CISA KEV |
-| `src/scorecard.rs`, `src/license.rs` | repository score, SPDX normalisation |
-| `src/archive/`, `src/rules.rs`, `src/inspect.rs` | bounded archive extraction, source rules, release diff |
-| `src/guard.rs`, `src/intent.rs`, `src/hook/`, `src/mcp.rs` | agent and CI surfaces |
-| `src/workflows.rs`, `src/mcp_config.rs` | workflow and MCP config scans |
-| `src/sbom.rs`, `src/sarif.rs` | inventory and code-scanning output |
-| `src/http.rs`, `src/cache.rs`, `src/netpolicy.rs` | HTTP policy, cache, outbound URL checks |
-| `src/fuzz_api.rs`, `fuzz/` | pure fuzz entry points and the standalone fuzz workspace |
-| `src/report.rs`, `src/progress.rs` | rendering and the stderr progress bar |
+| `src/signals/` | the pure rule set: package metadata in, findings out |
+| `src/commands/` | command entry points and stdout reporting |
+| `tests/cli.rs` | end-to-end tests against a local fake registry |
+| `agent-docs/traps.md` | the trap inventory for agents |
 
-</details>
-
-## Roadmap
-
-Maven version ranges and `LATEST`/`RELEASE` resolution, and JDK-based profile
-activation (a JVM is not present). Those are the only unbuilt features; the
-limits tables describe what registries publish, not missing work.
-
-What is built and what is next lives in the
-[wiki roadmap](https://github.com/nassih-yassine/Dep-Vet/wiki/Roadmap). Bugs and
-feature requests go to the
-[issue tracker](https://github.com/nassih-yassine/Dep-Vet/issues).
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
 
 ## License
 
 MIT. Dep-Vet is not affiliated with npm, PyPI, crates.io, Go, JSR, RubyGems,
 NuGet, Maven, Composer, pub.dev, OSV, FIRST, CISA, Google, OpenSSF, or Socket.
+
