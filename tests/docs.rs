@@ -258,6 +258,96 @@ fn ci_stops_remaining_jobs_after_a_failure() {
 }
 
 #[test]
+fn ci_cancels_superseded_pull_request_runs() {
+    let ci = read(".github/workflows/ci.yml");
+    assert!(
+        ci.contains("concurrency:"),
+        "ci.yml needs a concurrency rule"
+    );
+    assert!(
+        ci.contains("github.event.pull_request.number || github.run_id"),
+        "the concurrency group must isolate PRs while leaving pushes uncancelled"
+    );
+    assert!(
+        ci.contains("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"),
+        "only pull_request runs may be cancelled in progress"
+    );
+}
+
+#[test]
+fn ci_keeps_platform_independent_checks_out_of_the_test_matrix() {
+    let ci = read(".github/workflows/ci.yml");
+    let jobs = jobs_of(&ci);
+    let test = jobs
+        .iter()
+        .find(|(name, _)| name == "test")
+        .map(|(_, block)| block.as_str())
+        .expect("ci.yml test job");
+    for needle in ["cargo fmt", "cargo clippy", "cargo audit", "cargo deny"] {
+        assert!(
+            !test.contains(needle),
+            "the OS test matrix must not repeat Linux-only check {needle:?}"
+        );
+    }
+    let checks = jobs
+        .iter()
+        .find(|(name, _)| name == "checks")
+        .map(|(_, block)| block.as_str())
+        .expect("ci.yml checks job");
+    for needle in [
+        "needs: [dogfood]",
+        "cargo fmt --all -- --check",
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "path: ~/.cargo-tools",
+        "cargo-audit --version 0.23.0",
+        "cargo-deny --version 0.22.1",
+    ] {
+        assert!(checks.contains(needle), "checks job missing {needle:?}");
+    }
+    for (name, block) in &jobs {
+        assert!(
+            block.contains("timeout-minutes:"),
+            "job {name} has no timeout-minutes"
+        );
+    }
+}
+
+#[test]
+fn release_follow_up_workflows_only_publish_version_tags() {
+    for path in [
+        ".github/workflows/docker.yml",
+        ".github/workflows/packaging.yml",
+        ".github/workflows/npm-publish.yml",
+        ".github/workflows/cargo-publish.yml",
+        ".github/workflows/sbom.yml",
+        ".github/workflows/mcp-registry.yml",
+    ] {
+        let workflow = read(path);
+        assert!(
+            workflow.contains("startsWith(github.event.workflow_run.head_branch, 'v')"),
+            "{path} must only act on a Release run for a version tag"
+        );
+        assert!(
+            workflow.contains("timeout-minutes:"),
+            "{path} must bound its publish job"
+        );
+    }
+}
+
+#[test]
+fn release_workflow_does_not_run_for_pull_requests() {
+    let release = read(".github/workflows/release.yml");
+    assert!(
+        !release.lines().any(|line| line.trim() == "pull_request:"),
+        "Release must only run for version tags; PR runs wake workflow_run publishers"
+    );
+    assert!(
+        read("dist-workspace.toml").contains("pr-run-mode = \"skip\""),
+        "dist-workspace.toml must keep PR release-plan runs disabled"
+    );
+}
+
+#[test]
 fn build_requirements_match_the_manifest_and_lockfile() {
     let cargo = read("Cargo.toml");
     let rust_version = cargo

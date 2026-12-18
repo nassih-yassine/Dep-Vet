@@ -47,6 +47,7 @@ jobs:
   vet:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -211,6 +212,7 @@ jobs:
     # job only. The vet job never holds the code-scanning scope.
     if: github.event_name == 'pull_request' && inputs.upload_sarif
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       security-events: write
