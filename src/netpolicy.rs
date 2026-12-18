@@ -393,7 +393,10 @@ pub fn validate_composer_with(
         let decoded = percent_decode(&path);
         let api = format!("/projects/{source_path}/");
         let api_root = format!("/api/v4/projects/{source_path}/");
-        if !path.starts_with(&plain) && !decoded.contains(&api) && !decoded.contains(&api_root) {
+        if !path.starts_with(&plain)
+            && !decoded.starts_with(&api)
+            && !decoded.starts_with(&api_root)
+        {
             return Err(PolicyError::ComposerRepo(format!(
                 "{host} path does not match {source_path}"
             )));
@@ -936,6 +939,42 @@ mod tests {
             validate_composer_with("https://evil.gitlab.com/acme/pkg.zip", &gitlab, &overrides),
             Err(PolicyError::ComposerHostOutside(_))
         ));
+    }
+
+    #[test]
+    fn composer_gitlab_and_bitbucket_paths_must_be_anchored() {
+        let overrides = Overrides::default();
+        let gitlab = ComposerOrigin::from_metadata(Some("https://gitlab.com/acme/pkg"));
+        let bitbucket = ComposerOrigin::from_metadata(Some("https://bitbucket.org/acme/pkg"));
+        for url in [
+            "https://gitlab.com/evil/prefix/api/v4/projects/acme%2Fpkg/repository/archive.zip",
+            "https://gitlab.com/evil/prefix/projects/acme%2Fpkg/repository/archive.zip",
+        ] {
+            assert!(
+                matches!(
+                    validate_composer_with(url, &gitlab, &overrides),
+                    Err(PolicyError::ComposerRepo(_))
+                ),
+                "spoofed GitLab path must be rejected: {url}"
+            );
+        }
+        assert!(matches!(
+            validate_composer_with(
+                "https://bitbucket.org/evil/prefix/api/v4/projects/acme%2Fpkg/repository/archive.zip",
+                &bitbucket,
+                &overrides
+            ),
+            Err(PolicyError::ComposerRepo(_))
+        ));
+        for url in [
+            "https://gitlab.com/api/v4/projects/acme%2Fpkg/repository/archive.zip",
+            "https://gitlab.com/acme/pkg/-/archive/1.0/pkg.zip",
+        ] {
+            assert!(
+                validate_composer_with(url, &gitlab, &overrides).is_ok(),
+                "legitimate anchored path must remain accepted: {url}"
+            );
+        }
     }
 
     #[test]

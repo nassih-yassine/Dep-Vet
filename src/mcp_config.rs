@@ -617,7 +617,7 @@ fn scan_servers(path: &str, raw: BTreeMap<String, serde_json::Value>) -> (usize,
         }
 
         for (field, value) in &strings {
-            if let Some(url) = urls(value).first() {
+            for url in urls(value) {
                 if url.password().is_some() {
                     findings.push(finding(
                         "mcp-plaintext-secret",
@@ -628,13 +628,13 @@ fn scan_servers(path: &str, raw: BTreeMap<String, serde_json::Value>) -> (usize,
                         "secret is in the URL",
                         &format!(
                             "the URL for {} carries credentials; userinfo is logged and cached",
-                            redact_url(url)
+                            redact_url(&url)
                         ),
                         SECRET_REFERENCE,
                         "[redacted]",
                     ));
                 }
-                if let Some(parameter) = query_secret(url) {
+                if let Some(parameter) = query_secret(&url) {
                     findings.push(finding(
                         "mcp-plaintext-secret",
                         Severity::High,
@@ -644,13 +644,13 @@ fn scan_servers(path: &str, raw: BTreeMap<String, serde_json::Value>) -> (usize,
                         "secret is in the URL query string",
                         &format!(
                             "query parameter '{parameter}' carries a secret in {}; query strings are logged and cached",
-                            redact_url(url)
+                            redact_url(&url)
                         ),
                         SECRET_REFERENCE,
                         "[redacted]",
                     ));
                 }
-                if let Some(reason) = insecure_url(url) {
+                if let Some(reason) = insecure_url(&url) {
                     findings.push(finding(
                         "mcp-insecure-url",
                         Severity::High,
@@ -660,10 +660,10 @@ fn scan_servers(path: &str, raw: BTreeMap<String, serde_json::Value>) -> (usize,
                         "remote URL is not https",
                         &reason,
                         URL_REFERENCE,
-                        &redact_url(url),
+                        &redact_url(&url),
                     ));
                 } else if fetches_code(server.command.as_deref().unwrap_or_default(), &server.args)
-                    && let Some(host) = unknown_fetch_host(url)
+                    && let Some(host) = unknown_fetch_host(&url)
                 {
                     findings.push(finding(
                         "mcp-unknown-host",
@@ -676,7 +676,7 @@ fn scan_servers(path: &str, raw: BTreeMap<String, serde_json::Value>) -> (usize,
                             "'{host}' is not a known code host; a download from an unfamiliar domain runs unreviewed code"
                         ),
                         REMOTE_LAUNCH_REFERENCE,
-                        &redact_url(url),
+                        &redact_url(&url),
                     ));
                 }
             }
@@ -1932,6 +1932,44 @@ mod tests {
             .map(server_of)
             .collect();
         assert_eq!(insecure, vec!["remote"]);
+    }
+
+    #[test]
+    fn mcp_checks_every_url_in_one_string() {
+        let body = r#"{"mcpServers":{
+            "mixed":{"command":"node","args":["http://127.0.0.1:3000/sse http://mcp.example.test/sse"]}
+        }}"#;
+        let (_, findings) = scan_json(body);
+        let insecure: Vec<&str> = findings
+            .iter()
+            .filter(|finding| finding.id == "mcp-insecure-url")
+            .filter_map(|finding| {
+                finding
+                    .evidence
+                    .iter()
+                    .find(|evidence| evidence.label == "field")
+                    .map(|evidence| evidence.value.as_str())
+            })
+            .collect();
+        assert_eq!(insecure, vec!["args[0]"]);
+    }
+
+    #[test]
+    fn mcp_checks_credentials_on_later_url() {
+        let body = r#"{"mcpServers":{
+            "mixed":{"args":["https://safe.example/a https://user:pass@later.example/b"]}
+        }}"#;
+        let (_, findings) = scan_json(body);
+        assert!(
+            findings.iter().any(|finding| {
+                finding.id == "mcp-plaintext-secret"
+                    && finding
+                        .evidence
+                        .iter()
+                        .any(|evidence| evidence.label == "field" && evidence.value == "args[0]")
+            }),
+            "{findings:#?}"
+        );
     }
 
     #[test]

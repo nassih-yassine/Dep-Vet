@@ -42,6 +42,29 @@ fn segments(command: &str) -> Vec<String> {
     let mut escaped = false;
     let mut chars = command.chars().peekable();
     while let Some(character) = chars.next() {
+        if let Some(open) = quote {
+            if open == '\'' {
+                current.push(character);
+                if character == '\'' {
+                    quote = None;
+                }
+                continue;
+            }
+            if escaped {
+                current.push(character);
+                escaped = false;
+                continue;
+            }
+            if character == '\\' {
+                escaped = true;
+                continue;
+            }
+            current.push(character);
+            if character == open {
+                quote = None;
+            }
+            continue;
+        }
         if escaped {
             current.push(character);
             escaped = false;
@@ -49,13 +72,6 @@ fn segments(command: &str) -> Vec<String> {
         }
         if character == '\\' {
             escaped = true;
-            continue;
-        }
-        if let Some(open) = quote {
-            current.push(character);
-            if character == open {
-                quote = None;
-            }
             continue;
         }
         match character {
@@ -118,6 +134,34 @@ fn words(segment: &str) -> Vec<String> {
     let mut escaped = false;
     let mut started = false;
     for character in segment.chars() {
+        if let Some(open) = quote {
+            if open == '\'' {
+                if character == '\'' {
+                    quote = None;
+                } else {
+                    current.push(character);
+                }
+                started = true;
+                continue;
+            }
+            if escaped {
+                current.push(character);
+                escaped = false;
+                started = true;
+                continue;
+            }
+            if character == '\\' {
+                escaped = true;
+                continue;
+            }
+            if character == open {
+                quote = None;
+            } else {
+                current.push(character);
+            }
+            started = true;
+            continue;
+        }
         if escaped {
             current.push(character);
             escaped = false;
@@ -126,15 +170,6 @@ fn words(segment: &str) -> Vec<String> {
         }
         if character == '\\' {
             escaped = true;
-            continue;
-        }
-        if let Some(open) = quote {
-            if character == open {
-                quote = None;
-            } else {
-                current.push(character);
-            }
-            started = true;
             continue;
         }
         match character {
@@ -992,6 +1027,25 @@ mod tests {
                 .intents
                 .iter()
                 .all(|intent| intent.kind == IntentKind::Install)
+        );
+    }
+
+    #[test]
+    fn single_quoted_backslash_does_not_hide_install() {
+        let parsed = parse(r#"echo 'a\' ; npm i evil"#);
+        let install = parsed
+            .intents
+            .iter()
+            .find(|intent| intent.ecosystem == Ecosystem::Npm)
+            .unwrap_or_else(|| panic!("install must be parsed: {parsed:?}"));
+        assert_eq!(install.specs[0].name, "evil", "{parsed:?}");
+    }
+
+    #[test]
+    fn single_quotes_keep_backslash_literal() {
+        assert_eq!(
+            words(r#"echo 'a\'"#),
+            vec!["echo".to_string(), "a\\".to_string()]
         );
     }
 

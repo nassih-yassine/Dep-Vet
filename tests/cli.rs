@@ -1325,6 +1325,85 @@ fn hook_denies_oversized_stdin_under_strict() {
 /// A user-level CA bundle must reach the child audit, or a corporate TLS
 /// proxy turns every hook call into a silent allow.
 #[test]
+fn hook_strict_denies_undecodable_stdin() {
+    let mut input = hook_input("npm i expresss").into_bytes();
+    input.push(0xff);
+
+    for (agent, key) in [
+        ("claude", "permissionDecision"),
+        ("codex", "permissionDecision"),
+    ] {
+        let output = dep_vet()
+            .args(["hook", agent, "--strict"])
+            .write_stdin(input.clone())
+            .assert()
+            .code(0)
+            .get_output()
+            .stdout
+            .clone();
+        let value: serde_json::Value =
+            serde_json::from_slice(&output).unwrap_or_else(|_| panic!("{agent}: {output:?}"));
+        assert_eq!(
+            value["hookSpecificOutput"][key], "deny",
+            "{agent} must deny invalid UTF-8 in strict mode: {value}"
+        );
+    }
+
+    let output = dep_vet()
+        .args(["hook", "cursor", "--strict"])
+        .write_stdin(input)
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        value["permission"], "deny",
+        "cursor must deny invalid UTF-8 in strict mode: {value}"
+    );
+}
+
+#[test]
+fn hook_non_strict_reports_undecodable_stdin_as_unchecked() {
+    let mut input = hook_input("npm i expresss").into_bytes();
+    input.push(0xff);
+
+    let output = dep_vet()
+        .args(["hook", "claude"])
+        .write_stdin(input.clone())
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        value["systemMessage"]
+            .as_str()
+            .is_some_and(|note| note.contains("could not check")),
+        "invalid UTF-8 must not read as a clean allow: {value}"
+    );
+
+    let output = dep_vet()
+        .args(["hook", "cursor"])
+        .write_stdin(input)
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["permission"], "allow");
+    assert!(
+        value["user_message"]
+            .as_str()
+            .is_some_and(|note| note.contains("could not check")),
+        "cursor must disclose the unchecked input: {value}"
+    );
+}
+
+#[test]
 fn hook_passes_the_ca_bundle_to_its_child() {
     let directory = tempfile::tempdir().unwrap();
     let bundle = directory.path().join("bundle.pem");
@@ -1435,6 +1514,130 @@ fn hook_install_git_writes_a_pre_commit_that_keeps_the_hook_contract() {
         hooks_path(repo.path()).as_deref(),
         Some(".githooks"),
         "only --write may set core.hooksPath"
+    );
+}
+
+fn run_git_hook(directory: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_dep-vet"))
+        .current_dir(directory)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn git_config(directory: &std::path::Path, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .current_dir(directory)
+        .args(args)
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_install_git_refuses_symlinked_hook_files_and_directories() {
+    let repo = Repo::new();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    std::fs::write(&victim, "original").unwrap();
+    std::fs::create_dir_all(repo.path().join(".githooks")).unwrap();
+    std::os::unix::fs::symlink(&victim, repo.path().join(".githooks/pre-commit")).unwrap();
+
+    let output = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !output.status.success(),
+        "symlinked hook file must be refused"
+    );
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original");
+
+    let repo = Repo::new();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), repo.path().join(".githooks")).unwrap();
+    let output = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !output.status.success(),
+        "symlinked .githooks must be refused"
+    );
+    assert!(
+        !outside.path().join("pre-commit").exists(),
+        "outside directory must stay untouched"
+    );
+}
+
+#[test]
+fn hook_install_git_refuses_foreign_hooks_and_hooks_path() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path().join(".githooks")).unwrap();
+    let custom = "#!/bin/sh\necho custom hook\n";
+    std::fs::write(repo.path().join(".githooks/pre-commit"), custom).unwrap();
+    let output = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !output.status.success(),
+        "foreign hook must not be overwritten"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".githooks/pre-commit")).unwrap(),
+        custom
+    );
+
+    let repo = Repo::new();
+    repo.git(&["config", "core.hooksPath", "my-hooks"]);
+    let output = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        !output.status.success(),
+        "foreign hooksPath must be refused"
+    );
+    assert_eq!(
+        git_config(repo.path(), &["config", "--get", "core.hooksPath"]).as_deref(),
+        Some("my-hooks")
+    );
+    assert!(!repo.path().join(".githooks").exists());
+}
+
+#[test]
+fn hook_uninstall_git_keeps_foreign_hooks_and_only_removes_managed_ones() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path().join(".githooks")).unwrap();
+    let custom = "#!/bin/sh\necho custom hook\n";
+    std::fs::write(repo.path().join(".githooks/pre-commit"), custom).unwrap();
+    repo.git(&["config", "core.hooksPath", ".githooks"]);
+    let output = run_git_hook(repo.path(), &["hook", "uninstall", "git", "--write"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".githooks/pre-commit")).unwrap(),
+        custom
+    );
+    assert_eq!(
+        git_config(repo.path(), &["config", "--get", "core.hooksPath"]).as_deref(),
+        Some(".githooks")
+    );
+
+    let repo = Repo::new();
+    let installed = run_git_hook(repo.path(), &["hook", "install", "git", "--write"]);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let removed = run_git_hook(repo.path(), &["hook", "uninstall", "git", "--write"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(!repo.path().join(".githooks/pre-commit").exists());
+    assert!(!repo.path().join(".githooks/pre-push").exists());
+    assert_eq!(
+        git_config(repo.path(), &["config", "--get", "core.hooksPath"]),
+        None
     );
 }
 
