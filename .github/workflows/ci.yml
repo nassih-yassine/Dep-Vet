@@ -145,3 +145,6 @@ jobs:
 
       - name: Test
         run: cargo test --locked --all-targets
+
+      - name: Test helper scripts
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
