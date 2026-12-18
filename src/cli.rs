@@ -335,6 +335,14 @@ pub enum Command {
         /// Print machine-readable JSON instead of a human tree
         #[arg(long)]
         json: bool,
+
+        /// Levels of dependencies to show (default: 1; use "all" for the full tree)
+        #[arg(long, alias = "level", value_name = "N|all")]
+        depth: Option<String>,
+
+        /// Show every dependency level (same as --depth all)
+        #[arg(long)]
+        all: bool,
     },
 
     /// Vet a JSR package before adding it

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Bounded `tree` depth.** `dep-vet tree` now defaults to one dependency level
+  (`--depth 1`, with `--level` as an alias); `--depth all` or `--all` prints the
+  full graph. Cargo's project root is counted as context rather than a level,
+  so depth 1 still shows its direct dependencies.
 - **Hardened input boundaries.** Hook stdin now checks the byte cap before
   UTF-8 decoding and treats invalid UTF-8 as could-not-check (deny under
   `--strict`, explicit note otherwise). Single-quoted backslashes no longer hide

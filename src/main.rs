@@ -938,7 +938,27 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
         Command::Tree {
             lockfile: path,
             json,
+            depth,
+            all,
         } => {
+            if *all && depth.is_some() {
+                anyhow::bail!("use either --all or --depth, not both");
+            }
+            let depth = if *all {
+                None
+            } else {
+                match depth.as_deref().unwrap_or("1") {
+                    value if value.eq_ignore_ascii_case("all") => None,
+                    value => {
+                        let Some(parsed) = value.parse::<usize>().ok().filter(|n| *n > 0) else {
+                            anyhow::bail!(
+                                "--depth must be a positive integer or 'all', got '{value}'"
+                            );
+                        };
+                        Some(parsed)
+                    }
+                }
+            };
             let path = match path {
                 Some(path) => path.clone(),
                 None => lockfile::nearest(std::path::Path::new(".")).ok_or_else(|| {
@@ -954,7 +974,11 @@ fn execute(cli: &Cli) -> anyhow::Result<u8> {
             } else {
                 human(
                     cli,
-                    dep_vet::graph::render_tree(&graph, &path.display().to_string()),
+                    dep_vet::graph::render_tree_with_depth(
+                        &graph,
+                        &path.display().to_string(),
+                        depth,
+                    ),
                 )
             };
             // A dropped package is an incomplete graph, not a clean one.

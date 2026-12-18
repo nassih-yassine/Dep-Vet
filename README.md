@@ -509,9 +509,11 @@ bounded and exit `3` on a required unresolved edge or truncation.
 `yarn.lock` classic, `composer.lock`, `poetry.lock`, `uv.lock`,
 `packages.lock.json`, and `Gemfile.lock`; the resolver never fetches anything.
 `go.mod` and `gradle.lockfile` record no edges, so they are refused rather than
-guessed. `tree`, `sbom`, and `watch` all default to the nearest supported
-lockfile (walking up from the current directory, npm first), so a Yarn, Cargo,
-or Python repository needs no path argument.
+guessed. `--depth N` (alias `--level`) shows up to N dependency levels and
+defaults to 1; `--depth all` or `--all` shows the full graph. `tree`, `sbom`,
+and `watch` all default to the nearest supported lockfile (walking up from the
+current directory, npm first), so a Yarn, Cargo, or Python repository needs no
+path argument.
 
 ### After the verdict: fixing what it finds
 
