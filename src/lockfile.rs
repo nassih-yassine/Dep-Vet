@@ -217,6 +217,13 @@ pub struct LockContents {
     pub sources: BTreeMap<(String, String), String>,
 }
 
+/// One lockfile read shared by flat auditing and graph consumers.
+#[derive(Debug)]
+pub struct ParsedLock {
+    pub contents: LockContents,
+    pub graph: Option<crate::graph::DependencyGraph>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Npm,
@@ -386,6 +393,15 @@ pub fn parse(format: Format, body: &str) -> Result<LockContents, LockError> {
         ));
     }
     Ok(parsed)
+}
+
+/// Parse both the flat package list and, when supported, the dependency graph
+/// through one entry point. `graph::tree_from_lock` consumes this instead of
+/// carrying a second set of lockfile readers.
+pub fn parse_detailed(format: Format, body: &str) -> Result<ParsedLock, LockError> {
+    let contents = parse(format, body)?;
+    let graph = crate::graph::parse_graph_only(&format, body).map_err(LockError::Malformed)?;
+    Ok(ParsedLock { contents, graph })
 }
 
 /// A cheap marker that the body is this format at all. A valid empty lockfile

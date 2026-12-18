@@ -370,26 +370,37 @@ pub fn cargo_from_lock(body: &str) -> Result<DependencyGraph, String> {
     })
 }
 
+/// Build the graph part for a lockfile format that records edges.
+pub(crate) fn parse_graph_only(
+    format: &crate::lockfile::Format,
+    body: &str,
+) -> Result<Option<DependencyGraph>, String> {
+    use crate::lockfile::Format;
+    let graph = match format {
+        Format::Npm => npm_from_package_lock(body)?,
+        Format::Cargo => cargo_from_lock(body)?,
+        Format::Yarn => yarn_from_lock(body)?,
+        Format::Composer => composer_from_lock(body)?,
+        Format::Poetry => poetry_from_lock(body)?,
+        Format::Uv => uv_from_lock(body)?,
+        Format::NugetLock => nuget_from_lock(body)?,
+        Format::Gemfile => gemfile_from_lock(body)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(graph))
+}
+
 /// Build a graph for a lockfile format that records dependency edges.
 /// Formats without edges (go.mod, gradle) return an explicit error.
 pub fn tree_from_lock(
     format: &crate::lockfile::Format,
     body: &str,
 ) -> Result<DependencyGraph, String> {
-    use crate::lockfile::Format;
-    match format {
-        Format::Npm => npm_from_package_lock(body),
-        Format::Cargo => cargo_from_lock(body),
-        Format::Yarn => yarn_from_lock(body),
-        Format::Composer => composer_from_lock(body),
-        Format::Poetry => poetry_from_lock(body),
-        Format::Uv => uv_from_lock(body),
-        Format::NugetLock => nuget_from_lock(body),
-        Format::Gemfile => gemfile_from_lock(body),
-        other => Err(format!(
-            "{other:?} records no dependency edges; tree cannot graph it"
-        )),
-    }
+    let parsed =
+        crate::lockfile::parse_detailed(*format, body).map_err(|error| error.to_string())?;
+    parsed
+        .graph
+        .ok_or_else(|| format!("{format:?} records no dependency edges; tree cannot graph it"))
 }
 
 fn graph_from(nodes: Vec<DependencyNode>, edges: Vec<DependencyEdge>) -> DependencyGraph {
