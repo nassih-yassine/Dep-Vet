@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.11.0 — 2026-12-28
+
+- **CI and release hardening.** Pull-request runs cancel superseded runs, and
+  platform-independent checks (format, clippy, advisories, deny) run in a
+  cached Linux job alongside the Ubuntu, macOS, and Windows test matrix.
+  Python helper tests run on every OS, the npm package matrix runs on pull
+  requests, release follow-up workflows only publish version tags, and every
+  workflow job has a timeout.
+- **Windows helper compatibility.** `scripts/cli-matrix.py` no longer assumes
+  POSIX signals exist when timing out or stopping `watch`, and its tests cover
+  the Windows signal layout.
+- **Dependency and toolchain updates.** rusqlite 0.44, notify 9.0.1, tar
+  0.4.47, zip 9.10.1, rustix 1.1.7, actions/cache 6.1.0, CodeQL upload-sarif
+  4.39.7, and the Docker builder on Rust 1.100.
+
 ## 1.10.0 — 2026-12-18
 
 - **Faster audits.** Downloads, advisory, and Scorecard lookups now overlap
