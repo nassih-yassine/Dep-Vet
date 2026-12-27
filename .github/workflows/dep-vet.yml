@@ -268,7 +268,7 @@ jobs:
 
       - name: Upload SARIF to code scanning
         # Pinned to v3.39.6's commit: this repo's workflow scan requires a sha.
-        uses: github/codeql-action/upload-sarif@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: dep-vet.sarif
           category: dep-vet
