@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Self-contained build: the image compiles Dep-Vet from the tagged source
 # instead of expecting binaries copied into the build context.
-FROM rust:1.91-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33 AS builder
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 # Cargo refuses to parse a manifest with no source target, which makes
