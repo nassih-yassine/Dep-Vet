@@ -313,6 +313,41 @@ fn ci_keeps_platform_independent_checks_out_of_the_test_matrix() {
 }
 
 #[test]
+fn os_test_matrices_run_on_all_three_flavors_for_pull_requests() {
+    // The npm helper scripts previously only ran on main, so a Windows-only
+    // failure (signal.SIGKILL) merged unnoticed. Keep PR coverage across all
+    // supported OS flavours for both the Rust suite and the Python helpers.
+    for os in ["ubuntu-latest", "macos-latest", "windows-latest"] {
+        assert!(
+            read(".github/workflows/ci.yml").contains(os),
+            "ci.yml test matrix missing {os}"
+        );
+        assert!(
+            read(".github/workflows/npm-package.yml").contains(os),
+            "npm-package.yml matrix missing {os}"
+        );
+    }
+    let package = read(".github/workflows/npm-package.yml");
+    let triggers = package
+        .split("\npermissions:")
+        .next()
+        .expect("npm-package.yml on block");
+    assert!(
+        triggers.contains("pull_request:"),
+        "npm-package.yml must run on pull requests so Windows helper regressions fail before merge"
+    );
+    assert!(
+        package.contains("python3 -m unittest discover -s scripts -p 'test_*.py'"),
+        "npm-package.yml must unit-test the packaging helpers"
+    );
+    let ci = read(".github/workflows/ci.yml");
+    assert!(
+        ci.contains("python3 -m unittest discover -s scripts -p 'test_*.py'"),
+        "ci.yml must run the Python helper tests on every OS in the matrix"
+    );
+}
+
+#[test]
 fn release_follow_up_workflows_only_publish_version_tags() {
     for path in [
         ".github/workflows/docker.yml",

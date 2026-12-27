@@ -7,6 +7,7 @@ import pathlib
 import sys
 import tempfile
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -202,6 +203,34 @@ class RunnerTests(unittest.TestCase):
             )
         self.assertTrue(timed_out)
         self.assertIsNone(code)
+
+    def test_timeout_handles_windows_missing_posix_signals(self):
+        # Windows has neither os.killpg nor signal.SIGKILL; a timeout must
+        # still terminate the child instead of failing with AttributeError.
+        with mock.patch.object(matrix.os, "killpg", None, create=True), mock.patch.object(
+            matrix, "signal", types.SimpleNamespace()
+        ):
+            code, _, _, _, timed_out = matrix.run_command(
+                pathlib.Path(matrix.sys.executable),
+                ["-c", "import time; time.sleep(5)"],
+                {},
+                pathlib.Path.cwd(),
+                0.2,
+            )
+        self.assertTrue(timed_out)
+        self.assertIsNone(code)
+
+    def test_kill_process_tolerates_missing_posix_signals(self):
+        # Watch cleanup uses the graceful path first, then force; neither may
+        # require signal.SIGTERM or signal.SIGKILL from the host platform.
+        process = mock.Mock(pid=1234)
+        with mock.patch.object(matrix.os, "killpg", None, create=True), mock.patch.object(
+            matrix, "signal", types.SimpleNamespace()
+        ):
+            matrix._kill_process(process)
+            matrix._kill_process(process, force=True)
+        process.terminate.assert_called_once_with()
+        process.kill.assert_called_once_with()
 
     def test_scenario_ids_are_unique(self):
         ids = [scenario.id for scenario in matrix.scens()]
