@@ -678,7 +678,7 @@ fn distribution_surfaces_pin_the_release_and_validate() {
 fn docker_and_catalog_copies_match_the_source_build() {
     let dockerfile = read("Dockerfile");
     for needle in [
-        "FROM rust:1.91-bookworm",
+        "FROM rust:1.100-bookworm",
         "cargo fetch --locked",
         "COPY src ./src",
         "COPY data ./data",
