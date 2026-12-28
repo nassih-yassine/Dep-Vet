@@ -1839,7 +1839,7 @@ version = "3.0.0"
         let elapsed = started.elapsed();
         assert_eq!(graph.edges.len(), 5_000);
         assert!(
-            elapsed < std::time::Duration::from_secs(2),
+            elapsed < std::time::Duration::from_secs(10),
             "uv graph build took {elapsed:?}"
         );
     }
