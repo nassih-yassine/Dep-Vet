@@ -317,7 +317,7 @@ fn os_test_matrices_run_on_all_three_flavors_for_pull_requests() {
     // The npm helper scripts previously only ran on main, so a Windows-only
     // failure (signal.SIGKILL) merged unnoticed. Keep PR coverage across all
     // supported OS flavours for both the Rust suite and the Python helpers.
-    for os in ["ubuntu-latest", "macos-latest", "windows-latest"] {
+    for os in ["ubuntu-latest", "macos-15-intel", "windows-latest"] {
         assert!(
             read(".github/workflows/ci.yml").contains(os),
             "ci.yml test matrix missing {os}"
