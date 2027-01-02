@@ -41,7 +41,7 @@ toml = "1.2.2"
 ureq = { version = "3.5.2", features = ["json", "platform-verifier"] }
 url = "2.5"
 zip = "9.8.1"
-quick-xml = "0.42"
+quick-xml = "0.43"
 clap_complete = "4"
 clap_mangen = "0.3.4"
 
